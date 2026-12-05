@@ -154,6 +154,24 @@ def _get_conn_at(db_file: str | Path) -> sqlite3.Connection:
         return _init_conn(db_file=db_file)
 
 
+def _open_shared_store(name: str) -> sqlite3.Connection:
+    """Connection to the shared store ``name`` for a write, created on first
+    use. A store whose directory cannot be reached or created (EACCES from a
+    mode, EPERM from a sandbox) raises SharedStoreUnavailable, a one-line
+    error naming the store, instead of the raw OSError or sqlite error."""
+    from cgh.errors import SharedStoreUnavailable
+
+    path = shared_store_path(name)
+    try:
+        return _get_conn_at(path)
+    except OSError as exc:
+        raise SharedStoreUnavailable(
+            name, path.parent, exc.strerror or str(exc)
+        ) from exc
+    except sqlite3.OperationalError as exc:
+        raise SharedStoreUnavailable(name, path.parent, str(exc)) from exc
+
+
 def reset_for_tests() -> None:
     # Close every cached connection. Test helper, mirrors findings.py.
     with _LOG_LOCK:
@@ -174,7 +192,11 @@ def _init_conn(
     if db_file is not None:
         db_path = Path(db_file)
         key = str(db_path.resolve())
-        db_path.parent.mkdir(parents=True, exist_ok=True)
+        # os.makedirs, not Path.mkdir: on a denied parent Path.mkdir probes
+        # is_dir(), which raises up to Python 3.13 and answers False on 3.14,
+        # so the same denial surfaced from two places. os.makedirs re-raises
+        # the mkdir error itself on every version.
+        os.makedirs(db_path.parent, exist_ok=True)
     else:
         key = _cache_key(repo_root)
         db_path = Path(key) / _DB_DIR / _LOG_FILE
@@ -776,9 +798,7 @@ def knowledge_record(
     # A shared namespace routes the write to its own store under the global
     # dir, created on first write; everything else stays in the repo store.
     shared = is_shared_namespace(namespace)
-    conn = (
-        _get_conn_at(shared_store_path(namespace)) if shared else _get_conn(repo_root)
-    )
+    conn = _open_shared_store(namespace) if shared else _get_conn(repo_root)
     # Owner authority is derived server-side and stored only for a shared write;
     # the caller-supplied origin_repo is provenance, never authority.
     owner = repo_owner_id(repo_root) if shared else None
@@ -1113,9 +1133,7 @@ def promote_knowledge(
     # Target store: the shared store file for a namespace, else the checkout.
     # A shared write is attributed to this repo's collision-resistant owner.
     owner = repo_owner_id(from_root) if shared else None
-    tgt = (
-        _get_conn_at(shared_store_path(to_namespace)) if shared else _get_conn(to_root)
-    )
+    tgt = _open_shared_store(to_namespace) if shared else _get_conn(to_root)
     # Every target row, superseded ones included: a re-run must not resurrect
     # an entry the target has since replaced. owned_targets is the subset this
     # repo may retire in a shared store (None = a checkout, where all apply).

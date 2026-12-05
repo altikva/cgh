@@ -555,21 +555,32 @@ def cmd_knowledge(args: argparse.Namespace) -> None:
             namespace = namespace or "org-platform"
         if not is_shared_namespace(namespace):
             _fail(f"{namespace!r} is not a valid shared namespace", as_json)
-        result = promote_knowledge(
-            from_root,
-            to_namespace=namespace,
-            since_ts=since_ts,
-            kinds=kinds,
-            tags_any=tag_list,
-            include_plain_notes=not args.no_notes,
-            source_branch=branch,
-            source_commit=commit,
-            source_pr=args.pr,
-            source_session=args.session,
-            source_worktree=str(from_root),
-            origin_repo=repo_slug(from_root),
-            dry_run=bool(getattr(args, "dry_run", False)),
-        )
+        from cgh.errors import SharedStoreUnavailable
+
+        try:
+            result = promote_knowledge(
+                from_root,
+                to_namespace=namespace,
+                since_ts=since_ts,
+                kinds=kinds,
+                tags_any=tag_list,
+                include_plain_notes=not args.no_notes,
+                source_branch=branch,
+                source_commit=commit,
+                source_pr=args.pr,
+                source_session=args.session,
+                source_worktree=str(from_root),
+                origin_repo=repo_slug(from_root),
+                dry_run=bool(getattr(args, "dry_run", False)),
+            )
+        except SharedStoreUnavailable as exc:
+            # A denied ~/.cgh/ (a mode, a sandbox): one line on stderr, exit 1,
+            # never a traceback. Printed plainly, not through the rich console,
+            # which would wrap a long path onto several lines.
+            if as_json:
+                print(json.dumps({"error": str(exc)}))
+                raise SystemExit(1) from None
+            _err(f"cgh knowledge promote: {exc}")
         target_label = namespace
         target_key = {"to_namespace": namespace}
 

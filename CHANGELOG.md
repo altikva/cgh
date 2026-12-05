@@ -82,6 +82,17 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   read as absent: default settings, no siblings, no shared knowledge hits, and
   no message. The same holds for a repo's `.cgh/`, which then reads as not
   initialized.
+- **A write into a shared store under a denied `~/.cgh/` fails on one line.**
+  `cgh knowledge promote --to <store>` printed a full Python traceback ending
+  in `PermissionError` when `~/.cgh/` could not be entered, raised from a
+  different place on Python 3.14 than on 3.11 to 3.13. It now prints
+  `cgh knowledge promote: shared store '<store>': directory ... is not
+  accessible (Permission denied)` on stderr and exits 1, the same on every
+  supported version, for a mode (EACCES) as for a sandbox (EPERM); `--json`
+  gives the same text under `error`. The `knowledge_record` and
+  `knowledge_promote` MCP tools answer it as an `error` instead of failing
+  the call. `cgh init` and `cgh setup` write nothing under `~/.cgh/` and
+  already ran with it denied.
 
 ## [0.21.0] - 2026-11-19
 

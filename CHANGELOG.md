@@ -42,6 +42,11 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   without rule lines behaves as before. See docs/INTEGRATIONS.md.
 
 ### Fixed
+- **The announced MCP tool count matches the tools served.** `pyproject.toml`,
+  `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` said 62
+  tools while the reviewed snapshot holds 68, so the package and plugin pages
+  under-reported the server. All three now say 68, and a contract test fails
+  when any of them drifts from the snapshot count.
 - **The Bash hook applies the rules of the repo a command acts on.** The check
   only read the store of the session's directory, so a session started outside
   any repo that ran `git -C <worktree> push` or `cd <worktree> && git push`

@@ -42,6 +42,14 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   without rule lines behaves as before. See docs/INTEGRATIONS.md.
 
 ### Fixed
+- **The Agent hook no longer rewrites the sub-agent call.** The PreToolUse
+  hook for Agent appended the cgh rule (and, with `CGH_AGENT_LOCATIONS=1`, the
+  code locations) to the sub-agent's prompt and returned it as `updatedInput`.
+  Claude Code's auto mode reviews a call before the hook runs, so every Agent
+  call was refused once ("a hook changed this call's input after auto mode
+  reviewed it") and had to be sent again. The same text now goes out as
+  `additionalContext`, like cgh's other reminders, and the call's input is
+  left exactly as it was sent. No cgh hook produces `updatedInput` any more.
 - **The Bash hook applies the rules of the repo a command acts on.** The check
   only read the store of the session's directory, so a session started outside
   any repo that ran `git -C <worktree> push` or `cd <worktree> && git push`

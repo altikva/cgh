@@ -924,12 +924,13 @@ def cmd_hook_precheck_read(args: argparse.Namespace) -> None:
 
 def cmd_hook_precheck_agent(args: argparse.Namespace) -> None:
     """
-    PreToolUse hook for the sub-agent tool (Agent, formerly Task). Appends
-    one line to the sub-agent's brief telling it to locate code with the
-    cgh tools before Read or Grep (opt out with [hooks] agent_rule = false
-    or CGH_HOOK_AGENT_RULE=0). With CGH_AGENT_LOCATIONS=1 it also appends
-    the code locations cgh finds for the brief. Silent outside a cgh repo.
-    Never blocks.
+    PreToolUse hook for the sub-agent tool (Agent, formerly Task). Adds, as
+    additionalContext, one line telling to locate code with the cgh tools
+    before Read or Grep (opt out with [hooks] agent_rule = false or
+    CGH_HOOK_AGENT_RULE=0). With CGH_AGENT_LOCATIONS=1 it also gives the
+    code locations cgh finds for the brief. It never rewrites the tool
+    input: auto mode reviews the call before the hook, and an updatedInput
+    gets the call refused once. Silent outside a cgh repo. Never blocks.
     """
     from cgh.cli import agent_brief
 
@@ -941,15 +942,7 @@ def cmd_hook_precheck_agent(args: argparse.Namespace) -> None:
     root = hook_answers.repo_root(Path(payload.get("cwd") or os.getcwd()))
     if not isinstance(tool_input, dict) or root is None:
         sys.exit(0)
-    updated = agent_brief.agent_brief(root, tool_input)
-    if updated:
-        json.dump(
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "updatedInput": updated,
-                }
-            },
-            sys.stdout,
-        )
+    context = agent_brief.agent_brief(root, tool_input)
+    if context:
+        _emit_nudge(context)
     sys.exit(0)

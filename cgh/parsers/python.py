@@ -560,19 +560,30 @@ class PythonParser(BaseParser):
                                 module = prefix
                             break
 
-                symbols = [
-                    _text(c, src)
-                    for c in node.children
-                    if c.type == "dotted_name" and c != mod_node
-                ]
+                # The imported names, aliased ones included under their own
+                # name: `from pkg import mod as m` imports `mod`.
+                symbols: list[str] = []
+                for c in node.children:
+                    if c.type == "dotted_name" and c != mod_node:
+                        symbols.append(_text(c, src))
+                    elif c.type == "aliased_import":
+                        name_node = c.child_by_field_name("name")
+                        if name_node is not None:
+                            symbols.append(_text(name_node, src))
 
                 # When the import is purely relative + dotted names
-                # (`from . import x, y`), treat each symbol as a sibling
-                # module so the resolver can wire one edge per target.
-                if module in (".", "..") and symbols:
+                # (`from . import x, y`), try each symbol as a sibling
+                # module so the resolver can wire one edge per target. A
+                # name the package's __init__.py defines has no module of
+                # its own: package_member lets the resolver fall back to it.
+                if module and not module.strip(".") and symbols:
                     for sym in symbols:
                         index.imports.append(
-                            ImportRef(source_module=module + sym, symbols=[])
+                            ImportRef(
+                                source_module=module + sym,
+                                symbols=[],
+                                package_member=True,
+                            )
                         )
                 else:
                     index.imports.append(

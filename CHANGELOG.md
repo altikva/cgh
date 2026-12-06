@@ -42,6 +42,16 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   without rule lines behaves as before. See docs/INTEGRATIONS.md.
 
 ### Fixed
+- **Two valid Python import forms now get their IMPORTS edge.** A full index
+  of cgh itself left 17 internal imports unresolved, so `find_callers`,
+  `impact_report` and `tests_for` lost those links. `from . import name`, with
+  `name` defined in the package's `__init__.py` rather than in a sibling
+  module, now lands on that `__init__.py` with `name` as the edge symbol; a
+  `from .absent import x` whose module is missing still resolves to nothing.
+  `from a.b import c`, with `a/b/` a namespace package (no `__init__.py`), now
+  resolves `a/b/c.py` or `a/b/c/__init__.py` for each imported name. Names
+  imported with an alias (`from a.b import c as d`) are kept as imported
+  symbols, which they were not before.
 - **The Bash hook applies the rules of the repo a command acts on.** The check
   only read the store of the session's directory, so a session started outside
   any repo that ran `git -C <worktree> push` or `cd <worktree> && git push`

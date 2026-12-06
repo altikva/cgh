@@ -50,6 +50,11 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   reviewed it") and had to be sent again. The same text now goes out as
   `additionalContext`, like cgh's other reminders, and the call's input is
   left exactly as it was sent. No cgh hook produces `updatedInput` any more.
+- **The announced MCP tool count matches the tools served.** `pyproject.toml`,
+  `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` said 62
+  tools while the reviewed snapshot holds 68, so the package and plugin pages
+  under-reported the server. All three now say 68, and a contract test fails
+  when any of them drifts from the snapshot count.
 - **The Bash hook applies the rules of the repo a command acts on.** The check
   only read the store of the session's directory, so a session started outside
   any repo that ran `git -C <worktree> push` or `cd <worktree> && git push`
@@ -90,6 +95,17 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   read as absent: default settings, no siblings, no shared knowledge hits, and
   no message. The same holds for a repo's `.cgh/`, which then reads as not
   initialized.
+- **A write into a shared store under a denied `~/.cgh/` fails on one line.**
+  `cgh knowledge promote --to <store>` printed a full Python traceback ending
+  in `PermissionError` when `~/.cgh/` could not be entered, raised from a
+  different place on Python 3.14 than on 3.11 to 3.13. It now prints
+  `cgh knowledge promote: shared store '<store>': directory ... is not
+  accessible (Permission denied)` on stderr and exits 1, the same on every
+  supported version, for a mode (EACCES) as for a sandbox (EPERM); `--json`
+  gives the same text under `error`. The `knowledge_record` and
+  `knowledge_promote` MCP tools answer it as an `error` instead of failing
+  the call. `cgh init` and `cgh setup` write nothing under `~/.cgh/` and
+  already ran with it denied.
 
 ## [0.21.0] - 2026-11-19
 

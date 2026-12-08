@@ -632,3 +632,124 @@ class TestPythonImportClassification:
         assert python_import_is_external("scripts.lib.missing", local) is False
         assert python_import_is_external("helpers", local) is False
         assert python_import_is_external("requests.adapters", local) is True
+
+
+class TestPythonFormsWithoutAModuleName:
+    """Two valid Python import forms whose module name alone names no file.
+
+    `from . import name`, with `name` defined in the package's __init__.py,
+    was rewritten `.name` and looked for as `name.py` only. `from a.b import
+    c`, with `a/b/` a namespace package, looked for `a/b.py` or
+    `a/b/__init__.py` and stopped there. Both lost their IMPORTS edge.
+    """
+
+    @staticmethod
+    def _edges(root):
+        conn = get_connection(root)
+        return {
+            (e["src_path"].rsplit("/", 1)[-1], e["dst_path"], e["edge_symbol"])
+            for e in conn.find_neighbors(
+                "IMPORTS",
+                return_src=["path"],
+                return_dst=["path"],
+                return_edge=["symbol"],
+            )
+        }
+
+    def test_the_parser_keeps_a_package_member_apart(self, tmp_path):
+        from cgh.parsers.python import PythonParser
+
+        f = tmp_path / "m.py"
+        f.write_text("from . import name\nfrom .absent import x\n")
+        refs = {i.source_module: i for i in PythonParser().parse(f).imports}
+
+        assert refs[".name"].package_member is True
+        assert refs[".absent"].package_member is False
+
+    def test_an_aliased_name_is_still_an_imported_symbol(self, tmp_path):
+        from cgh.parsers.python import PythonParser
+
+        f = tmp_path / "m.py"
+        f.write_text("from pkg.ns import mod as m, other\n")
+        (imp,) = PythonParser().parse(f).imports
+
+        assert imp.symbols == ["mod", "other"]
+
+    def test_a_name_of_the_package_init_falls_back_to_it(self, tmp_path):
+        from cgh.imports.resolver import resolve_python_targets
+
+        pkg = tmp_path / "pkg"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("def register(): pass\n")
+        importer = pkg / "mod.py"
+        importer.write_text("from . import register\n")
+
+        pairs = resolve_python_targets(
+            ".register", [], importer, tmp_path, package_member=True
+        )
+
+        assert pairs == [((pkg / "__init__.py").resolve(), "register")]
+
+    def test_a_sibling_module_still_wins_over_the_package(self, tmp_path):
+        from cgh.imports.resolver import resolve_python_targets
+
+        pkg = tmp_path / "pkg"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("")
+        (pkg / "helpers.py").write_text("")
+        importer = pkg / "mod.py"
+
+        pairs = resolve_python_targets(
+            ".helpers", [], importer, tmp_path, package_member=True
+        )
+
+        assert pairs == [((pkg / "helpers.py").resolve(), "")]
+
+    def test_a_missing_module_does_not_fall_back_to_the_package(self, tmp_path):
+        """`from .absent import x` names a module that is not there: landing
+        on __init__.py would invent an edge."""
+        from cgh.imports.resolver import resolve_python_targets
+
+        pkg = tmp_path / "pkg"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("")
+        importer = pkg / "mod.py"
+
+        assert resolve_python_targets(".absent", ["x"], importer, tmp_path) == []
+
+    def test_a_namespace_package_resolves_each_imported_module(self, tmp_path):
+        from cgh.imports.resolver import resolve_python_targets
+
+        ns = tmp_path / "pkg" / "ns"
+        (ns / "sub").mkdir(parents=True)
+        (tmp_path / "pkg" / "__init__.py").write_text("")
+        (ns / "mod.py").write_text("")
+        (ns / "sub" / "__init__.py").write_text("")
+        importer = tmp_path / "main.py"
+
+        pairs = resolve_python_targets(
+            "pkg.ns", ["mod", "sub", "missing"], importer, tmp_path
+        )
+
+        assert pairs == [
+            ((ns / "mod.py").resolve(), ""),
+            ((ns / "sub" / "__init__.py").resolve(), ""),
+        ]
+
+    def test_both_forms_produce_imports_edges(self, tmp_path):
+        pkg = tmp_path / "pkg"
+        ns = pkg / "ns"
+        ns.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("def register(): pass\n")
+        (ns / "mod.py").write_text("def f(): pass\n")
+        user = pkg / "user.py"
+        user.write_text("from . import register\n")
+        main = tmp_path / "main.py"
+        main.write_text("from pkg.ns import mod as m\n")
+        for f in (pkg / "__init__.py", ns / "mod.py", user, main):
+            index_file(f, tmp_path)
+
+        edges = self._edges(tmp_path)
+
+        assert ("user.py", str((pkg / "__init__.py").resolve()), "register") in edges
+        assert ("main.py", str((ns / "mod.py").resolve()), "") in edges

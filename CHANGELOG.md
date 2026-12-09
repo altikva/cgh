@@ -9,6 +9,18 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 ## [Unreleased]
 
 ### Added
+- **Per-entry recall counters and `cgh knowledge gc`.** Only outcome verdicts
+  used to fade, so a note nobody rated and nobody recalled ranked the same on
+  day 500 as on day 1, and the recall statistics were daily totals with no
+  entry id. Each entry now has a recall count and a last recall time, moved
+  when a `knowledge_search` answer serves it with a high or medium confidence
+  or when it is read by id. They live in a new `knowledge_usage` table (ids,
+  counts and times only, never the query). With
+  `knowledge_recency_half_life_days` set, the age decay counts from the last
+  recall, so a note still in use does not fade. `cgh knowledge gc [--days N]`
+  lists the entries never rated useful and not recalled for 90 days by
+  default, the candidates to forget or merge; it deletes nothing and leaves
+  out standing instructions, glossary entries, session digests and dead ends.
 - **Check an action against the standing instructions before doing it.** A
   rule stated once ("never push to develop", "no tag without a go") used to be
   prose an agent had to remember. A standing instruction can now carry rule

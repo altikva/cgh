@@ -16,6 +16,7 @@ import re
 import sqlite3
 import threading
 import time
+from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -393,6 +394,19 @@ def _init_conn(
             outcome  TEXT NOT NULL,
             count    INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (day, outcome)
+        )
+    """)
+    # Per-entry recall: how many times a knowledge_search answer, or a read of
+    # the entry by id, served an entry, and when it last did. A table of its own
+    # rather than columns on knowledge: an UPDATE there fires the FTS trigger
+    # and rewrites the entry's index row on every search, and an older owner
+    # reading the same store sees nothing new. Ids, counts and timestamps only,
+    # never the query text.
+    _conn.execute("""
+        CREATE TABLE IF NOT EXISTS knowledge_usage (
+            entry_id          INTEGER PRIMARY KEY,
+            recall_count      INTEGER NOT NULL DEFAULT 0,
+            last_recalled_ts  REAL
         )
     """)
     # Who triggered each call (agent, hook, cli, internal) and which repo it
@@ -1332,6 +1346,13 @@ def knowledge_search(
     hits = search(
         conn, query, kind, max(limit * 3, limit + 10), raw, namespace=namespace
     )
+    # A recall restarts the age clock: a note searches keep serving is not
+    # stale however old it is, while one nobody recalls fades from its origin.
+    last_recalled = (
+        {i: u[1] for i, u in _usage(conn, [h["id"] for h in hits]).items()}
+        if recency_hl > 0
+        else {}
+    )
     # Rank on the unrounded relevance: on a small store BM25 scores are tiny
     # and round to zero, which would erase the outcome and recency factors.
     adjusted: list[float] = []
@@ -1346,6 +1367,7 @@ def knowledge_search(
             origin_ts = (
                 (h.get("provenance") or {}).get("origin_ts") or h.get("ts") or now
             )
+            origin_ts = max(origin_ts, last_recalled.get(h["id"]) or 0.0)
             factor *= recency_factor(
                 now - origin_ts,
                 recency_hl,
@@ -1525,6 +1547,165 @@ def _recall_stats(conn: sqlite3.Connection) -> dict:
         "by_confidence": counts,
         "zero_hit_rate": rate(counts["zero"]),
         "low_confidence_rate": rate(counts["low"]),
+    }
+
+
+@_locked
+def record_entry_recalls(
+    entry_ids: Iterable[object],
+    repo_root: str | Path | None = None,
+    now: float | None = None,
+) -> int:
+    """Count one recall for each entry of this repo's store in ``entry_ids``
+    (a search answer's hits, or an entry read by id): its recall_count goes up
+    by one and its last_recalled_ts moves to ``now``. Anything other than a
+    positive integer id (a namespaced shared-store id) and ids with no entry
+    are skipped. Returns how many entries were counted."""
+    ids = sorted(
+        {
+            i
+            for i in entry_ids
+            if isinstance(i, int) and not isinstance(i, bool) and i > 0
+        }
+    )
+    if not ids:
+        return 0
+    ts = time.time() if now is None else float(now)
+    conn = _get_conn(repo_root)
+    counted = 0
+    for entry_id in ids:
+        # The WHERE on the SELECT is what SQLite needs to parse the upsert, and
+        # it keeps an id with no entry from leaving an orphan counter behind.
+        cur = conn.execute(
+            "INSERT INTO knowledge_usage (entry_id, recall_count, last_recalled_ts) "
+            "SELECT id, 1, ? FROM knowledge WHERE id = ? "
+            "ON CONFLICT(entry_id) DO UPDATE SET "
+            "recall_count = recall_count + 1, last_recalled_ts = excluded.last_recalled_ts",
+            (ts, entry_id),
+        )
+        counted += max(cur.rowcount, 0)
+    conn.commit()
+    return counted
+
+
+def _usage(
+    conn: sqlite3.Connection, entry_ids: Iterable[int] | None = None
+) -> dict[int, tuple[int, float | None]]:
+    """{entry id: (recall_count, last_recalled_ts)} for the given entries, or
+    for every counted entry when ``entry_ids`` is None. Caller holds the lock."""
+    if entry_ids is None:
+        rows = conn.execute(
+            "SELECT entry_id, recall_count, last_recalled_ts FROM knowledge_usage"
+        ).fetchall()
+    else:
+        ids = [i for i in entry_ids if isinstance(i, int)]
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        rows = conn.execute(
+            "SELECT entry_id, recall_count, last_recalled_ts FROM knowledge_usage "
+            f"WHERE entry_id IN ({marks})",
+            ids,
+        ).fetchall()
+    return {int(r[0]): (int(r[1] or 0), r[2]) for r in rows}
+
+
+@_locked
+def knowledge_usage(
+    entry_ids: Iterable[int] | None = None,
+    repo_root: str | Path | None = None,
+) -> dict[int, tuple[int, float | None]]:
+    """{entry id: (recall_count, last_recalled_ts)} from this repo's store. An
+    entry never recalled has no row."""
+    return _usage(_get_conn(repo_root), entry_ids)
+
+
+# How long an entry may go unrecalled before `cgh knowledge gc` lists it.
+DEFAULT_STALE_DAYS = 90.0
+
+
+def _iso_minute(ts: float | None) -> str | None:
+    if not ts:
+        return None
+    return time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(float(ts)))
+
+
+@_locked
+def knowledge_stale(
+    idle_days: float = DEFAULT_STALE_DAYS,
+    limit: int = 50,
+    repo_root: str | Path | None = None,
+    now: float | None = None,
+) -> dict:
+    """Live entries of this repo's store that nothing uses: never rated useful,
+    and not recalled for ``idle_days`` (or never recalled, and older than
+    that). These are the candidates to forget, or to merge into a newer entry.
+    Read-only: nothing is deleted.
+
+    Left out on purpose: standing instructions and glossary entries (durable,
+    they never fade), session digests and checkpoints (session state read by
+    resume, not by search), and entries carrying a dead_end verdict (a false
+    trail is kept so nobody pays for it twice).
+
+    Returns {"idle_days", "total", "entries"}, the stalest first; each entry
+    has id, title, kind, tags, recorded, recall_count, last_recalled,
+    idle_days, reason and, when rated, outcome.
+    """
+    from cgh.state.knowledge_outcomes import RECENCY_EXEMPT_KINDS
+
+    now = time.time() if now is None else float(now)
+    cutoff = now - max(0.0, float(idle_days)) * 86400.0
+    conn = _get_conn(repo_root)
+    verdicts: dict[int, set[str]] = {}
+    for entry_id, verdict in conn.execute(
+        "SELECT entry_id, verdict FROM knowledge_outcome WHERE entry_id IS NOT NULL"
+    ).fetchall():
+        verdicts.setdefault(int(entry_id), set()).add(str(verdict))
+    entries: dict = {}
+    if verdicts:
+        entries, _files = _outcome_scores(conn, now, _half_life_days(repo_root))
+    usage = _usage(conn)
+    rows = conn.execute(
+        "SELECT id, kind, title, tags, ts, origin_ts FROM knowledge "
+        "WHERE superseded_by IS NULL"
+    ).fetchall()
+    stale: list[tuple[float, dict]] = []
+    for entry_id, kind, title, tags, ts, origin_ts in rows:
+        if kind in RECENCY_EXEMPT_KINDS:
+            continue
+        if _tag_set(tags or "") & _SESSION_STATE_TAGS:
+            continue
+        if verdicts.get(entry_id, set()) & {"useful", "dead_end"}:
+            continue
+        count, last = usage.get(entry_id, (0, None))
+        recorded = float(origin_ts or ts or 0.0)
+        since = max(recorded, float(last or 0.0))
+        if since > cutoff:
+            continue
+        idle = int((now - since) // 86400)
+        row: dict = {
+            "id": entry_id,
+            "title": title,
+            "kind": kind,
+            "tags": [t for t in (tags or "").split(",") if t],
+            "recorded": _iso_minute(recorded),
+            "recall_count": count,
+            "last_recalled": _iso_minute(last),
+            "idle_days": idle,
+            "reason": (
+                f"not recalled for {idle} days"
+                if count
+                else f"never recalled in {idle} days"
+            ),
+        }
+        if entry_id in entries:
+            row["outcome"] = {"status": entries[entry_id].status}
+        stale.append((since, row))
+    stale.sort(key=lambda s: (s[0], s[1]["id"]))
+    return {
+        "idle_days": idle_days,
+        "total": len(stale),
+        "entries": [r for _since, r in stale[: max(0, int(limit))]],
     }
 
 
@@ -1956,6 +2137,7 @@ def knowledge_forget(
     # FTS sync is handled by the AFTER DELETE trigger.
     conn.execute("DELETE FROM knowledge WHERE id = ?", (entry_id,))
     conn.execute("DELETE FROM knowledge_outcome WHERE entry_id = ?", (entry_id,))
+    conn.execute("DELETE FROM knowledge_usage WHERE entry_id = ?", (entry_id,))
     conn.commit()
     return True
 

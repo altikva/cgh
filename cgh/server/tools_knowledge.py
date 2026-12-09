@@ -16,6 +16,7 @@ import json
 from pydantic import StrictInt
 
 from cgh.core.config import state_dir_for
+from cgh.errors import SharedStoreUnavailable
 from cgh.server._budget import dumps_answer
 
 
@@ -520,9 +521,10 @@ def register(mcp) -> None:
                 origin_repo=origin_repo,
                 symptom=symptom,
             )
-        except ValueError as exc:
-            # A rejected shared-namespace write (bad name, or a durable-authority
-            # kind that may not be shared): report it, do not write.
+        except (ValueError, SharedStoreUnavailable) as exc:
+            # A rejected shared-namespace write (bad name, a durable-authority
+            # kind that may not be shared, or a store whose directory is
+            # denied): report it, do not write.
             return dumps_answer({"error": str(exc)})
         try:
             from cgh.state.activity import log as _log
@@ -1152,7 +1154,7 @@ def register(mcp) -> None:
                 origin_repo=repo_slug(root),
                 dry_run=bool(dry_run),
             )
-        except ValueError as exc:
+        except (ValueError, SharedStoreUnavailable) as exc:
             return dumps_answer({"error": str(exc)})
         try:
             from cgh.state.activity import log as _log

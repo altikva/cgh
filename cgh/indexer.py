@@ -27,7 +27,7 @@ from cgh.core.protocol import GraphDB
 from cgh.core.utils import quiet_subprocess_kwargs
 
 from .parsers import get_parser, is_supported
-from .parsers.base import IMPORT_DYNAMIC, IMPORT_REEXPORT, FileIndex
+from .parsers.base import IMPORT_DYNAMIC, IMPORT_REEXPORT, FileIndex, ImportRef
 
 # The tree walks recurse once per nesting level, and generated or heavily
 # nested code (big JSX trees, protobuf stubs, long method chains) goes deeper
@@ -881,6 +881,36 @@ def _count_import(lang: str, resolved: bool, source_module: str = "") -> None:
         )
 
 
+def _resolve_import_targets(
+    lang: str, imp: ImportRef, importer: str | Path, repo_root: Path
+) -> list[tuple[Path, str]]:
+    """The (target file, symbol) pairs one import statement reaches.
+
+    One edge per symbol lets MCP tools answer "who imports name X"; a
+    whole-module pull carries the empty symbol. A barrel re-export can name
+    hundreds of symbols, so past a cap they collapse to one whole-module edge
+    rather than flooding the graph. Python goes through
+    resolve_python_targets, which also reads names defined in a package's
+    __init__.py and modules of a namespace package.
+    """
+    from cgh.imports.resolver import resolve_import, resolve_python_targets
+
+    if lang == "python":
+        pairs = resolve_python_targets(
+            imp.source_module,
+            imp.symbols,
+            Path(importer),
+            repo_root,
+            package_member=imp.package_member,
+        )
+    else:
+        target = resolve_import(lang, imp.source_module, importer, repo_root)
+        pairs = [] if target is None else [(target, s) for s in imp.symbols or [""]]
+    if len(pairs) > _MAX_IMPORT_SYMBOLS:
+        pairs = list(dict.fromkeys((target, "") for target, _ in pairs))
+    return pairs
+
+
 def _ingest_imports(conn: GraphDB, idx: FileIndex, repo_root: Path | None) -> None:
     """
     Wire IMPORTS edges from idx.imports into the graph.
@@ -893,7 +923,6 @@ def _ingest_imports(conn: GraphDB, idx: FileIndex, repo_root: Path | None) -> No
     """
     if not idx.imports or repo_root is None:
         return
-    from cgh.imports.resolver import resolve_import
 
     seen_targets: set[str] = set()
     stubbed: set[str] = set()
@@ -903,32 +932,23 @@ def _ingest_imports(conn: GraphDB, idx: FileIndex, repo_root: Path | None) -> No
     # barrel), then a plain import, then a dynamic one.
     rank = {IMPORT_REEXPORT: 0, "": 1, IMPORT_DYNAMIC: 2}
     for imp in sorted(idx.imports, key=lambda i: rank.get(i.kind, 1)):
-        target = resolve_import(idx.lang, imp.source_module, idx.path, repo_root)
-        _count_import(idx.lang, target is not None, imp.source_module)
-        if target is None:
-            continue
-        target_str = str(target)
-        if target_str == idx.path:
-            # File importing itself, skip the self-loop.
-            continue
+        pairs = _resolve_import_targets(idx.lang, imp, idx.path, repo_root)
+        _count_import(idx.lang, bool(pairs), imp.source_module)
+        for target, sym in pairs:
+            target_str = str(target)
+            if target_str == idx.path:
+                # File importing itself, skip the self-loop.
+                continue
 
-        # Make sure the target File exists. During incremental indexing
-        # the importer may be processed before its dependency, so upsert
-        # creates a stub node carrying just the path. Once the target's
-        # own index_file runs, the same key gets upserted with full metadata.
-        conn.upsert_node("File", "path", target_str, {})
-        stubbed.add(target_str)
+            # Make sure the target File exists. During incremental indexing
+            # the importer may be processed before its dependency, so upsert
+            # creates a stub node carrying just the path. Once the target's
+            # own index_file runs, the same key gets upserted with full
+            # metadata.
+            if target_str not in stubbed:
+                conn.upsert_node("File", "path", target_str, {})
+                stubbed.add(target_str)
 
-        # Symbol annotation on the edge. If the import named multiple
-        # symbols, write one edge per symbol so MCP tools can answer
-        # "who imports name X". Single edge with empty symbol when the
-        # import is a whole-module pull. A barrel re-export can name
-        # hundreds of symbols, so collapse past a cap to one whole-module
-        # edge rather than flooding the graph with per-symbol edges.
-        symbols = imp.symbols if imp.symbols else [""]
-        if len(symbols) > _MAX_IMPORT_SYMBOLS:
-            symbols = [""]
-        for sym in symbols:
             edge_key = f"{target_str}::{sym}"
             if edge_key in seen_targets:
                 continue

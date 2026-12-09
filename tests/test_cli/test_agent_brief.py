@@ -5,7 +5,9 @@
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
 # Description: The sub-agent brief: the cgh rule line (default on, opt-out),
-#              the locations (CGH_AGENT_LOCATIONS=1), and the default install.
+#              the locations (CGH_AGENT_LOCATIONS=1), delivered as
+#              additionalContext with the tool input left as it was, and the
+#              default install.
 
 from __future__ import annotations
 
@@ -45,15 +47,34 @@ def _run(monkeypatch, capsys, payload: dict) -> dict:
     return json.loads(out)["hookSpecificOutput"] if out else {}
 
 
+def _context(out: dict) -> str:
+    """The hook's additionalContext, after checking it is all it carries."""
+    assert set(out) == {"hookEventName", "additionalContext"}
+    assert out["hookEventName"] == "PreToolUse"
+    return out["additionalContext"]
+
+
+def test_agent_call_gets_only_additional_context(monkeypatch, capsys, repo):
+    tool_input = {"description": "fix", "prompt": "Make `charge_card` retry once."}
+    sent = json.loads(json.dumps(tool_input))
+    out = _run(monkeypatch, capsys, {"tool_input": tool_input, "cwd": str(repo)})
+    assert "updatedInput" not in out
+    assert "permissionDecision" not in out
+    _context(out)
+    # The prompt and every other field stay as they were sent.
+    assert tool_input == sent
+
+
 def test_sub_agent_brief_gets_the_locations(monkeypatch, capsys, repo):
     tool_input = {"description": "fix", "prompt": "Make `charge_card` retry once."}
     out = _run(monkeypatch, capsys, {"tool_input": tool_input, "cwd": str(repo)})
-    updated = out["updatedInput"]
-    assert updated["description"] == "fix"
-    assert updated["prompt"].startswith("Make `charge_card` retry once.")
-    assert "app/billing.py:10-30  function charge_card" in updated["prompt"]
-    # Already enriched: left alone.
-    assert ab.agent_brief(repo, updated) is None
+    context = _context(out)
+    assert context.startswith("[cgh] Start from")
+    assert "app/billing.py:10-30  function charge_card" in context
+    assert context.endswith(ab.rule_line(repo))
+    # A brief that already carries the rule and the locations: nothing to add.
+    enriched = {**tool_input, "prompt": tool_input["prompt"] + "\n\n" + context}
+    assert ab.agent_brief(repo, enriched) is None
 
 
 def test_sub_agent_brief_without_a_match_gets_only_the_rule(monkeypatch, capsys, repo):
@@ -62,27 +83,21 @@ def test_sub_agent_brief_without_a_match_gets_only_the_rule(monkeypatch, capsys,
         capsys,
         {"tool_input": {"prompt": "Write a haiku."}, "cwd": str(repo)},
     )
-    assert out["updatedInput"]["prompt"] == "Write a haiku.\n\n" + ab.rule_line(repo)
+    assert _context(out) == ab.rule_line(repo)
 
 
-def test_locations_switch_off_still_appends_the_rule(monkeypatch, capsys, repo):
+def test_locations_switch_off_still_gives_the_rule(monkeypatch, capsys, repo):
     monkeypatch.delenv("CGH_AGENT_LOCATIONS")
     tool_input = {"prompt": "Make `charge_card` retry once."}
     out = _run(monkeypatch, capsys, {"tool_input": tool_input, "cwd": str(repo)})
-    prompt = out["updatedInput"]["prompt"]
-    assert "[cgh] Start from" not in prompt
-    assert "app/billing.py" not in prompt
-    assert prompt.endswith(ab.rule_line(repo))
+    assert _context(out) == ab.rule_line(repo)
 
 
-def test_rule_is_appended_once(monkeypatch, capsys, repo):
-    tool_input = {"prompt": "Make `charge_card` retry once."}
-    out = _run(monkeypatch, capsys, {"tool_input": tool_input, "cwd": str(repo)})
-    updated = out["updatedInput"]
-    assert updated["prompt"].count(ab.rule_line(repo)) == 1
-    assert ab.agent_brief(repo, updated) is None
-    again = _run(monkeypatch, capsys, {"tool_input": updated, "cwd": str(repo)})
-    assert again == {}
+def test_rule_already_in_the_brief_is_not_repeated(monkeypatch, capsys, repo):
+    monkeypatch.delenv("CGH_AGENT_LOCATIONS")
+    prompt = "Make `charge_card` retry once.\n\n" + ab.rule_line(repo)
+    tool_input = {"prompt": prompt}
+    assert _run(monkeypatch, capsys, {"tool_input": tool_input, "cwd": str(repo)}) == {}
 
 
 def test_rule_line_is_short_and_names_the_prefix(repo):
@@ -118,9 +133,9 @@ def test_opt_out_keeps_the_locations(monkeypatch, capsys, repo):
     monkeypatch.setenv("CGH_HOOK_AGENT_RULE", "0")
     tool_input = {"prompt": "Make `charge_card` retry once."}
     out = _run(monkeypatch, capsys, {"tool_input": tool_input, "cwd": str(repo)})
-    prompt = out["updatedInput"]["prompt"]
-    assert "app/billing.py:10-30" in prompt
-    assert ab.rule_line(repo) not in prompt
+    context = _context(out)
+    assert "app/billing.py:10-30" in context
+    assert ab.rule_line(repo) not in context
 
 
 def test_outside_a_cgh_repo_is_silent(monkeypatch, capsys, tmp_path):

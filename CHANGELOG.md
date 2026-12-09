@@ -52,6 +52,29 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   `knowledge_search` and `decide` both benefit, so `decide`'s
   `evidence.untrusted` is no longer empty on a sentence. Shared hits stay
   marked `untrusted` and are never recommended.
+- **Two valid Python import forms now get their IMPORTS edge.** A full index
+  of cgh itself left 17 internal imports unresolved, so `find_callers`,
+  `impact_report` and `tests_for` lost those links. `from . import name`, with
+  `name` defined in the package's `__init__.py` rather than in a sibling
+  module, now lands on that `__init__.py` with `name` as the edge symbol; a
+  `from .absent import x` whose module is missing still resolves to nothing.
+  `from a.b import c`, with `a/b/` a namespace package (no `__init__.py`), now
+  resolves `a/b/c.py` or `a/b/c/__init__.py` for each imported name. Names
+  imported with an alias (`from a.b import c as d`) are kept as imported
+  symbols, which they were not before.
+- **The Agent hook no longer rewrites the sub-agent call.** The PreToolUse
+  hook for Agent appended the cgh rule (and, with `CGH_AGENT_LOCATIONS=1`, the
+  code locations) to the sub-agent's prompt and returned it as `updatedInput`.
+  Claude Code's auto mode reviews a call before the hook runs, so every Agent
+  call was refused once ("a hook changed this call's input after auto mode
+  reviewed it") and had to be sent again. The same text now goes out as
+  `additionalContext`, like cgh's other reminders, and the call's input is
+  left exactly as it was sent. No cgh hook produces `updatedInput` any more.
+- **The announced MCP tool count matches the tools served.** `pyproject.toml`,
+  `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` said 62
+  tools while the reviewed snapshot holds 68, so the package and plugin pages
+  under-reported the server. All three now say 68, and a contract test fails
+  when any of them drifts from the snapshot count.
 - **The Bash hook applies the rules of the repo a command acts on.** The check
   only read the store of the session's directory, so a session started outside
   any repo that ran `git -C <worktree> push` or `cd <worktree> && git push`
@@ -92,6 +115,17 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   read as absent: default settings, no siblings, no shared knowledge hits, and
   no message. The same holds for a repo's `.cgh/`, which then reads as not
   initialized.
+- **A write into a shared store under a denied `~/.cgh/` fails on one line.**
+  `cgh knowledge promote --to <store>` printed a full Python traceback ending
+  in `PermissionError` when `~/.cgh/` could not be entered, raised from a
+  different place on Python 3.14 than on 3.11 to 3.13. It now prints
+  `cgh knowledge promote: shared store '<store>': directory ... is not
+  accessible (Permission denied)` on stderr and exits 1, the same on every
+  supported version, for a mode (EACCES) as for a sandbox (EPERM); `--json`
+  gives the same text under `error`. The `knowledge_record` and
+  `knowledge_promote` MCP tools answer it as an `error` instead of failing
+  the call. `cgh init` and `cgh setup` write nothing under `~/.cgh/` and
+  already ran with it denied.
 
 ## [0.21.0] - 2026-11-19
 

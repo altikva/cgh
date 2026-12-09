@@ -443,9 +443,11 @@ class CghConfig:
 
     # Half-life, in days, of a knowledge note's own age: a note this old ranks
     # half as high in search, on top of its outcome factor. Zero (the default)
-    # turns age decay off, so ranking is unchanged unless this is set. Distinct
-    # from the outcome half-life above; standing_instruction and glossary notes,
-    # and notes rated useful or preferred, never decay.
+    # turns age decay off, so ranking is unchanged unless this is set. The age
+    # counts from the note's last recall by a search when there is one, so a
+    # note searches keep serving does not fade. Distinct from the outcome
+    # half-life above; standing_instruction and glossary notes, and notes rated
+    # useful or preferred, never decay.
     knowledge_recency_half_life_days: float = 0.0
 
     # Shared knowledge stores this repo reads by default, without scope="all",
@@ -766,6 +768,7 @@ max_file_size_kb = 500
 # knowledge_half_life_days = 30
 # A knowledge note's own age can fade its search rank too, on top of its
 # outcome: a note this many days old ranks half as high. 0 (the default) is off.
+# The age counts from the note's last recall by a search, when there is one.
 # standing_instruction and glossary notes, and notes rated useful, never decay.
 # knowledge_recency_half_life_days = 0
 # Shared knowledge stores this repo reads by default, without scope="all".

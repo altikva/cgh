@@ -7,7 +7,9 @@
 # Description: MCP tools for cgh's knowledge store: record, search,
 #              list, terms (glossary), forget, outcome, and compact_session.
 #              Lets Claude persist distilled insights across sessions and
-#              record whether relying on them worked.
+#              record whether relying on them worked. A search answer and a
+#              read by id count a recall for each repo entry they serve, the
+#              usage `cgh knowledge gc` reads to list stale entries.
 
 from __future__ import annotations
 
@@ -277,6 +279,22 @@ def _parse_since(value: str) -> float:
         return float(parse_time(value))
     except Exception:
         return 0.0
+
+
+def _count_recalls(hits: list[dict], root) -> None:
+    """Count a recall for each entry of this repo's store an answer served.
+    A weak (low confidence) hit is a near miss shown for lack of better, not a
+    recall, and a shared or federated hit belongs to another store: neither is
+    counted. A counter write never fails the answer."""
+    from cgh.state.call_log import record_entry_recalls
+
+    ids = [
+        h.get("id") for h in hits if not h.get("scope") and h.get("confidence") != "low"
+    ]
+    try:
+        record_entry_recalls(ids, repo_root=root)
+    except Exception:
+        pass  # usage counters are a hint for gc, never worth failing a read
 
 
 def _mark_shared(rows: list[dict], ns: str) -> list[dict]:
@@ -728,6 +746,7 @@ def register(mcp) -> None:
 
         payload = json.loads(json.dumps(payload, default=str))
         _fit_search_answer(payload, drop_hits=limit <= _kr.DEFAULT_LIMIT)
+        _count_recalls(payload.get("hits") or [], root)
         return dumps_answer(payload)
 
     @mcp.tool()
@@ -850,6 +869,7 @@ def register(mcp) -> None:
             entry = knowledge_get(eid, repo_root=_srv._root)
             if entry is None:
                 return dumps_answer({"error": f"no knowledge entry with id {eid}"})
+            _count_recalls([{"id": eid}], _srv._root)
             return dumps_answer(
                 {"entry_id": eid, "total": 1, "returned": 1, "has_more": False,
                  "entries": json.loads(json.dumps([entry], default=str))}

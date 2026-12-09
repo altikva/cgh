@@ -19,6 +19,9 @@
 #              `cgh knowledge outcome` records whether relying on an entry or
 #              a file worked (useful, dead_end, corrected); `cgh knowledge
 #              outcomes` shows the derived standing of rated entries and files.
+#              `cgh knowledge gc` lists the stale entries: never rated useful
+#              and not recalled by a search for a while, the candidates to
+#              forget or merge (read-only).
 #              `cgh knowledge export` / `import` move a filtered store between
 #              checkouts as JSON Lines (wraps state/knowledge_transfer).
 
@@ -39,7 +42,7 @@ from cgh.core.config import state_dir_for
 def register_knowledge_parser(sub) -> None:
     kp = sub.add_parser(
         "knowledge",
-        help="Knowledge store maintenance (promote, outcomes, export, import)",
+        help="Knowledge store maintenance (promote, outcomes, gc, export, import)",
     )
     ksub = kp.add_subparsers(dest="knowledge_cmd")
     pr = ksub.add_parser(
@@ -127,6 +130,20 @@ def register_knowledge_parser(sub) -> None:
         help="With corrected: the id of the entry that fixed it",
     )
     oc.add_argument("--json", action="store_true", help="Machine-readable output")
+
+    gc = ksub.add_parser(
+        "gc",
+        help="List stale entries nobody uses: candidates to forget or merge",
+    )
+    gc.add_argument(
+        "--days",
+        type=float,
+        default=90.0,
+        help="Idle window: list entries not recalled for this many days, or "
+        "never recalled and older than that (default: 90)",
+    )
+    gc.add_argument("--limit", type=int, default=50, help="Most entries to list")
+    gc.add_argument("--json", action="store_true", help="Machine-readable output")
 
     ol = ksub.add_parser("outcomes", help="Show rated entries and files")
     ol.add_argument("--limit", type=int, default=20, help="Rows per section")
@@ -368,6 +385,48 @@ def _cmd_outcomes(args: argparse.Namespace) -> None:
             )
 
 
+def _cmd_gc(args: argparse.Namespace) -> None:
+    """`cgh knowledge gc`: list the entries no search serves any more and that
+    nobody rated useful. Read-only; forgetting or merging stays a decision."""
+    from cgh.state.call_log import knowledge_stale
+
+    as_json = bool(args.json)
+    root = _store_root(as_json)
+    if args.days < 0 or args.limit < 0:
+        _fail("--days and --limit must not be negative", as_json)
+    report = knowledge_stale(idle_days=args.days, limit=args.limit, repo_root=root)
+    if as_json:
+        print(json.dumps(report, indent=2))
+        return
+    days = f"{args.days:g}"
+    if not report["total"]:
+        console.print(
+            f"No stale entry: everything was recalled in the last {days} days."
+        )
+        return
+    shown = len(report["entries"])
+    head = f"[bold]{report['total']} stale entr{'y' if report['total'] == 1 else 'ies'}[/bold]"
+    if shown < report["total"]:
+        head += f" ({shown} shown)"
+    console.print(f"{head}, not recalled for {days} days and never rated useful:")
+    for e in report["entries"]:
+        recalled = (
+            f"{e['recall_count']}x, last {e['last_recalled'][:10]}"
+            if e["recall_count"]
+            else "never recalled"
+        )
+        status = f" {e['outcome']['status']}" if e.get("outcome") else ""
+        console.print(
+            f"  #{e['id']:<5} {e['idle_days']:>4}d  {recalled:<26} "
+            f"[{e['kind']}]{status} {str(e['title'])[:70]}"
+        )
+    console.print(
+        "[dim]Nothing was deleted. Forget an entry with the[/dim] "
+        "[cyan]knowledge_forget[/cyan] [dim]MCP tool, or merge it into a newer "
+        "entry with knowledge_record(supersedes=<id>).[/dim]"
+    )
+
+
 def _err(msg: str) -> None:
     import sys
 
@@ -474,6 +533,9 @@ def cmd_knowledge(args: argparse.Namespace) -> None:
     if sub == "outcomes":
         _cmd_outcomes(args)
         return
+    if sub == "gc":
+        _cmd_gc(args)
+        return
     if sub == "merge-legacy":
         _cmd_merge_legacy(args)
         return
@@ -482,6 +544,7 @@ def cmd_knowledge(args: argparse.Namespace) -> None:
             "[yellow]Usage:[/yellow] cgh knowledge promote [--to <namespace|checkout>] "
             "[--since T] [--tags ...] [--dry-run] | "
             "outcome <verdict> [--id N | --query Q] [--file F] | outcomes | "
+            "gc [--days N] | "
             "export [--before-commit REV] [--exclude-tag GLOB] | import [FILE] | "
             "merge-legacy [--root R]"
         )

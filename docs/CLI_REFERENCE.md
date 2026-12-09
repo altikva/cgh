@@ -1296,6 +1296,36 @@ status (`preferred`, `useful`, `contested`, `dead_end`, `corrected`, `faded`),
 decayed score and verdict counts. Verdicts fade with a half-life set by
 `[cgh] knowledge_half_life_days` (30 days by default).
 
+#### `knowledge gc`
+
+List the entries nobody uses: never rated useful, and not recalled for a
+while. They are the candidates to forget, or to merge into a newer entry.
+
+```
+cgh knowledge gc [--days N] [--limit N] [--json]
+```
+
+A recall is a `knowledge_search` answer that served the entry with a high or
+medium confidence, or a read of the entry with `knowledge_list(entry_id=...)`.
+Each one adds to the entry's recall count and moves its last recall time; a
+weak (low confidence) hit, a shared-store hit and a plain listing do not
+count. The counters live in their own `knowledge_usage` table (entry id,
+count, last recall time, never the query) and stay in the store they were
+counted in: export, import and promotion leave them behind.
+
+An entry is listed when it was last recalled more than `--days` ago (90 by
+default), or was never recalled and was recorded more than `--days` ago. The
+stalest come first, with the idle time, the recall count and the outcome
+status when one is on record. Left out on purpose: standing instructions and
+glossary entries, session digests and checkpoints, superseded entries, and
+entries with a `useful` or `dead_end` verdict (a false trail is kept so nobody
+pays for it twice). The command deletes nothing: forget an entry with the
+`knowledge_forget` MCP tool, or merge it with `knowledge_record(supersedes=N)`.
+
+With `[cgh] knowledge_recency_half_life_days` set, a recall also restarts the
+entry's age clock for search ranking: a note searches keep serving does not
+fade, one nobody recalls fades from its origin.
+
 #### `knowledge export` / `knowledge import`
 
 Copy a filtered knowledge store from one checkout to another, from the shell,

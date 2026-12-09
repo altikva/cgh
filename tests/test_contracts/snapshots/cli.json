@@ -560,6 +560,15 @@
               "-h"
             ]
           },
+          "gc": {
+            "options": [
+              "--days",
+              "--help",
+              "--json",
+              "--limit",
+              "-h"
+            ]
+          },
           "import": {
             "options": [
               "--help",

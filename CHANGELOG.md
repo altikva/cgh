@@ -65,6 +65,12 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   tools while the reviewed snapshot holds 68, so the package and plugin pages
   under-reported the server. All three now say 68, and a contract test fails
   when any of them drifts from the snapshot count.
+- **pydantic is a declared dependency.** `cgh/server/tools_knowledge.py`
+  imports `pydantic.StrictInt` directly, but pydantic only reached the install
+  through fastmcp. A fastmcp release that changed or dropped that dependency
+  would have broken the import without the resolver noticing. The floor is
+  `pydantic>=2.12`, the minimum recent fastmcp releases require, so the
+  lowest-direct CI job tests the same floor.
 - **The Bash hook applies the rules of the repo a command acts on.** The check
   only read the store of the session's directory, so a session started outside
   any repo that ran `git -C <worktree> push` or `cd <worktree> && git push`

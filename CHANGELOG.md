@@ -42,6 +42,16 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   without rule lines behaves as before. See docs/INTEGRATIONS.md.
 
 ### Fixed
+- **A question worded as a sentence now finds shared-store entries too.**
+  The subscribed shared stores were read with one `LIKE` on the whole query,
+  so "which merge method do we use on develop" found the repo's entries but
+  almost never a shared one, while a single word ("squash") did. Shared stores
+  are now read with the same recall as the repo store: the query's concepts
+  (stems, accents and case folded, French and English synonyms), hits ranked
+  by how many concepts they cover, weak hits dropped next to a better one.
+  `knowledge_search` and `decide` both benefit, so `decide`'s
+  `evidence.untrusted` is no longer empty on a sentence. Shared hits stay
+  marked `untrusted` and are never recommended.
 - **Two valid Python import forms now get their IMPORTS edge.** A full index
   of cgh itself left 17 internal imports unresolved, so `find_callers`,
   `impact_report` and `tests_for` lost those links. `from . import name`, with

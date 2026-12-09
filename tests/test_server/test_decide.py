@@ -359,3 +359,25 @@ def test_the_answer_stays_within_the_search_budget(decide, repo):
     out = decide(question="squash merge into develop", limit=10)
     assert out["recommendation"] is not None
     assert answer_bytes(out) <= SEARCH_TARGET_BYTES
+
+
+# --- a question worded as a sentence --------------------------------------------
+
+
+def test_a_sentence_reaches_a_shared_entry_worded_differently(decide, repo):
+    _subscribe(repo, "org-platform")
+    knowledge_record(
+        "Feature branches are squash merged into develop",
+        "Keeps the history of the integration branch linear.",
+        kind="decision",
+        repo_root=repo,
+        namespace="org-platform",
+        origin_repo="media-service",
+    )
+    out = decide(question="which merge method do we use on develop")
+    # Found, listed apart as untrusted, never recommended.
+    assert out["recommendation"] is None
+    assert out["evidence"]["supporting"] == []
+    (shared,) = out["evidence"]["untrusted"]
+    assert shared["id"].startswith("org-platform:")
+    assert shared["origin_repo"] == "media-service"

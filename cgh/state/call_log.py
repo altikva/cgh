@@ -1568,6 +1568,7 @@ def knowledge_search_ro(
     kind: str | None = None,
     limit: int = 10,
     with_provenance: bool = False,
+    recall: bool = False,
 ) -> list[dict]:
     """Read-only knowledge search against an arbitrary knowledge store (a
     federated child's call_log.db, or a shared store's knowledge.db). Fresh
@@ -1577,7 +1578,14 @@ def knowledge_search_ro(
 
     With with_provenance, each hit also carries origin_repo, origin_id and
     namespace when the store has those columns, for cross-store de-duplication;
-    a store predating them (an old child) silently reads back without."""
+    a store predating them (an old child) silently reads back without.
+
+    With recall, a free-text query is matched like the repo store's recall
+    search: by its concepts (stems, folded accents and case, French and
+    English synonyms), not as one literal substring, so a question worded as
+    a sentence finds an entry worded differently. Hits are ranked by the share
+    of concepts they cover, newest first inside a share, and carry a
+    ``confidence``; weak hits only fill an answer that has nothing better."""
     # os.path.exists, not Path.exists: a store under a directory that denies
     # the lookup reads as absent on every Python version.
     if not os.path.exists(db_path):
@@ -1588,21 +1596,26 @@ def knowledge_search_ro(
         conn = sqlite3.connect(ro_sqlite_uri(db_path), uri=True)
     except sqlite3.Error:
         return []
+    from cgh.state import knowledge_recall as kr
+
+    items = kr.concepts(query) if recall and query.strip() else []
     like = f"%{query}%"
     base = "id, kind, title, body, tags, file_refs, session_id, ts"
     prov = ", origin_repo, origin_id, namespace"
 
     def _run(cols: str) -> list:
-        sql = (
-            f"SELECT {cols} FROM knowledge WHERE superseded_by IS NULL "
-            "AND (title LIKE ? OR body LIKE ? OR tags LIKE ?) "
-        )
-        params: list = [like, like, like]
+        sql = f"SELECT {cols} FROM knowledge WHERE superseded_by IS NULL "
+        params: list = []
+        if not items:
+            sql += "AND (title LIKE ? OR body LIKE ? OR tags LIKE ?) "
+            params += [like, like, like]
         if kind:
             sql += "AND kind = ? "
             params.append(kind)
         sql += "ORDER BY ts DESC LIMIT ?"
-        params.append(limit)
+        # A recall search grades the live rows in Python, newest first, up to
+        # a bound that keeps a large store cheap to read.
+        params.append(_RO_RECALL_SCAN if items else limit)
         return conn.execute(sql, params).fetchall()
 
     has_prov = with_provenance
@@ -1617,15 +1630,54 @@ def knowledge_search_ro(
         return []
     finally:
         conn.close()
+    if items:
+        rows = _ro_recall_rank(rows, items, query, limit)
     out: list[dict] = []
     for i, row in enumerate(rows):
+        conf = None
+        if items:
+            row, conf = row
         hit = _knowledge_row_to_dict(row[:8], score=1.0 / (i + 1))
+        if conf is not None:
+            hit["confidence"] = conf
         if has_prov:
             hit["origin_repo"] = row[8]
             hit["origin_id"] = row[9]
             hit["namespace"] = row[10]
         out.append(hit)
     return out
+
+
+# Most live rows a recall read of a foreign store grades, newest first.
+_RO_RECALL_SCAN = 5000
+
+
+def _ro_recall_rank(
+    rows: list, items: list, query: str, limit: int
+) -> list[tuple[tuple, str]]:
+    """The rows of a read-only recall search that cover a concept of the
+    query (or hold it as written), best covered first, newest first inside a
+    grade (rows arrive newest first and the sort is stable), each with its
+    confidence. Low hits are dropped next to a better one and capped at
+    _WEAK_HITS when they are all there is, as in the repo store."""
+    from cgh.state import knowledge_recall as kr
+
+    needle = kr.fold(query).strip()
+    graded: list[tuple[float, tuple, str]] = []
+    for row in rows:
+        title, body, tags = row[2] or "", row[3] or "", row[4] or ""
+        matched, counted = kr.coverage(items, f"{title} {tags}", body)
+        conf = kr.confidence(matched, counted)
+        literal = bool(needle) and needle in kr.fold(f"{title} {body} {tags}")
+        if conf is None and not literal:
+            continue
+        ratio = matched / counted if counted else 0.0
+        graded.append((ratio, row, conf or "high"))
+    graded.sort(key=lambda g: -g[0])
+    strong = [(r, c) for _, r, c in graded if c != "low"]
+    if strong:
+        return strong[:limit]
+    return [(r, c) for _, r, c in graded][: min(limit, _WEAK_HITS)]
 
 
 @_locked

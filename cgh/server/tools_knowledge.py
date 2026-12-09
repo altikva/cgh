@@ -149,8 +149,15 @@ def _read_shared_namespaces(
     for ns in names:
         if not valid_shared_namespace(ns):
             continue
+        # recall: a question worded as a sentence finds a shared entry worded
+        # differently, as it does in the repo store.
         for row in knowledge_search_ro(
-            shared_store_path(ns), query, kind=kind, limit=limit, with_provenance=True
+            shared_store_path(ns),
+            query,
+            kind=kind,
+            limit=limit,
+            with_provenance=True,
+            recall=True,
         ):
             # The raw row id belongs to the shared store and collides with repo
             # ids. Present a namespaced, non-reusable id so it can never be fed

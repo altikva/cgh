@@ -217,3 +217,29 @@ def test_entry_id_tools_reject_a_shared_id(tools):
     assert "error" in json.loads(
         t["knowledge_outcome"](verdict="useful", entry_id=shared_id)
     )
+
+
+# ---------------------------------------------------------------------------
+# A question worded as a sentence reaches the shared stores too
+# ---------------------------------------------------------------------------
+
+
+def test_a_sentence_finds_a_shared_entry_worded_differently(tools):
+    t, root = tools
+    (root / ".cgh" / "config.toml").write_text(
+        '[cgh]\nknowledge_namespaces = ["org-platform"]\n', encoding="utf-8"
+    )
+    t["knowledge_record"](
+        title="Feature branches are squash merged into develop",
+        body="Keeps the history of the integration branch linear.",
+        kind="decision",
+        namespace="org-platform",
+    )
+    out = json.loads(
+        t["knowledge_search"](query="which merge method do we use on develop")
+    )
+    (shared,) = out["hits"]
+    assert shared["title"] == "Feature branches are squash merged into develop"
+    assert shared["untrusted"] is True
+    assert shared["namespace"] == "org-platform"
+    assert shared["confidence"] == "high"

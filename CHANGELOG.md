@@ -54,6 +54,14 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   without rule lines behaves as before. See docs/INTEGRATIONS.md.
 
 ### Fixed
+- **An idle server no longer starts `ps` in a loop on macOS.** The owner of
+  each repo checks every second that the proxies it serves are still running,
+  and the zombie check behind that asked `ps`, so every idle owner started one
+  process per attached proxy per second. On macOS the process state is now
+  read from the kernel with `sysctl` inside the owner (Linux already read
+  `/proc`), with `ps` kept only as a fallback when the kernel's answer has a
+  layout cgh does not know. The check that the owner's own parent is still
+  alive now uses `getppid()` alone on Linux and macOS.
 - **A question worded as a sentence now finds shared-store entries too.**
   The subscribed shared stores were read with one `LIKE` on the whole query,
   so "which merge method do we use on develop" found the repo's entries but

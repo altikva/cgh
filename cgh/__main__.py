@@ -346,11 +346,27 @@ def _register_setup_and_serve(sub) -> None:
     p = sub.add_parser("setup", help="Generate integration files for AI tools")
     p.add_argument(
         "target",
-        choices=["claude", "cursor", "codex", "gemini", "bob", "all", "migrate"],
+        choices=[
+            "claude",
+            "cursor",
+            "codex",
+            "gemini",
+            "bob",
+            "all",
+            "migrate",
+            "repair",
+        ],
         help=(
             "Which AI tool to configure; 'migrate' only renames an older "
-            "'cgh' MCP server entry and its allow rules to 'cgh'"
+            "'cgh' MCP server entry and its allow rules to 'cgh'; 'repair' "
+            "(Windows) points entries already written at the Python "
+            "interpreter instead of the unsigned cgh.exe launcher"
         ),
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="repair only: list what would change and write nothing",
     )
     p.add_argument(
         "--force",

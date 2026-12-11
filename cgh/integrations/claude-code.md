@@ -27,6 +27,21 @@ If cgh is installed in a venv:
 }
 ```
 
+On Windows do not point the entry at `cgh.exe`: that launcher is unsigned and a
+Defender attack surface reduction rule can block it. Start cgh through the
+interpreter, and let `cgh setup claude` write the entry:
+```json
+{
+  "mcpServers": {
+    "cgh": {
+      "command": "C:/path/to/python.exe",
+      "args": ["-P", "-m", "cgh", "serve", "--root", ".", "--watch", "--reindex"]
+    }
+  }
+}
+```
+`python -m cgh setup repair` rewrites an entry an older cgh wrote.
+
 ## Hooks (settings.json)
 
 Add to `.claude/settings.json` for auto-indexing on commit:

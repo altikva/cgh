@@ -11,6 +11,13 @@ on:
       - develop
       - main
 
+# A new push to a pull request cancels the run of the previous push: only
+# the latest commit's result is read. Pushes to develop and main are never
+# cancelled, so every commit of the integration history keeps its result.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Keep uv.lock honest: fail if it has drifted from pyproject.toml. The
   # lock is committed, so the matrix install and the setup-uv cache both

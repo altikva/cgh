@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 
 from cgh.cli.commands_init import _mcp_command
 
@@ -33,15 +34,21 @@ class TestMcpCommand:
         assert os.path.isabs(command)
         assert args[:1] == ["serve"]
 
-    def test_windows_prefers_the_windowless_binary(self, monkeypatch):
-        """cgh.exe is a console app: a GUI parent spawning it flashes a window."""
-        monkeypatch.setattr(os, "name", "nt")
+    def test_windows_starts_through_the_interpreter(self, monkeypatch):
+        """cgh.exe and cghw.exe are unsigned launchers a Defender rule can
+        block: on Windows the server starts through python.exe instead."""
+        from cgh.integrations import launcher
+
+        monkeypatch.setattr(launcher, "is_windows", lambda: True)
+        monkeypatch.setattr(launcher, "is_frozen", lambda: False)
+        monkeypatch.setattr(sys, "executable", r"C:\Python314\python.exe")
         found = {"cghw": r"C:\Scripts\cghw.exe", "cgh": r"C:\Scripts\cgh.exe"}
         monkeypatch.setattr(shutil, "which", lambda n: found.get(n))
 
-        command, _args = _mcp_command()
+        command, args = _mcp_command()
 
-        assert command == r"C:\Scripts\cghw.exe"
+        assert command == r"C:\Python314\python.exe"
+        assert args[:4] == ["-P", "-m", "cgh", "serve"]
 
     def test_falls_back_to_the_interpreter(self, monkeypatch):
         monkeypatch.setattr(os, "name", "posix")

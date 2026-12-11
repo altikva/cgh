@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import sys
 from pathlib import Path
 
 from rich import box
@@ -1646,34 +1645,13 @@ def _mcp_command() -> tuple[str, list[str]]:
 
     A GUI process does not inherit the login shell PATH: an IDE launched from
     the Dock or the Start menu sees a bare `/usr/bin:/bin:/usr/sbin:/sbin`,
-    so a bare "cgh" never resolves. On Windows, prefer the windowless twin
-    for the same reason the hooks do: `cgh.exe` is a console application and
-    a GUI parent spawning it flashes a console window.
+    so a bare "cgh" never resolves. On Windows the answer is the interpreter
+    itself, never `cgh.exe`: the launcher pip and uv generate is unsigned and
+    a Defender rule can block it (see cgh.integrations.launcher).
     """
-    import shutil
+    from cgh.integrations import launcher
 
-    if os.name == "nt":
-        for name in ("cghw", "cgh", "cgh"):
-            found = shutil.which(name)
-            if found:
-                return found, ["serve", "--root", ".", "--watch", "--reindex"]
-    else:
-        for name in ("cgh", "cgh"):
-            found = shutil.which(name)
-            if found:
-                return found, ["serve", "--root", ".", "--watch", "--reindex"]
-    # -P: the client starts this from inside the repo, which must not be
-    # able to shadow the installed `cgh` package.
-    return sys.executable, [
-        "-P",
-        "-m",
-        "cgh",
-        "serve",
-        "--root",
-        ".",
-        "--watch",
-        "--reindex",
-    ]
+    return launcher.server_command()
 
 
 _BOB_MCP_TIMEOUT_MS = 120_000
@@ -1784,43 +1762,6 @@ def _install_bob_hooks(root: Path, cli: str) -> list[str]:
     return written
 
 
-def _hook_launcher(cli_prefix: str) -> str:
-    """On Windows, point the hooks at the windowless launcher.
-
-    Hooks fire on every tool call, and each one spawns a fresh process.
-    `cgh.exe` is a console application, so Windows gives it a console:
-    a cmd window flashes for every Read, Grep and Bash the agent runs,
-    and a federated workspace multiplies it. `cghw.exe` is the same
-    entry point built from the GUI subsystem, so no window is ever
-    created; stdout stays the pipe the hook protocol needs. Only
-    swapped when that launcher actually exists next to `cgh`, so an
-    older install keeps working.
-    """
-    import shutil
-
-    # which() returns `...\\Scripts\\cgh.EXE` there, so compare the bare
-    # name. String ops, not Path: a Path here would be a WindowsPath.
-    name = cli_prefix.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    if os.name != "nt" or name.removesuffix(".exe") != "cgh":
-        return cli_prefix
-    windowless = shutil.which("cghw")
-    return windowless if windowless else cli_prefix
-
-
-def _hook_exe_path(path: str, windows: bool | None = None) -> str:
-    """An executable path a hook command can start with on every shell.
-
-    Claude Code on Windows runs hook commands through Git Bash, which reads
-    the backslashes of `C:\\Users\\...\\cghw.EXE` as escapes and looks
-    for `C:Users...cghw.EXE`. Forward slashes work in both Git Bash and cmd;
-    a path with a space is quoted. Other platforms are returned unchanged.
-    """
-    if not (os.name == "nt" if windows is None else windows):
-        return path
-    path = path.replace("\\", "/")
-    return f'"{path}"' if " " in path else path
-
-
 def _hook_command(settings: dict, spec: dict) -> str | None:
     """The command of the installed hook tagged with spec['marker'], or None."""
     for h in _bucket(settings, spec):
@@ -1844,6 +1785,8 @@ def _ensure_claude_hooks(
         was mutated (add OR drop). Caller writes each file back only when
         its flag is True so untouched files stay byte-identical on disk.
     """
+    from cgh.integrations import launcher
+
     added: list[str] = []
     moved: list[str] = []
     shared_changed = False
@@ -1877,6 +1820,15 @@ def _ensure_claude_hooks(
         if installed is not None and "\\" in installed:
             # Written by an older init with a backslashed Windows path, which
             # Git Bash cannot run: replace it with the current command.
+            _drop_hook(right, spec)
+            in_right = False
+        elif (
+            installed is not None
+            and launcher.starts_with_launcher(installed)
+            and not launcher.starts_with_launcher(cli_prefix)
+        ):
+            # Written by an older init through the cgh.exe launcher, which a
+            # Defender rule can block: replace it with the interpreter command.
             _drop_hook(right, spec)
             in_right = False
         if not in_right:
@@ -2178,7 +2130,6 @@ def migrate_mcp_server_name(root: Path) -> None:
 def _install_integration(root: Path, tool: str, overwrite_skills: bool = True) -> None:
     """Install MCP config + hooks for an AI tool."""
     import json as _json
-    import shutil
 
     from cgh.integrations.mcp_name import rename_blockers
 
@@ -2186,26 +2137,11 @@ def _install_integration(root: Path, tool: str, overwrite_skills: bool = True) -
     # void a deny rule or a guard hook keyed on the old tool names.
     blocked = bool(rename_blockers(root))
 
-    # Prefer the `cgh` command on PATH, else fall back to python -m cgh.
-    if shutil.which("cgh"):
-        mcp_entry = {
-            "command": "cgh",
-            "args": ["serve", "--root", ".", "--watch", "--reindex"],
-        }
-    else:
-        mcp_entry = {
-            "command": sys.executable,
-            "args": [
-                "-P",
-                "-m",
-                "cgh",
-                "serve",
-                "--root",
-                ".",
-                "--watch",
-                "--reindex",
-            ],
-        }
+    # Off Windows: the `cgh` command on PATH, else python -m cgh. On Windows:
+    # always the interpreter, never the unsigned cgh.exe launcher.
+    from cgh.integrations import launcher
+
+    mcp_entry = launcher.mcp_entry()
 
     from cgh.integrations.skill_installer import (
         install_bob,
@@ -2248,11 +2184,7 @@ def _install_integration(root: Path, tool: str, overwrite_skills: bool = True) -
             else {}
         )
 
-        cli = mcp_entry["command"]  # cgh / cgh / python -m cgh
-        if cli == sys.executable:
-            cli_prefix = f"{_hook_exe_path(sys.executable)} -P -m cgh"
-        else:
-            cli_prefix = _hook_exe_path(_hook_launcher(cli))
+        cli_prefix = launcher.hook_prefix(mcp_entry["command"])
 
         result = _ensure_claude_hooks(shared, local, cli_prefix)
 
@@ -2368,10 +2300,7 @@ def _install_integration(root: Path, tool: str, overwrite_skills: bool = True) -
         data["mcpServers"][key] = {**previous, **bob_entry}
         write_json_file(mcp_path, data)
         console.print("    [green]+[/green] .bob/mcp.json [dim](MCP server)[/dim]")
-        if command == sys.executable:
-            bob_cli = f"{_hook_exe_path(sys.executable)} -P -m cgh"
-        else:
-            bob_cli = _hook_exe_path(_hook_launcher(command))
+        bob_cli = launcher.hook_prefix(command)
         hooks = _install_bob_hooks(root, bob_cli)
         console.print(
             f"    [green]+[/green] .bob/settings.json [dim](session hooks: "
@@ -2474,6 +2403,49 @@ def _setup_migrate(root: Path, force: bool = False) -> None:
     console.print()
 
 
+def _setup_repair(root: Path, dry_run: bool = False) -> None:
+    """`cgh setup repair`: point the cgh entries already written under `root`
+    (MCP server configs, hook settings) at the Python interpreter instead of
+    the unsigned `cgh.exe` / `cghw.exe` launcher, and change nothing else.
+
+    A Windows concern: elsewhere the launcher is a normal executable, so the
+    command says so and leaves the files alone."""
+    from cgh.integrations import launcher
+    from cgh.integrations.launcher_repair import repair_repo, scan_repo
+
+    console.print(
+        Panel("[bold]Start cgh through the interpreter[/bold]", border_style="cyan")
+    )
+    if not launcher.uses_interpreter():
+        console.print(
+            "    [dim]nothing to repair: the launcher problem is specific to "
+            "Windows with a Python install[/dim]\n"
+        )
+        return
+    result = (scan_repo if dry_run else repair_repo)(root)
+    for item in result.changed:
+        what = []
+        if item.servers:
+            what.append(f"{item.servers} server")
+        if item.hooks:
+            what.append(f"{item.hooks} hook")
+        verb = "would change" if dry_run else "now starts through python"
+        console.print(
+            f"    [yellow]~[/yellow] {item.file} [dim]({', '.join(what)}; {verb})[/dim]"
+        )
+    for item in result.unreadable:
+        console.print(
+            f"    [red]!![/red] {item.file} [dim](left alone, unreadable: "
+            f"{item.unreadable})[/dim]"
+        )
+    if not result.changed:
+        console.print("    [dim]nothing to repair[/dim]")
+    console.print(
+        "    [dim]plugin installs and user-level settings are not touched: "
+        "see the Windows section of docs/INSTALL.md[/dim]\n"
+    )
+
+
 def cmd_setup(args) -> None:
     """
     Generate integration files for AI tools.
@@ -2490,7 +2462,7 @@ def cmd_setup(args) -> None:
 
     console.print(LOGO)
 
-    valid = ("claude", "cursor", "codex", "gemini", "bob", "all", "migrate")
+    valid = ("claude", "cursor", "codex", "gemini", "bob", "all", "migrate", "repair")
     if target not in valid:
         console.print(f"[dim]Unknown target: {target}[/dim]")
         console.print(f"[dim]Options: {', '.join(valid)}[/dim]")
@@ -2498,6 +2470,10 @@ def cmd_setup(args) -> None:
 
     if target == "migrate":
         _setup_migrate(root, force=bool(getattr(args, "force", False)))
+        return
+
+    if target == "repair":
+        _setup_repair(root, dry_run=bool(getattr(args, "dry_run", False)))
         return
 
     targets = (

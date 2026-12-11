@@ -1,15 +1,15 @@
 {
   "mcpServers": {
     "cgh": {
-      "command": "python",
+      "command": "/absolute/path/to/python",
       "args": [
-        "-m", "cgh",
+        "-P", "-m", "cgh",
         "serve",
         "--root", ".",
         "--watch",
         "--reindex"
       ],
-      "description": "cgh, the context graph hub: project memory, symbol lookup, call graph, import graph. Use before reading files."
+      "description": "cgh, the context graph hub: project memory, symbol lookup, call graph, import graph. Use before reading files. Replace command with the absolute path of the interpreter cgh is installed in (python -c \"import sys; print(sys.executable)\"), or run `cgh setup claude`, which writes it. On Windows never point it at cgh.exe: Defender can block that launcher."
     }
   }
 }

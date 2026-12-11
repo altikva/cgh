@@ -1802,6 +1802,36 @@ def owner_probe(root: str | Path, timeout: float = 5.0) -> tuple[bool, str]:
     return False, f"owner pid {pid} is alive but does not answer; run: cgh stop"
 
 
+def _launcher_findings(root: Path) -> tuple[bool | None, list[str]]:
+    """(blocked, lines) for the Windows launcher check; blocked is None off
+    Windows (and in the standalone binary), where there is nothing to check.
+
+    The lines explain a blocked launcher and name the command that repairs
+    the entries already written, or list the entries that still name a
+    launcher that works today."""
+    from cgh.integrations import launcher
+    from cgh.integrations.launcher_repair import scan_repo
+
+    if not launcher.uses_interpreter():
+        return None, []
+    repair = "python -m cgh setup repair"
+    probes = [launcher.probe_launcher(path) for path in launcher.find_launchers()]
+    blocked = [p for p in probes if p.blocked]
+    lines: list[str] = []
+    if blocked:
+        asr = launcher.asr_rule_state()
+        for probe in blocked:
+            lines.extend(launcher.explain_block(probe, asr, repair))
+    stale = scan_repo(root).changed
+    if stale:
+        files = ", ".join(f"{item.file} ({item.count})" for item in stale)
+        lines.append(
+            f"still started through a cgh launcher: {files}. "
+            f"Run {repair} to start them through the interpreter."
+        )
+    return bool(blocked), lines
+
+
 def cmd_doctor(args: argparse.Namespace) -> None:
     """Health check, verify all cgh components are working."""
     import shutil
@@ -1983,6 +2013,20 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         name_ok, name_msg = True, "cgh"
     checks.append(("MCP server name", name_ok, name_msg))
 
+    # 11. Windows only: the unsigned cgh.exe / cghw.exe launcher pip and uv
+    # generate can be blocked by a Defender attack surface reduction rule.
+    # Blocked is a failure; a configuration that still names a launcher that
+    # does start is only reported below.
+    launcher_blocks, launcher_lines = _launcher_findings(root)
+    if launcher_blocks is not None:
+        checks.append(
+            (
+                "launcher",
+                not launcher_blocks,
+                "blocked, see below" if launcher_blocks else "starts",
+            )
+        )
+
     # Display results
     table = Table(
         title="Health Check",
@@ -2002,6 +2046,8 @@ def cmd_doctor(args: argparse.Namespace) -> None:
             pass_count += 1
 
     console.print(table)
+    for line in launcher_lines:
+        console.print(f"[yellow]!![/yellow] {_escape(line)}")
     # Informational, not a check: where mapped Terraform modules resolve.
     for line in _module_sources_lines(_module_sources_view(root)):
         console.print(f"  [dim]module_sources:[/dim] {line}")

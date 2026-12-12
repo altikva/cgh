@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77", "wheel"]
+requires = ["setuptools>=84.2.1", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -85,7 +85,7 @@ neural = ["fastembed>=0.4"]
 #   pip install "cgh[docs]"
 docs = [
     # 6.0 caps how far one compressed pdf stream may inflate.
-    "pypdf>=6.0",
+    "pypdf>=7.3.1",
     "python-docx>=1.1",
     "openpyxl>=3.1",
     "python-pptx>=1.0",
@@ -108,7 +108,7 @@ plugins = [
 full = [
     "cgh-bugreport>=0.2",
     "cgh-codegen>=0.2",
-    "pypdf>=6.0",
+    "pypdf>=7.3.1",
     "python-docx>=1.1",
     "openpyxl>=3.1",
     "python-pptx>=1.0",
@@ -178,7 +178,7 @@ dev = [
     # The document parsers moved out of the core into the `docs` extra; keep
     # them in the dev toolchain so the suite still exercises pdf/docx/xlsx/pptx
     # parsing while the published core stays lean.
-    "pypdf>=6.0",
+    "pypdf>=7.3.1",
     "python-docx>=1.1",
     "openpyxl>=3.1",
     "python-pptx>=1.0",

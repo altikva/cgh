@@ -54,6 +54,13 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   without rule lines behaves as before. See docs/INTEGRATIONS.md.
 
 ### Fixed
+- **The published dependency floors are back to their documented minimums.**
+  Two dependency bumps had raised them along with the lock: fastmcp to 4.2.9,
+  pydantic to 2.14.4, fastembed to 0.10.0, pypdf to 7.3.1, jedi to 0.20.2 and
+  setuptools to 84.2.1, which would have refused installs next to older
+  versions of those packages. They are again fastmcp 2.13, pydantic 2.12,
+  fastembed 0.4, pypdf 6.0, jedi 0.19 and setuptools 77; the lock keeps the
+  recent versions. Dependabot now updates the lock only.
 - **A question worded as a sentence now finds shared-store entries too.**
   The subscribed shared stores were read with one `LIKE` on the whole query,
   so "which merge method do we use on develop" found the repo's entries but

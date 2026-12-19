@@ -8,20 +8,7 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 
 ## [Unreleased]
 
-### Fixed
-- **Windows: cgh no longer depends on the unsigned `cgh.exe` launcher.** pip and
-  uv generate `cgh.exe` and `cghw.exe` unsigned, and the Microsoft Defender
-  attack surface reduction rule "Block executable files from running unless
-  they meet a prevalence, age, or trusted list criterion" blocks them: every
-  MCP start and every hook failed. On Windows `cgh init` and `cgh setup` now
-  write `<absolute python.exe> -P -m cgh ...` for the MCP server (all clients,
-  including Bob and Codex) and for the hooks (`pythonw.exe` when present, so no
-  console window). `cgh doctor` checks the launcher on PATH and, when it is
-  blocked, names the rule and the way out. The new `cgh setup repair`
-  (`--dry-run` to preview) points entries an older cgh wrote at the
-  interpreter, leaving every other entry and field as written. The sample
-  `mcp.json` no longer calls a bare `python`. See the Windows section of
-  docs/INSTALL.md.
+## [0.21.1] - 2026-12-19
 
 ### Added
 - **Per-entry recall counters and `cgh knowledge gc`.** Only outcome verdicts
@@ -69,6 +56,19 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   without rule lines behaves as before. See docs/INTEGRATIONS.md.
 
 ### Fixed
+- **Windows: cgh no longer depends on the unsigned `cgh.exe` launcher.** pip and
+  uv generate `cgh.exe` and `cghw.exe` unsigned, and the Microsoft Defender
+  attack surface reduction rule "Block executable files from running unless
+  they meet a prevalence, age, or trusted list criterion" blocks them: every
+  MCP start and every hook failed. On Windows `cgh init` and `cgh setup` now
+  write `<absolute python.exe> -P -m cgh ...` for the MCP server (all clients,
+  including Bob and Codex) and for the hooks (`pythonw.exe` when present, so no
+  console window). `cgh doctor` checks the launcher on PATH and, when it is
+  blocked, names the rule and the way out. The new `cgh setup repair`
+  (`--dry-run` to preview) points entries an older cgh wrote at the
+  interpreter, leaving every other entry and field as written. The sample
+  `mcp.json` no longer calls a bare `python`. See the Windows section of
+  docs/INSTALL.md.
 - **An idle server no longer starts `ps` in a loop on macOS.** The owner of
   each repo checks every second that the proxies it serves are still running,
   and the zombie check behind that asked `ps`, so every idle owner started one
@@ -3251,7 +3251,8 @@ Highlights from this line:
 
 First tagged release on PyPI.
 
-[Unreleased]: https://github.com/altikva/cgh/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/altikva/cgh/compare/v0.21.1...HEAD
+[0.21.1]: https://github.com/altikva/cgh/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/altikva/cgh/compare/v0.20.1...v0.21.0
 [0.20.1]: https://github.com/altikva/cgh/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/altikva/cgh/compare/v0.19.1...v0.20.0

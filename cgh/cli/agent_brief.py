@@ -4,7 +4,7 @@
 # __copyright__ = "Copyright 2026 ALTIKVA."
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
-# Description: What cgh appends to a sub-agent's brief.
+# Description: What cgh adds as context to a sub-agent call.
 #              enabled      whether the locations switch (CGH_AGENT_LOCATIONS=1)
 #                           is on
 #              rule_enabled whether the one-line cgh rule is on (default on;
@@ -12,9 +12,10 @@
 #                           turns it off)
 #              rule_line    the rule, naming the session's MCP server prefix
 #                           when the repo's .mcp.json tells it
-#              agent_brief  the sub-agent's tool input with the locations cgh
-#                           finds for its prompt and the rule appended; None
-#                           when there is nothing to add
+#              agent_brief  the context cgh adds to a sub-agent call: the
+#                           locations it finds for the prompt and the rule;
+#                           None when there is nothing to add. The tool input
+#                           itself is never changed
 
 from __future__ import annotations
 
@@ -87,16 +88,19 @@ def _locations_block(root: Path, prompt: str) -> str:
     )
 
 
-def agent_brief(root: Path, tool_input: dict) -> dict | None:
-    """The sub-agent's tool input with cgh's locations (when switched on)
-    and the cgh rule (unless opted out) appended to its prompt, or None
-    when there is nothing to add."""
+def agent_brief(root: Path, tool_input: dict) -> str | None:
+    """The context cgh adds to a sub-agent call: its locations for the
+    prompt (when switched on) and the cgh rule (unless opted out), or None
+    when there is nothing to add.
+
+    The hook delivers it as additionalContext and never rewrites the tool
+    input: under Claude Code's auto mode the classifier reviews the call
+    before the hook runs, so a changed input gets the call refused once.
+    """
     prompt = tool_input.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         return None
     addition = _locations_block(root, prompt)
     if _RULE_MARK not in prompt and rule_enabled(root):
         addition += "\n\n" + rule_line(root)
-    if not addition:
-        return None
-    return {**tool_input, "prompt": prompt + addition}
+    return addition.lstrip("\n") or None

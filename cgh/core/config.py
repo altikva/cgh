@@ -55,6 +55,20 @@ GLOBAL_DIR = Path.home() / ".cgh"
 CLAUDE_HOME = Path.home() / ".claude"
 
 
+def _exists(path: str | Path) -> bool:
+    """Whether ``path`` exists, False when it cannot be told. ``Path.exists()``
+    raises PermissionError up to Python 3.13 when a parent directory denies the
+    lookup (EACCES from a mode, EPERM from a sandbox); a state dir cgh may not
+    look into is read as an absent one, so the defaults apply."""
+    return os.path.exists(path)
+
+
+def _is_dir(path: str | Path) -> bool:
+    """Whether ``path`` is a directory, False when it cannot be told (see
+    ``_exists``)."""
+    return os.path.isdir(path)
+
+
 def state_dir_for(project_root: str | Path) -> Path:
     """The per-repo state dir to read: ``.cgh/`` when it exists, else a legacy
     ``.codegraph/`` when it exists, else ``.cgh/`` (the default for a fresh
@@ -62,10 +76,10 @@ def state_dir_for(project_root: str | Path) -> Path:
     init/index/serve migrates it."""
     root = Path(project_root)
     primary = root / CGH_DIR
-    if primary.exists():
+    if _exists(primary):
         return primary
     legacy = root / LEGACY_CGH_DIR
-    if legacy.is_dir():
+    if _is_dir(legacy):
         return legacy
     return primary
 
@@ -81,10 +95,10 @@ def global_state_dir() -> Path:
     The legacy dir is resolved as ``GLOBAL_DIR``'s sibling (not a hardcoded
     home path) so a test that redirects ``GLOBAL_DIR`` stays isolated from any
     real ``~/.codegraph/`` on the machine."""
-    if GLOBAL_DIR.exists():
+    if _exists(GLOBAL_DIR):
         return GLOBAL_DIR
     legacy = GLOBAL_DIR.parent / LEGACY_CGH_DIR
-    if legacy.is_dir():
+    if _is_dir(legacy):
         return legacy
     return GLOBAL_DIR
 
@@ -108,15 +122,48 @@ def _owner_alive_in(state_dir: Path) -> bool:
     return process_alive(pid)
 
 
+def _merge_legacy_knowledge_once(root: Path) -> None:
+    """Best effort: a failed merge must not stop init, index or serve, but it
+    is logged, and the marker is only written on success so the next start
+    retries."""
+    import sqlite3
+
+    from cgh.state.knowledge_transfer import (
+        KnowledgeTransferError,
+        merge_legacy_knowledge,
+    )
+
+    try:
+        counts = merge_legacy_knowledge(root)
+    except (KnowledgeTransferError, OSError, sqlite3.Error) as exc:
+        logging.getLogger(__name__).warning(
+            "legacy knowledge merge failed for %s: %s", root, exc
+        )
+        return
+    if counts and counts.get("imported"):
+        logging.getLogger(__name__).info(
+            "merged %s legacy knowledge entries into %s",
+            counts["imported"],
+            root / CGH_DIR,
+        )
+
+
 def migrate_state_dir(project_root: str | Path) -> bool:
     """Rename a legacy ``.codegraph/`` state dir to ``.cgh/`` in place, once,
     when safe. Called at init/index/serve. No-op when ``.cgh/`` already
     exists, when there is no ``.codegraph/``, or when an owner still runs
     against the legacy dir (renaming it would pull the DB out from under live
-    handles). Returns True only when it renamed."""
+    handles). Returns True only when it renamed.
+
+    When both dirs exist (a ``.cgh/`` was created beside the old one, so the
+    rename never ran), the legacy knowledge store is merged into ``.cgh/``
+    once instead, so notes recorded before the switch stay readable."""
     root = Path(project_root)
     legacy = root / LEGACY_CGH_DIR
     current = root / CGH_DIR
+    if current.is_dir() and legacy.is_dir():
+        _merge_legacy_knowledge_once(root)
+        return False
     if current.exists() or not legacy.is_dir() or _owner_alive_in(legacy):
         return False
     try:
@@ -213,7 +260,7 @@ def find_cgh_root(start: str | Path) -> Path | None:
     """
     p = Path(start).resolve()
     for d in [p, *p.parents]:
-        if (d / CGH_DIR).is_dir() or (d / LEGACY_CGH_DIR).is_dir():
+        if _is_dir(d / CGH_DIR) or _is_dir(d / LEGACY_CGH_DIR):
             return d
     return None
 
@@ -396,9 +443,11 @@ class CghConfig:
 
     # Half-life, in days, of a knowledge note's own age: a note this old ranks
     # half as high in search, on top of its outcome factor. Zero (the default)
-    # turns age decay off, so ranking is unchanged unless this is set. Distinct
-    # from the outcome half-life above; standing_instruction and glossary notes,
-    # and notes rated useful or preferred, never decay.
+    # turns age decay off, so ranking is unchanged unless this is set. The age
+    # counts from the note's last recall by a search when there is one, so a
+    # note searches keep serving does not fade. Distinct from the outcome
+    # half-life above; standing_instruction and glossary notes, and notes rated
+    # useful or preferred, never decay.
     knowledge_recency_half_life_days: float = 0.0
 
     # Shared knowledge stores this repo reads by default, without scope="all",
@@ -446,7 +495,7 @@ class CghConfig:
 
     @property
     def is_initialized(self) -> bool:
-        return self.cgh_dir.exists()
+        return _exists(self.cgh_dir)
 
     def resolved_knowledge_namespaces(self) -> list[str]:
         """The shared knowledge stores this repo reads by default: the
@@ -467,7 +516,7 @@ class CghConfig:
 
 def _read_toml(path: Path) -> dict:
     """Read a TOML file. Returns empty dict if missing or unreadable."""
-    if not path.exists() or tomllib is None:
+    if not _exists(path) or tomllib is None:
         return {}
     try:
         with open(path, "rb") as f:
@@ -719,6 +768,7 @@ max_file_size_kb = 500
 # knowledge_half_life_days = 30
 # A knowledge note's own age can fade its search rank too, on top of its
 # outcome: a note this many days old ranks half as high. 0 (the default) is off.
+# The age counts from the note's last recall by a search, when there is one.
 # standing_instruction and glossary notes, and notes rated useful, never decay.
 # knowledge_recency_half_life_days = 0
 # Shared knowledge stores this repo reads by default, without scope="all".
@@ -762,6 +812,14 @@ reindex_on_start = true
 # it sees listed.
 # expose = "auto"
 # extra = ["find_callees", "impact_of"]
+
+[hooks]
+# Before a Bash command runs, the Claude Code hook checks it against the rule
+# lines (cgh-rule) of this repo's standing instructions. "enforce": a refuse
+# rule denies the command and an ask rule prompts the user. "advise": the
+# verdict goes to the model as a note and nothing is blocked. "off": no check.
+# The default is provisional. Env override: CGH_HOOK_CHECK_ACTION
+# check_action = "advise"
 
 [plugins]
 # Installed plugins (pip install "cgh[plugins]") register themselves;

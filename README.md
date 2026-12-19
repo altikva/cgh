@@ -123,6 +123,15 @@ One-line installers for macOS, Linux, WSL, Git Bash and Windows PowerShell, corp
 settings, optional extras and the `cgh: command not found` fix are in
 **[docs/INSTALL.md](docs/INSTALL.md)**. Python 3.11 through 3.14.
 
+**Windows and Microsoft Defender.** pip and uv generate an unsigned `cgh.exe`
+launcher, which the attack surface reduction rule "Block executable files from
+running unless they meet a prevalence, age, or trusted list criterion" blocks.
+On Windows cgh therefore starts its MCP server and hooks through the
+interpreter (`python.exe -P -m cgh`, absolute path), never through the
+launcher. If a repo was set up before, run `python -m cgh setup repair`, and
+`python -m cgh doctor` to see whether the launcher is blocked. Details in
+[docs/INSTALL.md](docs/INSTALL.md#windows-cghexe-blocked-by-microsoft-defender).
+
 ## Quick start
 
 ```bash

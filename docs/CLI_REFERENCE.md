@@ -146,12 +146,13 @@ No flags. Output shows language name, supported extensions, what each parser ext
 Generate integration files for a specific AI tool without the full interactive wizard.
 
 ```
-cgh setup <target> [--root DIR]
+cgh setup <target> [--root DIR] [--dry-run]
 ```
 
 | Argument | Values |
 |----------|--------|
-| `target` | `claude`, `cursor`, `codex`, `gemini`, `bob`, `all`, `migrate` |
+| `target` | `claude`, `cursor`, `codex`, `gemini`, `bob`, `all`, `migrate`, `repair` |
+| `--dry-run` | `repair` only: list what would change and write nothing |
 
 The server is registered as `cgh` in every client config, so its tools
 reach the agent as `mcp__cgh__<tool>`. Each target also renames an entry
@@ -168,7 +169,17 @@ cgh setup cursor     # writes .cursor/mcp.json
 cgh setup bob        # writes .bob/mcp.json + .bob/skills/
 cgh setup all        # writes configs for all tools
 cgh setup migrate    # only renames cgh to cgh, see docs/UPGRADING-0.19.md
+cgh setup repair     # Windows: start entries already written through python, not cgh.exe
 ```
+
+On Windows the MCP server and every hook start through the interpreter
+(`<absolute python.exe> -P -m cgh ...`), never through the unsigned `cgh.exe`
+launcher that a Defender attack surface reduction rule can block.
+`cgh setup repair` rewrites the entries an older cgh wrote, in `.mcp.json`,
+`.cursor/mcp.json`, `.gemini/settings.json`, `.bob/mcp.json`,
+`.codex/config.toml`, `.claude/settings*.json` and `.bob/settings.json`, and
+touches nothing else in those files. Elsewhere it changes nothing. See the
+Windows section of [INSTALL.md](INSTALL.md).
 
 ---
 
@@ -948,6 +959,11 @@ Checks performed:
 7. `git` is available in PATH
 8. `.cghignore` exists (optional)
 9. `fastmcp` is importable (MCP server dependency)
+10. MCP server name (`cgh`, not the legacy name)
+11. Windows only: the `cgh` / `cghw` launcher on PATH starts. When it is
+    blocked, the report names the likely cause (the Defender attack surface
+    reduction rule) and the fix, and `--strict` exits 1. Entries that still
+    name a launcher that works are listed with `cgh setup repair`.
 
 ---
 

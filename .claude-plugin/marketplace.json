@@ -12,15 +12,15 @@
     {
       "name": "cgh",
       "source": "./",
-      "description": "The context graph hub: memory, plans and knowledge shared across sessions and agents, plus 62 MCP tools for code navigation (symbol lookup, call graph, imports, docs). Tool execution is server-side, so responses cost near-zero model tokens. Requires the cgh binary on PATH.",
-      "version": "0.21.0",
+      "description": "The context graph hub: memory, plans and knowledge shared across sessions and agents, plus 68 MCP tools for code navigation (symbol lookup, call graph, imports, docs). Tool execution is server-side, so responses cost near-zero model tokens. Requires the cgh binary on PATH.",
+      "version": "0.21.1",
       "author": {
         "name": "Joy Ndjama",
         "email": "joy.ndjama@altikva.com"
       },
       "homepage": "https://github.com/altikva/cgh",
       "license": "Apache-2.0",
-      "keywords": ["context-graph", "code-graph", "mcp", "memory", "agent-memory", "navigation"]
+      "keywords": ["context-graph", "code-graph", "mcp", "optimization", "memory", "agent-memory", "navigation"]
     }
   ]
 }

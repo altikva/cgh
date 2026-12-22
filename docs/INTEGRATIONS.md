@@ -29,6 +29,67 @@ recap of that previous session, and the model can continue it through the
 `/cgh-checkpoint` before clearing: the skill has the model write the goal,
 what is done, the decisions, what is open and the next step.
 
+**Before a Bash command runs.** The `PreToolUse` hook on Bash that `cgh init`
+installs first puts the command through `check_action`: the rule lines
+(`cgh-rule: <refuse|ask|allow> <verb> ...`) of this repo's standing
+instructions. Every command is checked, so a rule on `git push`, `git tag`,
+`gh pr merge`, `gh release create` or any other verb applies; a store with
+no rule line costs one query. What the hook does with the verdict depends on
+`[hooks] check_action`:
+
+| Verdict | `enforce` | `advise` |
+|---|---|---|
+| `refused` | the command is denied, and the model is given the rule line, the id of its instruction and its reason | the same text goes to the model as a note; the command is not blocked |
+| `ask` | Claude Code asks the user, showing the same text | a note telling the model to ask the user first |
+| `allowed`, `no_rule` | nothing | nothing |
+
+`off` skips the check. The default is provisional: `advise` for now. The hook
+never answers "allow", so it cannot bypass a permission prompt of Claude
+Code: it only restricts.
+
+It never blocks by failing either. The check reads the knowledge store file
+itself, read-only, and asks no owner, so a stopped or wedged owner changes
+nothing. It has 200 ms in all (50 ms to wait on a locked store, 100 ms for
+the one `git` call that reads the branch). A missing, locked or corrupt
+store, an error, a missed deadline or a mode value cgh does not know: the
+command runs as if there were no check, and one line on the hook's stderr
+(visible with `claude --debug`) says the check was skipped and why. A `git`
+that is only slow drops the branch from what the rules see, so a rule that
+needs the branch does not match, and the others still apply.
+
+**A command that acts on another checkout.** The rules checked are those of
+the repo the session runs in, plus those of each other cgh repo the command
+aims at: `git -C <dir> ...`, `cd <dir> && ...` (or `pushd`), and `gh --repo
+owner/name` when an absolute `[cgh] siblings` entry of `~/.cgh/config.toml`
+has that repository as a remote. So a session started in a directory that is
+not a repo is still held by the rules of the worktree it pushes from. For
+that, the hook has to run there: put the same `PreToolUse` entry on `Bash`
+(`cgh _hook_precheck_bash`) in `~/.claude/settings.json`, since a session
+outside any repo does not load a repo's `.claude/settings.json`.
+
+- The aimed repo's rules judge only the actions that run in it, and are added
+  to the session's own: aiming elsewhere never lifts a rule. The strictest
+  answer wins, and each repo's `[hooks] check_action` sets its own mode, so
+  `off` in the aimed repo only turns off the rules of that repo.
+- For an aimed repo the hook's message is written by cgh alone: the repo, the
+  id of the instruction, the verb, and the `cgh check "<command>" --root
+  <repo>` to run for the rule and its reason. The title, the rule line and
+  the reason stored there are never quoted, because the model reads what a
+  hook says as an instruction and any directory can carry a `.cgh/`. The
+  session's own repo keeps the full message of the table above.
+- A branch is read where the command runs. After a literal `cd <dir> &&` or
+  `git -C <dir>` that leaves the session's repo, a rule of the session's repo
+  on `on_branch`, or on the branch of a push without a refspec, no longer
+  matches: that branch was the wrong repo's. When the directory is not certain
+  (`cd` followed by `;`, `||` or a pipe, a `cd` that is itself behind `||`
+  or a pipe, a subshell, `cd -`, `popd`, a path with a variable, a `cd` run
+  by another process such as `env cd`, or `GIT_DIR` / `GIT_WORK_TREE` set on
+  the line), the session's branch is still the one checked.
+- A directory cgh cannot read (`cd "$DIR"`, `git --git-dir=...`) aims at no
+  repo. Up to three aimed repos are read, inside the same 200 ms: one that is
+  not reached in time, or whose store cannot be read, is skipped with a line
+  on stderr, and what the other repos said stands.
+
 **What cgh adds to every session.** cgh writes one file Claude Code loads at
 session start, `.claude/rules/cgh-usage.md` (about 2.3 KB; older versions
 wrote 6 to 10 KB, and before the rules directory a block inside `CLAUDE.md`).

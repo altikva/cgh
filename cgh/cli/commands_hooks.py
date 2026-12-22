@@ -17,7 +17,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from cgh.cli import hook_advice, hook_answers
+from cgh.cli import hook_advice, hook_answers, hook_check
 from cgh.core.config import state_dir_for
 
 # Bare identifier: starts with a letter or underscore, followed by 2+ word
@@ -331,7 +331,13 @@ def cmd_hook_precheck_bash(args: argparse.Namespace) -> None:
     PreToolUse hook for Bash. When the command searches or reads code through
     the shell (git grep, grep -r, rg, find -name, sed or cat on a source file)
     inside a cgh repo, points at the cgh tool that answers it. Always exits 0,
-    advisory, never blocking: the command still runs.
+    and those hints are advisory: the command still runs.
+
+    Before the hints, the command goes through check_action (see
+    hook_check): a rule line of a standing instruction that refuses it, or
+    says to ask, is the one thing that can deny the command or prompt the
+    user, and only in enforce mode. A check that fails says nothing. That
+    check also runs outside a cgh repo, for the repo the command aims at.
     """
     try:
         payload = json.loads(sys.stdin.read())
@@ -342,6 +348,19 @@ def cmd_hook_precheck_bash(args: argparse.Namespace) -> None:
     if not isinstance(command, str) or not command.strip():
         sys.exit(0)
     cwd = payload.get("cwd") or os.getcwd()
+
+    # First, before any hint: what the user's rules say about this command.
+    # Asked even outside a cgh repo: the command may aim at one (`git -C
+    # <checkout>`, `cd <checkout> &&`), whose rules then apply.
+    verdict = hook_check.decision(payload, command, Path(cwd))
+    if verdict is not None:
+        if verdict.kind == "deny":
+            _emit_deny(verdict.message)
+        elif verdict.kind == "ask":
+            _emit_ask(verdict.message)
+        else:
+            _emit_nudge(verdict.message)
+
     if not _in_cgh_repo(Path(cwd)):
         sys.exit(0)
 
@@ -636,6 +655,22 @@ def _emit_deny(reason: str) -> None:
     sys.exit(0)
 
 
+def _emit_ask(reason: str) -> None:
+    """Hand the decision to the user: Claude Code shows its permission prompt
+    with ``reason``, whatever its own rules would have allowed, then exit 0."""
+    json.dump(
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "ask",
+                "permissionDecisionReason": reason,
+            }
+        },
+        sys.stdout,
+    )
+    sys.exit(0)
+
+
 def _answer_large_read(
     payload: dict,
     target: Path,
@@ -889,12 +924,13 @@ def cmd_hook_precheck_read(args: argparse.Namespace) -> None:
 
 def cmd_hook_precheck_agent(args: argparse.Namespace) -> None:
     """
-    PreToolUse hook for the sub-agent tool (Agent, formerly Task). Appends
-    one line to the sub-agent's brief telling it to locate code with the
-    cgh tools before Read or Grep (opt out with [hooks] agent_rule = false
-    or CGH_HOOK_AGENT_RULE=0). With CGH_AGENT_LOCATIONS=1 it also appends
-    the code locations cgh finds for the brief. Silent outside a cgh repo.
-    Never blocks.
+    PreToolUse hook for the sub-agent tool (Agent, formerly Task). Adds, as
+    additionalContext, one line telling to locate code with the cgh tools
+    before Read or Grep (opt out with [hooks] agent_rule = false or
+    CGH_HOOK_AGENT_RULE=0). With CGH_AGENT_LOCATIONS=1 it also gives the
+    code locations cgh finds for the brief. It never rewrites the tool
+    input: auto mode reviews the call before the hook, and an updatedInput
+    gets the call refused once. Silent outside a cgh repo. Never blocks.
     """
     from cgh.cli import agent_brief
 
@@ -906,15 +942,7 @@ def cmd_hook_precheck_agent(args: argparse.Namespace) -> None:
     root = hook_answers.repo_root(Path(payload.get("cwd") or os.getcwd()))
     if not isinstance(tool_input, dict) or root is None:
         sys.exit(0)
-    updated = agent_brief.agent_brief(root, tool_input)
-    if updated:
-        json.dump(
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "updatedInput": updated,
-                }
-            },
-            sys.stdout,
-        )
+    context = agent_brief.agent_brief(root, tool_input)
+    if context:
+        _emit_nudge(context)
     sys.exit(0)

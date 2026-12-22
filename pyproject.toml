@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cgh"
-version = "0.21.0"
-description = "cgh, the context graph hub: the project memory of your coding agents, plus a code and document graph. Indexes your repo into an embedded graph DB (DuckDB by default, SQLite in the standalone binary) plus SQLite FTS, exposes 62 MCP tools to Claude Code, Codex, Cursor, Gemini and IBM Bob. Federates across sibling repos."
+version = "0.21.1"
+description = "cgh, the context graph hub: the project memory of your coding agents, plus a code and document graph. Indexes your repo into an embedded graph DB (DuckDB by default, SQLite in the standalone binary) plus SQLite FTS, exposes 68 MCP tools to Claude Code, Codex, Cursor, Gemini and IBM Bob. Federates across sibling repos."
 readme = "README.md"
 authors = [{ name = "Joy Ndjama", email = "joy.ndjama@altikva.com" }]
 maintainers = [{ name = "ALTIKVA", email = "dev@altikva.com" }]
@@ -52,6 +52,12 @@ dependencies = [
     # pydantic 2.14 removed, and before 2.13 run_http_async has no
     # json_response argument, which the owner passes: it could not start.
     "fastmcp>=2.13,<5",
+    # Imported directly by cgh/server/tools_knowledge.py (StrictInt, to refuse
+    # a bool or a float as entry_id). It arrives through fastmcp: fastmcp
+    # 2.13, our floor, needs only pydantic 2.11.7, and the 2.12 floor comes
+    # from recent fastmcp releases. Declared here so a fastmcp release that
+    # changes or drops that dependency cannot break the import unnoticed.
+    "pydantic>=2.12",
     "rank-bm25>=0.2",
     # Vector math for semantic search (cosine over symbol embeddings).
     "numpy>=1.26",

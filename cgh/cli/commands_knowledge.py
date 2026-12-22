@@ -19,6 +19,9 @@
 #              `cgh knowledge outcome` records whether relying on an entry or
 #              a file worked (useful, dead_end, corrected); `cgh knowledge
 #              outcomes` shows the derived standing of rated entries and files.
+#              `cgh knowledge gc` lists the stale entries: never rated useful
+#              and not recalled by a search for a while, the candidates to
+#              forget or merge (read-only).
 #              `cgh knowledge export` / `import` move a filtered store between
 #              checkouts as JSON Lines (wraps state/knowledge_transfer).
 
@@ -39,7 +42,7 @@ from cgh.core.config import state_dir_for
 def register_knowledge_parser(sub) -> None:
     kp = sub.add_parser(
         "knowledge",
-        help="Knowledge store maintenance (promote, outcomes, export, import)",
+        help="Knowledge store maintenance (promote, outcomes, gc, export, import)",
     )
     ksub = kp.add_subparsers(dest="knowledge_cmd")
     pr = ksub.add_parser(
@@ -128,6 +131,20 @@ def register_knowledge_parser(sub) -> None:
     )
     oc.add_argument("--json", action="store_true", help="Machine-readable output")
 
+    gc = ksub.add_parser(
+        "gc",
+        help="List stale entries nobody uses: candidates to forget or merge",
+    )
+    gc.add_argument(
+        "--days",
+        type=float,
+        default=90.0,
+        help="Idle window: list entries not recalled for this many days, or "
+        "never recalled and older than that (default: 90)",
+    )
+    gc.add_argument("--limit", type=int, default=50, help="Most entries to list")
+    gc.add_argument("--json", action="store_true", help="Machine-readable output")
+
     ol = ksub.add_parser("outcomes", help="Show rated entries and files")
     ol.add_argument("--limit", type=int, default=20, help="Rows per section")
     ol.add_argument("--json", action="store_true", help="Machine-readable output")
@@ -181,6 +198,50 @@ def register_knowledge_parser(sub) -> None:
         "file", nargs="?", default="-", help="JSON Lines file, or - for stdin"
     )
     im.add_argument("--json", action="store_true", help="Machine-readable output")
+
+    ml = ksub.add_parser(
+        "merge-legacy",
+        help="Fold a leftover .codegraph/ knowledge store into .cgh/ (idempotent)",
+    )
+    ml.add_argument("--root", default=os.getcwd(), help="Repo holding both dirs")
+    ml.add_argument(
+        "--force",
+        action="store_true",
+        help="Merge again even if it already ran (duplicates are still skipped)",
+    )
+    ml.add_argument("--json", action="store_true", help="Machine-readable output")
+
+
+def _cmd_merge_legacy(args: argparse.Namespace) -> None:
+    from cgh.state.knowledge_transfer import (
+        KnowledgeTransferError,
+        merge_legacy_knowledge,
+    )
+
+    root = Path(os.path.abspath(args.root)).resolve()
+    try:
+        counts = merge_legacy_knowledge(root, force=args.force)
+    except (KnowledgeTransferError, OSError) as exc:
+        _err(f"cgh knowledge merge-legacy: {exc}")
+        return
+    if args.json:
+        print(
+            json.dumps(
+                {"merged": counts is not None, **(counts or {}), "root": str(root)}
+            )
+        )
+        return
+    if counts is None:
+        console.print(
+            f"Nothing to merge in {root.name} (no .cgh/ and .codegraph/ pair, "
+            "or already merged; --force to redo)."
+        )
+        return
+    console.print(
+        f"[green]Merged[/green] {counts['imported']} legacy entr(y/ies) into {root.name}, "
+        f"{counts['skipped_duplicate']} already present; "
+        f"{counts['outcomes_imported']} outcome(s) imported."
+    )
 
 
 def _git(root: Path, *args: str) -> str:
@@ -324,6 +385,48 @@ def _cmd_outcomes(args: argparse.Namespace) -> None:
             )
 
 
+def _cmd_gc(args: argparse.Namespace) -> None:
+    """`cgh knowledge gc`: list the entries no search serves any more and that
+    nobody rated useful. Read-only; forgetting or merging stays a decision."""
+    from cgh.state.call_log import knowledge_stale
+
+    as_json = bool(args.json)
+    root = _store_root(as_json)
+    if args.days < 0 or args.limit < 0:
+        _fail("--days and --limit must not be negative", as_json)
+    report = knowledge_stale(idle_days=args.days, limit=args.limit, repo_root=root)
+    if as_json:
+        print(json.dumps(report, indent=2))
+        return
+    days = f"{args.days:g}"
+    if not report["total"]:
+        console.print(
+            f"No stale entry: everything was recalled in the last {days} days."
+        )
+        return
+    shown = len(report["entries"])
+    head = f"[bold]{report['total']} stale entr{'y' if report['total'] == 1 else 'ies'}[/bold]"
+    if shown < report["total"]:
+        head += f" ({shown} shown)"
+    console.print(f"{head}, not recalled for {days} days and never rated useful:")
+    for e in report["entries"]:
+        recalled = (
+            f"{e['recall_count']}x, last {e['last_recalled'][:10]}"
+            if e["recall_count"]
+            else "never recalled"
+        )
+        status = f" {e['outcome']['status']}" if e.get("outcome") else ""
+        console.print(
+            f"  #{e['id']:<5} {e['idle_days']:>4}d  {recalled:<26} "
+            f"[{e['kind']}]{status} {str(e['title'])[:70]}"
+        )
+    console.print(
+        "[dim]Nothing was deleted. Forget an entry with the[/dim] "
+        "[cyan]knowledge_forget[/cyan] [dim]MCP tool, or merge it into a newer "
+        "entry with knowledge_record(supersedes=<id>).[/dim]"
+    )
+
+
 def _err(msg: str) -> None:
     import sys
 
@@ -430,12 +533,20 @@ def cmd_knowledge(args: argparse.Namespace) -> None:
     if sub == "outcomes":
         _cmd_outcomes(args)
         return
+    if sub == "gc":
+        _cmd_gc(args)
+        return
+    if sub == "merge-legacy":
+        _cmd_merge_legacy(args)
+        return
     if sub != "promote":
         console.print(
             "[yellow]Usage:[/yellow] cgh knowledge promote [--to <namespace|checkout>] "
             "[--since T] [--tags ...] [--dry-run] | "
             "outcome <verdict> [--id N | --query Q] [--file F] | outcomes | "
-            "export [--before-commit REV] [--exclude-tag GLOB] | import [FILE]"
+            "gc [--days N] | "
+            "export [--before-commit REV] [--exclude-tag GLOB] | import [FILE] | "
+            "merge-legacy [--root R]"
         )
         raise SystemExit(2)
 
@@ -507,21 +618,32 @@ def cmd_knowledge(args: argparse.Namespace) -> None:
             namespace = namespace or "org-platform"
         if not is_shared_namespace(namespace):
             _fail(f"{namespace!r} is not a valid shared namespace", as_json)
-        result = promote_knowledge(
-            from_root,
-            to_namespace=namespace,
-            since_ts=since_ts,
-            kinds=kinds,
-            tags_any=tag_list,
-            include_plain_notes=not args.no_notes,
-            source_branch=branch,
-            source_commit=commit,
-            source_pr=args.pr,
-            source_session=args.session,
-            source_worktree=str(from_root),
-            origin_repo=repo_slug(from_root),
-            dry_run=bool(getattr(args, "dry_run", False)),
-        )
+        from cgh.errors import SharedStoreUnavailable
+
+        try:
+            result = promote_knowledge(
+                from_root,
+                to_namespace=namespace,
+                since_ts=since_ts,
+                kinds=kinds,
+                tags_any=tag_list,
+                include_plain_notes=not args.no_notes,
+                source_branch=branch,
+                source_commit=commit,
+                source_pr=args.pr,
+                source_session=args.session,
+                source_worktree=str(from_root),
+                origin_repo=repo_slug(from_root),
+                dry_run=bool(getattr(args, "dry_run", False)),
+            )
+        except SharedStoreUnavailable as exc:
+            # A denied ~/.cgh/ (a mode, a sandbox): one line on stderr, exit 1,
+            # never a traceback. Printed plainly, not through the rich console,
+            # which would wrap a long path onto several lines.
+            if as_json:
+                print(json.dumps({"error": str(exc)}))
+                raise SystemExit(1) from None
+            _err(f"cgh knowledge promote: {exc}")
         target_label = namespace
         target_key = {"to_namespace": namespace}
 

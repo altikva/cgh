@@ -134,7 +134,11 @@ jobs:
 
   publish-plugins:
     name: Publish first-party plugins to PyPI
-    needs: validate
+    # After `publish`, not beside it: the plugin environments carry no
+    # required reviewers, so with `validate` alone a pushed tag uploaded the
+    # plugins before anyone had approved the release in the `pypi`
+    # environment. A PyPI upload cannot be taken back.
+    needs: [validate, publish]
     runs-on: ubuntu-latest
     # One GitHub environment PER plugin (pypi-cgh-pii, pypi-cgh-vision, ...):
     # PyPI requires every PENDING trusted publisher to have a unique

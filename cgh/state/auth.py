@@ -22,6 +22,7 @@ import os
 import secrets
 from pathlib import Path
 
+from cgh.core.utils import naming_path
 from cgh.errors import ConfigurationError
 
 AUTH_KEY_FILE = "auth.key"
@@ -109,7 +110,7 @@ def save_auth_key(repo_root: str | Path, key: str | None = None) -> str:
         )
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(key_path, flags, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
+    with naming_path(key_path), os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(key + "\n")
     # Restrict permissions (owner read/write only), even if the file pre-existed.
     os.chmod(key_path, 0o600)

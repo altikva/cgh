@@ -9,6 +9,14 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 ## [Unreleased]
 
 ### Fixed
+- **A `cgh init` that cannot write a file now says what it left behind.** It
+  ended on a Python traceback with part of the setup written and nothing to say
+  which part. It now stops with the path and the system's reason, lists the
+  files the run created or changed (they stay in place), says when the index
+  was not built, and gives the `cgh init` command to finish once the cause is
+  fixed. The exit code stays non-zero, and any error other than a file system
+  one still shows its traceback. A parent's summary of a failed subrepo quotes
+  that cause.
 - **Windows: cgh no longer depends on the unsigned `cgh.exe` launcher.** pip and
   uv generate `cgh.exe` and `cghw.exe` unsigned, and the Microsoft Defender
   attack surface reduction rule "Block executable files from running unless

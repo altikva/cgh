@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 from rich import box
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -26,9 +27,11 @@ from cgh.cli import (
 from cgh.cli import (
     status as phase_status,
 )
+from cgh.cli.init_report import STOPPED_PREFIX, InitRun
 from cgh.core.config import state_dir_for
 from cgh.core.utils import (
     ensure_dir,
+    naming_path,
     quiet_subprocess_kwargs,
     write_json_file,
 )
@@ -937,12 +940,23 @@ def _offer_federation(root: Path, args: argparse.Namespace, cg_style) -> None:
 
 
 def cmd_init(args: argparse.Namespace) -> None:
+    """Run the init wizard. A file that cannot be written or read ends it
+    with a report and exit code 1. Any other error keeps its traceback."""
+    root = Path(os.path.abspath(args.root))
+    run = InitRun(root)
+    try:
+        _run_init(root, args, run)
+    except OSError as exc:
+        run.report(exc, args)
+        raise SystemExit(1) from None
+
+
+def _run_init(root: Path, args: argparse.Namespace, run: InitRun) -> None:
     import questionary
     from questionary import Style
 
     from cgh.core.config import init_project
 
-    root = Path(os.path.abspath(args.root))
     console.print(LOGO)
     console.print(f"  [dim]Project:[/dim] [bold]{root}[/bold]\n")
 
@@ -1107,6 +1121,7 @@ def cmd_init(args: argparse.Namespace) -> None:
             )
         else:
             console.print("  [dim]Run 'cgh index' when ready.[/dim]")
+        run.index_built = choice != "skip"
     else:
         console.print(
             "  [dim]No parseable files found. Run 'cgh parsers' to see supported languages.[/dim]"
@@ -1342,10 +1357,20 @@ def _init_children(root: Path, assume_yes: bool) -> None:
                 )
                 if proc.returncode != 0:
                     full = (proc.stderr or proc.stdout or "").strip()
-                    tail = full.splitlines()
+                    lines = full.splitlines()
+                    # A child stopped by a file says so on its own line; any
+                    # other failure ends with the error.
+                    cause = next(
+                        (
+                            ln.removeprefix(STOPPED_PREFIX).strip()
+                            for ln in lines
+                            if ln.startswith(STOPPED_PREFIX)
+                        ),
+                        lines[-1] if lines else "",
+                    )
                     results.append(
                         f"  [red]x[/red] {child.name}: init failed"
-                        + (f" [dim]({tail[-1][:100]})[/dim]" if tail else "")
+                        + (f" [dim]({escape(cause[:100])})[/dim]" if cause else "")
                     )
                     if first_failure is None and full:
                         first_failure = (child.name, full)
@@ -2081,7 +2106,8 @@ def _write_mcp_entry_toml(path: Path, entry: dict, blocked: bool) -> None:
     for k, v in merged.items():
         table[k] = v
     servers[key] = table
-    path.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    with naming_path(path):
+        path.write_text(tomlkit.dumps(doc), encoding="utf-8")
 
 
 def print_rename_blockers(blockers: list, forced: bool = False) -> None:

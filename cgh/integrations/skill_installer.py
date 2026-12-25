@@ -24,6 +24,7 @@ import shutil
 from pathlib import Path
 
 from cgh.core.utils import ensure_dir as _ensure_dir
+from cgh.core.utils import naming_path
 from cgh.integrations.tool_guide import SEARCH_GUIDE
 
 _BLOCK_START = "<!-- cgh-skills:start -->"
@@ -304,7 +305,8 @@ def install_claude(
             ):
                 # Local customization, leave it alone.
                 continue
-            shutil.copy2(f, dest)
+            with naming_path(dest):
+                shutil.copy2(f, dest)
         installed.append(name)
     return installed
 
@@ -364,7 +366,9 @@ def install_cursor(project_root: Path) -> list[str]:
         # A rule an older cgh wrote from a Windows stash leftover.
         (rules_dir / f"~{name[1:]}.mdc").unlink(missing_ok=True)
         mdc = _format_mdc(fm, body)
-        (rules_dir / f"{name}.mdc").write_text(mdc, encoding="utf-8")
+        rule = rules_dir / f"{name}.mdc"
+        with naming_path(rule):
+            rule.write_text(mdc, encoding="utf-8")
         installed.append(name)
     return installed
 
@@ -402,7 +406,8 @@ def install_bob(project_root: Path) -> list[str]:
             rel = f.relative_to(skill_dir)
             dest = target_dir / rel
             _ensure_dir(dest.parent)
-            shutil.copy2(f, dest)
+            with naming_path(dest):
+                shutil.copy2(f, dest)
         installed.append(name)
     return installed
 
@@ -477,13 +482,15 @@ def _install_agents_md(target: Path) -> list[str]:
                 else ("\n" if existing.endswith("\n") else "\n\n")
             )
             new = existing + sep + block
-        target.write_text(new, encoding="utf-8")
+        with naming_path(target):
+            target.write_text(new, encoding="utf-8")
     else:
         header = (
             "# AI agent instructions for this repository\n\n"
             "This file is read by Codex CLI / Gemini CLI at the start of every session.\n\n"
         )
-        target.write_text(header + block, encoding="utf-8")
+        with naming_path(target):
+            target.write_text(header + block, encoding="utf-8")
 
     return names
 
@@ -547,9 +554,10 @@ def _remove_legacy_usage_block(project_root: Path) -> None:
             _re.DOTALL,
         )
         if pattern.search(text):
-            candidate.write_text(
-                pattern.sub("", text).rstrip() + "\n", encoding="utf-8"
-            )
+            with naming_path(candidate):
+                candidate.write_text(
+                    pattern.sub("", text).rstrip() + "\n", encoding="utf-8"
+                )
 
 
 # The Claude Code rule, short on purpose: Claude Code loads a rules file into
@@ -667,7 +675,8 @@ def install_usage_guidelines(project_root: str | Path, tool: str) -> str | None:
             "alwaysApply: true\n"
             "---\n\n" + _USAGE_BODY
         )
-        target.write_text(mdc, encoding="utf-8")
+        with naming_path(target):
+            target.write_text(mdc, encoding="utf-8")
         return str(target)
 
     if tool == "bob":
@@ -675,10 +684,11 @@ def install_usage_guidelines(project_root: str | Path, tool: str) -> str | None:
         # siblings (.bob/rules-agent, -ask, -plan) hold AGENTS.md.
         target = project_root / ".bob" / "rules" / "cgh-usage.md"
         _ensure_dir(target.parent)
-        target.write_text(
-            "# When to use the cgh MCP tools\n\n" + _USAGE_BODY,
-            encoding="utf-8",
-        )
+        with naming_path(target):
+            target.write_text(
+                "# When to use the cgh MCP tools\n\n" + _USAGE_BODY,
+                encoding="utf-8",
+            )
         return str(target)
 
     if tool == "claude" and _claude_supports_rules():
@@ -686,7 +696,8 @@ def install_usage_guidelines(project_root: str | Path, tool: str) -> str | None:
         # Claude Code, versioned with the repo, overwritten on update.
         target = project_root / ".claude" / "rules" / "cgh-usage.md"
         _ensure_dir(target.parent)
-        target.write_text(CLAUDE_RULE_TEXT, encoding="utf-8")
+        with naming_path(target):
+            target.write_text(CLAUDE_RULE_TEXT, encoding="utf-8")
         _remove_legacy_usage_block(project_root)
         return str(target)
 
@@ -716,10 +727,12 @@ def install_usage_guidelines(project_root: str | Path, tool: str) -> str | None:
         else:
             sep = "\n" if existing.endswith("\n") else "\n\n"
             new = existing + sep + "\n" + block
-        target.write_text(new, encoding="utf-8")
+        with naming_path(target):
+            target.write_text(new, encoding="utf-8")
     else:
         header = "# Agent instructions for this repository\n\n"
-        target.write_text(header + block, encoding="utf-8")
+        with naming_path(target):
+            target.write_text(header + block, encoding="utf-8")
 
     return str(target)
 

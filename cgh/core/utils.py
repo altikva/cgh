@@ -12,6 +12,8 @@ import re
 import sys
 import time
 import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -201,6 +203,18 @@ def chunks(items: list, size: int = 500) -> list[list]:
     return [items[i : i + size] for i in range(0, len(items), size)]
 
 
+@contextmanager
+def naming_path(path: Path) -> Iterator[None]:
+    """Name ``path`` on an OSError that carries no file name: a write that
+    fails once the file is open (disk full) reports only the reason."""
+    try:
+        yield
+    except OSError as exc:
+        if exc.filename is None:
+            exc.filename = str(path)
+        raise
+
+
 def write_json_file(path: Path, data: object) -> None:
     """Write a JSON config file a person also edits (.claude/settings.json,
     .mcp.json and the like): two-space indent, key order kept, UTF-8 with
@@ -208,6 +222,7 @@ def write_json_file(path: Path, data: object) -> None:
     own entries do not turn into `\\uXXXX` escapes."""
     import json
 
-    path.write_text(
-        json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    with naming_path(path):
+        path.write_text(
+            json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )

@@ -22,6 +22,7 @@ from typing import Any
 
 from cgh.core.config import load_config
 from cgh.core.protocol import GraphDB
+from cgh.core.utils import naming_path
 
 _DB_DIR = ".cgh"
 _DUCKDB_FILE = "graph.duckdb"
@@ -709,7 +710,8 @@ def add_subrepo(
         # In-place edit: comments and nested tables survive, a missing
         # [cgh] table is created, and an unreadable config raises
         # instead of being overwritten.
-        set_key(cfg_path, "cgh", "subrepos", subs)
+        with naming_path(cfg_path):
+            set_key(cfg_path, "cgh", "subrepos", subs)
 
     return child, verify_child(child)
 

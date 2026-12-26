@@ -441,3 +441,81 @@ def _get_conn_at_path(db_path):
     from cgh.state.call_log import _get_conn_at
 
     return _get_conn_at(db_path)
+
+
+# ---------------------------------------------------------------------------
+# Read-only reader recall: a sentence finds an entry worded differently
+# ---------------------------------------------------------------------------
+
+
+def _shared_squash(root: Path) -> None:
+    knowledge_record(
+        "Feature branches are squash merged into develop",
+        "Keeps the history of the integration branch linear.",
+        kind="decision",
+        repo_root=root,
+        namespace="org-platform",
+    )
+
+
+def test_ro_reader_literal_misses_a_sentence(home):
+    _shared_squash(_repo(home))
+    sp = shared_store_path("org-platform")
+    assert knowledge_search_ro(sp, "which merge method do we use on develop") == []
+
+
+def test_ro_reader_recall_finds_a_sentence_by_its_concepts(home):
+    _shared_squash(_repo(home))
+    sp = shared_store_path("org-platform")
+    hits = knowledge_search_ro(
+        sp, "which merge method do we use on develop", recall=True
+    )
+    assert [h["title"] for h in hits] == [
+        "Feature branches are squash merged into develop"
+    ]
+    assert hits[0]["confidence"] == "high"
+
+
+def test_ro_reader_recall_folds_accents_and_case(home):
+    root = _repo(home)
+    knowledge_record(
+        "Dépôt partagé VERROUILLÉ", "Attendre la fin de l'index.",
+        kind="gotcha", repo_root=root, namespace="org-platform",
+    )  # fmt: skip
+    hits = knowledge_search_ro(
+        shared_store_path("org-platform"),
+        "pourquoi le depot partage est verrouille",
+        recall=True,
+    )
+    assert [h["title"] for h in hits] == ["Dépôt partagé VERROUILLÉ"]
+
+
+def test_ro_reader_recall_ranks_by_coverage_and_drops_weak_hits(home):
+    root = _repo(home)
+    _shared_squash(root)
+    knowledge_record(
+        "Develop is protected", "No direct push.",
+        kind="decision", repo_root=root, namespace="org-platform",
+    )  # fmt: skip
+    knowledge_record(
+        "Unrelated", "Nothing about it.",
+        kind="note", repo_root=root, namespace="org-platform",
+    )  # fmt: skip
+    hits = knowledge_search_ro(
+        shared_store_path("org-platform"),
+        "which merge method do we use on develop",
+        recall=True,
+    )
+    # The squash entry covers merge and develop (high); "Develop is protected"
+    # covers develop only (low) and is dropped next to a better hit.
+    assert [h["title"] for h in hits] == [
+        "Feature branches are squash merged into develop"
+    ]
+
+
+def test_ro_reader_recall_keeps_kind_filter_and_empty_query_listing(home):
+    root = _repo(home)
+    _shared_squash(root)
+    sp = shared_store_path("org-platform")
+    assert knowledge_search_ro(sp, "merge develop", kind="gotcha", recall=True) == []
+    assert len(knowledge_search_ro(sp, "", recall=True)) == 1

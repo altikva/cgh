@@ -12,9 +12,11 @@
 from __future__ import annotations
 
 import atexit
+import functools
 import os
 import signal
 import subprocess
+import sys
 from pathlib import Path
 
 from cgh.core.config import state_dir_for
@@ -70,19 +72,96 @@ def _parse_proc_stat_state(data: bytes) -> str | None:
     return chr(rest[0]) if rest else None
 
 
+# macOS `struct kinfo_proc` as returned by sysctl(KERN_PROC_PID): 648 bytes on
+# every 64-bit build, `kp_proc.p_stat` (a char) at offset 36 and `kp_proc.p_pid`
+# at offset 40 (sys/sysctl.h, sys/proc.h). p_stat values come from sys/proc.h.
+_CTL_KERN = 1
+_KERN_PROC = 14
+_KERN_PROC_PID = 1
+_KINFO_PROC_SIZE = 648
+_P_STAT_OFFSET = 36
+_P_PID_OFFSET = 40
+_DARWIN_P_STAT = {1: "I", 2: "R", 3: "S", 4: "T", 5: "Z"}
+
+# Set to False when sysctl cannot be called or answers in a layout this code
+# does not decode; every later call then goes straight to ``ps``.
+_darwin_sysctl_usable = True
+
+# Distinct from None ("no such process"): the kernel gave no usable answer.
+_UNREADABLE = object()
+
+
+@functools.cache
+def _libc_sysctl():
+    """libc's sysctl through ctypes, resolved once per process (None when it
+    cannot be loaded)."""
+    try:
+        import ctypes
+
+        return ctypes.CDLL(None, use_errno=True).sysctl
+    except (OSError, AttributeError):
+        return None
+
+
+def _darwin_process_state(pid: int) -> object:
+    """The process state on macOS, read with sysctl(KERN_PROC_PID) inside this
+    process. The owner checks every worker each second, so asking ``ps`` here
+    cost one fork and exec per worker per second for each idle owner.
+
+    The kernel reports most live processes as 'R' whatever their threads are
+    doing (``ps`` derives its finer codes from the threads); only 'Z' is
+    relied on. Returns the state character, None when the pid no longer
+    exists, or
+    ``_UNREADABLE`` when the answer cannot be decoded (the caller then asks
+    ``ps``)."""
+    global _darwin_sysctl_usable
+    if not _darwin_sysctl_usable:
+        return _UNREADABLE
+    import ctypes
+
+    sysctl = _libc_sysctl()
+    if sysctl is None:
+        _darwin_sysctl_usable = False
+        return _UNREADABLE
+    mib = (ctypes.c_int * 4)(_CTL_KERN, _KERN_PROC, _KERN_PROC_PID, pid)
+    buf = ctypes.create_string_buffer(_KINFO_PROC_SIZE)
+    size = ctypes.c_size_t(_KINFO_PROC_SIZE)
+    if sysctl(mib, 4, buf, ctypes.byref(size), None, 0) != 0:
+        return _UNREADABLE
+    if size.value == 0:
+        return None  # no such process
+    raw = buf.raw
+    # Any size other than the struct decoded here, or a pid field that does
+    # not echo the query, means an ABI this code does not know: do not guess
+    # at offsets, use ps from now on.
+    if (
+        size.value != _KINFO_PROC_SIZE
+        or int.from_bytes(raw[_P_PID_OFFSET : _P_PID_OFFSET + 4], sys.byteorder) != pid
+    ):
+        _darwin_sysctl_usable = False
+        return _UNREADABLE
+    return _DARWIN_P_STAT.get(raw[_P_STAT_OFFSET])
+
+
 def _process_state(pid: int) -> str | None:
     """Best-effort single-character process state ('R', 'S', 'D', 'Z', 'T',
     ...), or None when it cannot be determined on this platform. Linux reads
-    ``/proc/<pid>/stat`` directly; elsewhere (macOS, BSD) it asks ``ps``, whose
-    state code also leads with 'Z' for a zombie. A None result means "unknown",
-    so callers must not treat it as proof of death."""
+    ``/proc/<pid>/stat`` directly and macOS asks the kernel through sysctl,
+    neither starting a process. Elsewhere (BSD), or when sysctl gives no
+    usable answer, it asks ``ps``, whose state code also leads with 'Z' for a
+    zombie. A None result means "unknown", so callers must not treat it as
+    proof of death."""
     try:
         with open(f"/proc/{pid}/stat", "rb") as fh:
             return _parse_proc_stat_state(fh.read())
     except FileNotFoundError:
-        pass  # no procfs (macOS/BSD), or the pid vanished; fall through to ps
+        pass  # no procfs (macOS/BSD), or the pid vanished
     except OSError:
         return None
+    if sys.platform == "darwin":
+        kernel_state = _darwin_process_state(pid)
+        if kernel_state is None or isinstance(kernel_state, str):
+            return kernel_state
     try:
         out = subprocess.run(
             ["ps", "-o", "state=", "-p", str(pid)],

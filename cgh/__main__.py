@@ -28,6 +28,11 @@ from cgh.cli.commands_bob import (
     cmd_bob_stop,
     cmd_bob_tool_log,
 )
+from cgh.cli.commands_decision import (
+    cmd_check,
+    cmd_decide,
+    register_decision_parser,
+)
 from cgh.cli.commands_ensurepath import cmd_ensurepath
 from cgh.cli.commands_export import cmd_export, register_export_parser
 from cgh.cli.commands_federate import cmd_federate
@@ -205,8 +210,10 @@ def _print_help():
                     "Deprecated: cleans up what older cgh wrote (--remove-rules)",
                 ),
                 ("papercut", "Read this repo's papercuts (agents log via knowledge)"),
+                ("check", "Check an action against the standing instructions"),
                 ("artifact", "Recall/record summaries of files cgh can't parse"),
                 ("knowledge", "Promote, export or import a store's learnings"),
+                ("decide", "Recommend from earlier decisions, with the evidence"),
                 ("examples", "List / install bundled examples (no git needed)"),
             ],
         ),
@@ -339,11 +346,27 @@ def _register_setup_and_serve(sub) -> None:
     p = sub.add_parser("setup", help="Generate integration files for AI tools")
     p.add_argument(
         "target",
-        choices=["claude", "cursor", "codex", "gemini", "bob", "all", "migrate"],
+        choices=[
+            "claude",
+            "cursor",
+            "codex",
+            "gemini",
+            "bob",
+            "all",
+            "migrate",
+            "repair",
+        ],
         help=(
             "Which AI tool to configure; 'migrate' only renames an older "
-            "'cgh' MCP server entry and its allow rules to 'cgh'"
+            "'cgh' MCP server entry and its allow rules to 'cgh'; 'repair' "
+            "(Windows) points entries already written at the Python "
+            "interpreter instead of the unsigned cgh.exe launcher"
         ),
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="repair only: list what would change and write nothing",
     )
     p.add_argument(
         "--force",
@@ -822,6 +845,7 @@ def _register_analysis(sub) -> None:
     register_graph_parser(sub)
     register_backend_parser(sub)
     register_papercut_parser(sub)
+    register_decision_parser(sub)
     register_artifact_parser(sub)
     register_knowledge_parser(sub)
 
@@ -1076,8 +1100,10 @@ def main() -> None:
         "status": cmd_status,
         "backend": cmd_backend,
         "papercut": cmd_papercut,
+        "check": cmd_check,
         "artifact": cmd_artifact,
         "knowledge": cmd_knowledge,
+        "decide": cmd_decide,
         "tail": cmd_tail,
         "reset": cmd_reset,
         "memory-index": cmd_memory_index,

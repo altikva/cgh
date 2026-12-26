@@ -15,6 +15,10 @@ updates:
 
   - package-ecosystem: "uv"
     directory: "/"
+    # Move only uv.lock: the pyproject floors are documented minimums
+    # that the oldest-deps job tests, and raising them narrows what users
+    # of the published package can resolve.
+    versioning-strategy: "lockfile-only"
     schedule:
       interval: "weekly"
     target-branch: "develop"

@@ -30,6 +30,21 @@ class IndexingError(CghError):
     """Indexing a file or repository failed in an expected way."""
 
 
+class SharedStoreUnavailable(CghError):
+    """A shared knowledge store under ``~/.cgh/shared/`` cannot be opened for
+    writing: its directory is denied (a mode, a sandbox) or not creatable. The
+    message is one line naming the store and its directory, so an entrypoint
+    prints it as is instead of a traceback."""
+
+    def __init__(self, name: str, directory: object, reason: str) -> None:
+        self.name = name
+        self.directory = directory
+        self.reason = reason
+        super().__init__(
+            f"shared store {name!r}: directory {directory} is not accessible ({reason})"
+        )
+
+
 class CapabilityMissing(CghError, RuntimeError):
     """A requested capability has no installed provider. The message
     names the package that supplies it. Inherits RuntimeError for

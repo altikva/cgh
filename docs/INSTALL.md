@@ -174,3 +174,48 @@ themselves. The PyPI package, the Python import name (e.g.
 ---
 
 [Back to the README](../README.md)
+
+### Windows: `cgh.exe` blocked by Microsoft Defender
+
+pip and uv generate an unsigned `cgh.exe` (and `cghw.exe`) launcher. Defender's
+attack surface reduction rule **Block executable files from running unless they
+meet a prevalence, age, or trusted list criterion** (GUID
+`01443614-cd74-433a-b99e-2ecdc07bfc25`) refuses to run it when the rule is set
+to block. Every MCP server start and every hook that goes through the launcher
+then fails, and the agent shows no cgh tools.
+
+cgh itself needs no launcher. On Windows, `cgh init` and
+`cgh setup` write `<absolute path to python.exe> -P -m cgh ...` into
+`.mcp.json`, `.cursor/mcp.json`, `.gemini/settings.json`, `.codex/config.toml`,
+`.bob/mcp.json` and the hook settings (hooks use `pythonw.exe` beside it when
+there is one, so no console window opens). `python.exe` is signed, so the rule
+lets it run.
+
+If you set cgh up before that, or cgh does not start at all, run these through
+the interpreter:
+
+```powershell
+python -m cgh doctor            # says whether the launcher is blocked, and by what
+python -m cgh setup repair      # rewrites the entries already written in this repo
+python -m cgh setup repair --dry-run   # lists them, writes nothing
+```
+
+`setup repair` only touches an MCP server entry that starts cgh through a
+launcher (or a bare `python -m cgh`) and a hook command that starts with one.
+Every other entry, and every other field of the entries it rewrites (`env`,
+`cwd`, `timeout`), stays as written.
+
+Not covered by `setup repair`, because they are outside the repo:
+
+- The Claude Code plugin (`.claude-plugin/`) starts the server and its hooks
+  with `cgh`, since a plugin file is the same on every OS and cannot name your
+  interpreter. On a machine with the rule on, set cgh up with `cgh setup claude`
+  instead of enabling the plugin.
+- User-level settings (`~/.claude/settings.json`, `~/.claude.json`): replace a
+  `cgh` command there with `<path to python.exe> -P -m cgh`.
+- The standalone binary (`cgh-windows-x64.exe`) is itself an unsigned
+  executable, so the rule applies to it too. Use the Python install, or ask
+  your administrator to allow it.
+
+An administrator can also exclude the launcher folder from the rule, or turn
+the rule to audit mode; the interpreter route needs neither.

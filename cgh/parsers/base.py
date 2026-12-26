@@ -134,11 +134,18 @@ class ImportRef:
     forwards another module's names (``export * from './x'``,
     ``export { a as b } from './x'``) and "dynamic" for a call whose
     specifier is a string literal (``import('./x')``).
+
+    ``package_member`` marks a Python ``from . import name`` split into one
+    ``.name`` reference per name. ``name`` may be a sibling module or a name
+    defined in the package's ``__init__.py``; the resolver tries the module
+    first and falls back to the package, which it must not do for a
+    ``from .name import x`` whose module is missing.
     """
 
     source_module: str
     symbols: list[str] = field(default_factory=list)
     kind: str = ""
+    package_member: bool = False
 
 
 # ImportRef.kind values, stored as the `kind` property of IMPORTS edges.

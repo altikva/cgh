@@ -139,8 +139,17 @@ def spawner_alive(spawner_pid: int) -> bool:
     when an exiting owner of that version deleted it, the owner it respawns
     would otherwise see no worker. An owner whose spawner exited (a CLI
     that started it in the background) is reparented, so this turns
-    false."""
-    return spawner_pid > 1 and os.getppid() == spawner_pid and is_pid_alive(spawner_pid)
+    false.
+
+    On POSIX the parent check alone is the liveness check: the kernel
+    reparents a process's children the moment it exits, before it can sit
+    as a zombie, so ``getppid()`` still naming the spawner proves it is
+    running. The owner asks this every second, and probing the pid as well
+    cost a ``ps`` per call on macOS. Windows never updates the parent pid,
+    so there the pid is probed too."""
+    if spawner_pid <= 1 or os.getppid() != spawner_pid:
+        return False
+    return os.name != "nt" or is_pid_alive(spawner_pid)
 
 
 def register_parent_marker(repo_root: str | Path) -> Path:

@@ -8,6 +8,173 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-19
+
+### Added
+- **Per-entry recall counters and `cgh knowledge gc`.** Only outcome verdicts
+  used to fade, so a note nobody rated and nobody recalled ranked the same on
+  day 500 as on day 1, and the recall statistics were daily totals with no
+  entry id. Each entry now has a recall count and a last recall time, moved
+  when a `knowledge_search` answer serves it with a high or medium confidence
+  or when it is read by id. They live in a new `knowledge_usage` table (ids,
+  counts and times only, never the query). With
+  `knowledge_recency_half_life_days` set, the age decay counts from the last
+  recall, so a note still in use does not fade. `cgh knowledge gc [--days N]`
+  lists the entries never rated useful and not recalled for 90 days by
+  default, the candidates to forget or merge; it deletes nothing and leaves
+  out standing instructions, glossary entries, session digests and dead ends.
+- **Check an action against the standing instructions before doing it.** A
+  rule stated once ("never push to develop", "no tag without a go") used to be
+  prose an agent had to remember. A standing instruction can now carry rule
+  lines, `cgh-rule: <refuse|ask|allow> <verb> [key=glob ...]`, and the new
+  `check_action` tool and `cgh check "<action>"` command answer `allowed`,
+  `refused`, `ask` or `no_rule` for a shell command or a short phrase, with
+  the instruction that decided. Nothing is allowed by default: `allowed` needs
+  a matching `allow` line, and a store with no rule answers `no_rule`. Only
+  this repo's store rules, never a shared one, and no model is called.
+  `cgh check` exits 0 for `allowed` only (2 refused, 3 ask, 4 no rule, 1
+  error), and `knowledge_record` echoes the parsed `rules` and `rule_errors`.
+  Existing standing instructions carry no rule line, so nothing changes until
+  one is added. See `check` in docs/CLI_REFERENCE.md.
+- **`decide`: a recommendation from earlier decisions, with its evidence.** The
+  new `decide(question)` MCP tool and `cgh decide "<question>"` answer a
+  question with the best precedent in the knowledge store, quoted, instead of a
+  list of notes to sort through. A standing instruction comes first, then the
+  entries whose outcomes held; dead ends and corrected entries are shown
+  against it and never recommended, and shared-store hits are listed apart as
+  untrusted. A confidence (`high`, `medium`, `low`, `none`) says how far to
+  rely on it, and nothing is recommended below `medium`. No model is called.
+- **The Claude Code hook checks a Bash command before it runs.** `check_action`
+  only helped when the agent thought of calling it. The Bash hook that
+  `cgh init` already installs now runs it on every command: with
+  `[hooks] check_action = "enforce"` a `refused` verdict denies the command
+  and `ask` has Claude Code prompt the user, each citing the rule; with
+  `"advise"` the model is told and nothing is blocked; `"off"` skips it. The
+  default is provisional, `advise` for now. The hook never answers "allow"
+  and never blocks by failing: an unreadable store, a slow git or more than
+  200 ms lets the command run. No new `cgh init` is needed, and a store
+  without rule lines behaves as before. See docs/INTEGRATIONS.md.
+
+### Fixed
+- **Windows: cgh no longer depends on the unsigned `cgh.exe` launcher.** pip and
+  uv generate `cgh.exe` and `cghw.exe` unsigned, and the Microsoft Defender
+  attack surface reduction rule "Block executable files from running unless
+  they meet a prevalence, age, or trusted list criterion" blocks them: every
+  MCP start and every hook failed. On Windows `cgh init` and `cgh setup` now
+  write `<absolute python.exe> -P -m cgh ...` for the MCP server (all clients,
+  including Bob and Codex) and for the hooks (`pythonw.exe` when present, so no
+  console window). `cgh doctor` checks the launcher on PATH and, when it is
+  blocked, names the rule and the way out. The new `cgh setup repair`
+  (`--dry-run` to preview) points entries an older cgh wrote at the
+  interpreter, leaving every other entry and field as written. The sample
+  `mcp.json` no longer calls a bare `python`. See the Windows section of
+  docs/INSTALL.md.
+- **An idle server no longer starts `ps` in a loop on macOS.** The owner of
+  each repo checks every second that the proxies it serves are still running,
+  and the zombie check behind that asked `ps`, so every idle owner started one
+  process per attached proxy per second. On macOS the process state is now
+  read from the kernel with `sysctl` inside the owner (Linux already read
+  `/proc`), with `ps` kept only as a fallback when the kernel's answer has a
+  layout cgh does not know. The check that the owner's own parent is still
+  alive now uses `getppid()` alone on Linux and macOS.
+- **The published dependency floors are back to their documented minimums.**
+  Two dependency bumps had raised them along with the lock: fastmcp to 4.2.9,
+  pydantic to 2.14.4, fastembed to 0.10.0, pypdf to 7.3.1, jedi to 0.20.2 and
+  setuptools to 84.2.1, which would have refused installs next to older
+  versions of those packages. They are again fastmcp 2.13, pydantic 2.12,
+  fastembed 0.4, pypdf 6.0, jedi 0.19 and setuptools 77; the lock keeps the
+  recent versions. Dependabot now updates the lock only.
+- **A question worded as a sentence now finds shared-store entries too.**
+  The subscribed shared stores were read with one `LIKE` on the whole query,
+  so "which merge method do we use on develop" found the repo's entries but
+  almost never a shared one, while a single word ("squash") did. Shared stores
+  are now read with the same recall as the repo store: the query's concepts
+  (stems, accents and case folded, French and English synonyms), hits ranked
+  by how many concepts they cover, weak hits dropped next to a better one.
+  `knowledge_search` and `decide` both benefit, so `decide`'s
+  `evidence.untrusted` is no longer empty on a sentence. Shared hits stay
+  marked `untrusted` and are never recommended.
+- **Two valid Python import forms now get their IMPORTS edge.** A full index
+  of cgh itself left 17 internal imports unresolved, so `find_callers`,
+  `impact_report` and `tests_for` lost those links. `from . import name`, with
+  `name` defined in the package's `__init__.py` rather than in a sibling
+  module, now lands on that `__init__.py` with `name` as the edge symbol; a
+  `from .absent import x` whose module is missing still resolves to nothing.
+  `from a.b import c`, with `a/b/` a namespace package (no `__init__.py`), now
+  resolves `a/b/c.py` or `a/b/c/__init__.py` for each imported name. Names
+  imported with an alias (`from a.b import c as d`) are kept as imported
+  symbols, which they were not before.
+- **The Agent hook no longer rewrites the sub-agent call.** The PreToolUse
+  hook for Agent appended the cgh rule (and, with `CGH_AGENT_LOCATIONS=1`, the
+  code locations) to the sub-agent's prompt and returned it as `updatedInput`.
+  Claude Code's auto mode reviews a call before the hook runs, so every Agent
+  call was refused once ("a hook changed this call's input after auto mode
+  reviewed it") and had to be sent again. The same text now goes out as
+  `additionalContext`, like cgh's other reminders, and the call's input is
+  left exactly as it was sent. No cgh hook produces `updatedInput` any more.
+- **The announced MCP tool count matches the tools served.** `pyproject.toml`,
+  `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` said 62
+  tools while the reviewed snapshot holds 68, so the package and plugin pages
+  under-reported the server. All three now say 68, and a contract test fails
+  when any of them drifts from the snapshot count.
+- **pydantic is a declared dependency.** `cgh/server/tools_knowledge.py`
+  imports `pydantic.StrictInt` directly, but pydantic only reached the install
+  through fastmcp. A fastmcp release that changed or dropped that dependency
+  would have broken the import without the resolver noticing. The floor is
+  `pydantic>=2.12`, the minimum recent fastmcp releases require, so the
+  lowest-direct CI job tests the same floor.
+- **The Bash hook applies the rules of the repo a command acts on.** The check
+  only read the store of the session's directory, so a session started outside
+  any repo that ran `git -C <worktree> push` or `cd <worktree> && git push`
+  met no rule at all, `enforce` included. The rules of each cgh repo the
+  command aims at (`git -C`, `cd <dir> &&`, `gh --repo` of a declared
+  sibling) now apply too, on top of the session's own, within the same 200 ms;
+  a repo that cannot be read is skipped. For such a repo the hook names the
+  instruction by its id and never quotes its text, since a directory with a
+  `.cgh/` is not one the session chose; `cgh check --root <repo>` shows the
+  rule. One rule stops matching: after a
+  literal `cd <dir> &&` or `git -C <dir>` that leaves the session's repo, an
+  `on_branch=` (or bare-push `branch=`) rule of the session's repo no longer
+  sees the session's branch, which was the wrong repo's; put the rule in the
+  repo it is about. For a session outside any repo, install the hook in
+  `~/.claude/settings.json`. See docs/INTEGRATIONS.md.
+- **Knowledge recorded before the 0.20 rename is readable again.** In repos
+  where a `.cgh/` was created next to the old `.codegraph/` instead of by
+  renaming it, the rename never ran and every note, decision and outcome from
+  before the switch stopped being read. Init, index and serve now merge the
+  legacy knowledge store into `.cgh/` once (duplicates skipped, the old dir
+  left in place). `cgh knowledge merge-legacy --root <repo>` runs it on demand.
+- **The knowledge tools take `entry_id` as a number.** `knowledge_list`,
+  `knowledge_outcome`, `knowledge_forget` and `knowledge_promote` refused an
+  integer `entry_id`, although search and list answers show ids as integers, so
+  an id copied from a result was rejected. They now accept `1371` and `"1371"`
+  alike; a value that is not a number answers an error saying what to pass.
+- **`cgh status` no longer flags Python imports that have nothing to resolve.**
+  A repo whose scripts import only the standard library and third-party
+  packages showed `python 0/30` in yellow, which read as a broken index. The
+  Imports line now counts those apart (`python 46/52 internal, 165 external`)
+  and is highlighted only when the repo's own imports exist and none resolved.
+  `cgh status --json` and `scan_status` carry the count as `external`, after
+  the next full `cgh index`. Other languages are unchanged.
+- **An unreadable `~/.cgh/` no longer crashes the CLI on Python 3.11 to 3.13.**
+  When cgh was not allowed to look into its global directory (a mode, or a
+  sandbox that denies it), loading the config raised `PermissionError` on
+  those versions, while Python 3.14 carried on. On every version it is now
+  read as absent: default settings, no siblings, no shared knowledge hits, and
+  no message. The same holds for a repo's `.cgh/`, which then reads as not
+  initialized.
+- **A write into a shared store under a denied `~/.cgh/` fails on one line.**
+  `cgh knowledge promote --to <store>` printed a full Python traceback ending
+  in `PermissionError` when `~/.cgh/` could not be entered, raised from a
+  different place on Python 3.14 than on 3.11 to 3.13. It now prints
+  `cgh knowledge promote: shared store '<store>': directory ... is not
+  accessible (Permission denied)` on stderr and exits 1, the same on every
+  supported version, for a mode (EACCES) as for a sandbox (EPERM); `--json`
+  gives the same text under `error`. The `knowledge_record` and
+  `knowledge_promote` MCP tools answer it as an `error` instead of failing
+  the call. `cgh init` and `cgh setup` write nothing under `~/.cgh/` and
+  already ran with it denied.
+
 ## [0.21.0] - 2026-11-19
 
 ### Added
@@ -3084,7 +3251,8 @@ Highlights from this line:
 
 First tagged release on PyPI.
 
-[Unreleased]: https://github.com/altikva/cgh/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/altikva/cgh/compare/v0.21.1...HEAD
+[0.21.1]: https://github.com/altikva/cgh/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/altikva/cgh/compare/v0.20.1...v0.21.0
 [0.20.1]: https://github.com/altikva/cgh/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/altikva/cgh/compare/v0.19.1...v0.20.0

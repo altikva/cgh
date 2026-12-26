@@ -146,12 +146,13 @@ No flags. Output shows language name, supported extensions, what each parser ext
 Generate integration files for a specific AI tool without the full interactive wizard.
 
 ```
-cgh setup <target> [--root DIR]
+cgh setup <target> [--root DIR] [--dry-run]
 ```
 
 | Argument | Values |
 |----------|--------|
-| `target` | `claude`, `cursor`, `codex`, `gemini`, `bob`, `all`, `migrate` |
+| `target` | `claude`, `cursor`, `codex`, `gemini`, `bob`, `all`, `migrate`, `repair` |
+| `--dry-run` | `repair` only: list what would change and write nothing |
 
 The server is registered as `cgh` in every client config, so its tools
 reach the agent as `mcp__cgh__<tool>`. Each target also renames an entry
@@ -168,7 +169,17 @@ cgh setup cursor     # writes .cursor/mcp.json
 cgh setup bob        # writes .bob/mcp.json + .bob/skills/
 cgh setup all        # writes configs for all tools
 cgh setup migrate    # only renames cgh to cgh, see docs/UPGRADING-0.19.md
+cgh setup repair     # Windows: start entries already written through python, not cgh.exe
 ```
+
+On Windows the MCP server and every hook start through the interpreter
+(`<absolute python.exe> -P -m cgh ...`), never through the unsigned `cgh.exe`
+launcher that a Defender attack surface reduction rule can block.
+`cgh setup repair` rewrites the entries an older cgh wrote, in `.mcp.json`,
+`.cursor/mcp.json`, `.gemini/settings.json`, `.bob/mcp.json`,
+`.codex/config.toml`, `.claude/settings*.json` and `.bob/settings.json`, and
+touches nothing else in those files. Elsewhere it changes nothing. See the
+Windows section of [INSTALL.md](INSTALL.md).
 
 ---
 
@@ -948,6 +959,11 @@ Checks performed:
 7. `git` is available in PATH
 8. `.cghignore` exists (optional)
 9. `fastmcp` is importable (MCP server dependency)
+10. MCP server name (`cgh`, not the legacy name)
+11. Windows only: the `cgh` / `cghw` launcher on PATH starts. When it is
+    blocked, the report names the likely cause (the Defender attack surface
+    reduction rule) and the fix, and `--strict` exits 1. Entries that still
+    name a launcher that works are listed with `cgh setup repair`.
 
 ---
 
@@ -1087,6 +1103,93 @@ cgh papercut <query>                           # search them
 cgh papercut add "<symptom>" --fix "<fix>"     # log one (--project to override the scope)
 ```
 
+### `check`
+
+Check an action against the rules of this repo's standing instructions, before
+doing it. The action is a shell command or a short phrase, French or English.
+
+```
+cgh check "git push origin develop"            # a shell command, compound ones included
+cgh check "merge PR 12"                        # a short phrase
+cgh check "$cmd" --json                        # the check_action payload
+cgh check "$cmd" --session-id <id>             # an allow rule that session recorded does not count
+cgh check "$cmd" --root <repo>                 # another checkout (default: cwd)
+```
+
+A rule is a line in the body of a standing instruction
+(`knowledge_record(kind="standing_instruction", ...)`):
+
+```
+cgh-rule: <refuse|ask|allow> <verb> [key=glob ...]
+```
+
+for instance
+
+```
+Never push to an integration branch: every change goes through a pull request.
+
+cgh-rule: refuse git.push branch=main|master|develop
+cgh-rule: refuse git.commit on_branch=main|master|develop
+cgh-rule: ask git.tag tag=v*
+cgh-rule: ask *.publish
+cgh-rule: allow git.push branch=feature/*
+```
+
+The verb is dotted and may be a glob (`git.*`). Each `key=glob` constrains one
+field of the action, with `|` between alternatives; a key the action does not
+carry never matches. The rest of the body is the reason, printed with the
+verdict. A line that does not parse never rules: `knowledge_record` reports it
+in `rule_errors`.
+
+| Verb | Read from | Fields |
+|---|---|---|
+| `git.push` | `git push ...` | `remote`, `branch` (the destination of each refspec; the current branch when none is named), `force`, `tags`, `delete`, `all` |
+| `git.commit` | `git commit ...` | `on_branch`, `amend` |
+| `git.tag` | `git tag <name>` (not `-l`, not `-d`) | `tag` |
+| `git.branch.delete` | `git branch -d/-D`, `git push --delete` | `branch` |
+| `git.reset` | `git reset --hard` | `hard` |
+| `git.rebase`, `git.merge`, `git.checkout`, `git.stash` | the matching subcommand | `branch` where one is named |
+| `gh.pr.merge` | `gh pr merge ...` | `pr`, `method`, `admin` |
+| `gh.pr.create`, `gh.pr.close` | the matching subcommand | `base`, `pr` |
+| `gh.release.create` | `gh release create ...` | `tag` |
+| `gh.issue.create` | `gh issue create ...` | `repo` |
+| `pkg.publish` | `uv publish`, `twine upload`, `npm publish`, `pnpm publish`, `cargo publish` | `tool` |
+| `tool.install` | `uv tool install/upgrade`, `pipx install/upgrade` | `tool`, `package` |
+| `proc.kill` | `pkill`, `killall` | `pattern` |
+| `shell.<program>` | any other command | `args` |
+
+Flags read as `yes` when present (`force=yes`). A compound command (`&&`, `||`,
+`;`, `|`, newlines, `bash -c '...'`) is checked segment by segment and the
+strictest verdict wins. Commands inside a substitution (`$(...)`, backticks,
+`<(...)`), after `eval`, or behind `sudo`, `env`, `xargs`, `timeout`, `nice` and
+the like are read too. The phrases understood are "merge PR 12" / "fusionner la
+PR 12", "tag v0.22.0", "push to develop" / "pousser sur develop", "release
+v0.22.0" and "commit on main". The branch is read with one
+`git rev-parse --abbrev-ref HEAD`, given two seconds; when it cannot be read the
+field is absent and a rule constraining it does not match. An `allow` rule does
+not clear such an action either when a `refuse` or `ask` rule constrains the
+field that could not be read (the branch of `git push --all`, of a push from a
+directory outside the checkout): the answer is then "no rule", not `allowed`.
+
+| Exit code | Verdict |
+|---|---|
+| 0 | `allowed`: an `allow` rule matches, and nothing refuses or asks |
+| 2 | `refused`: a `refuse` rule matches |
+| 3 | `ask`: an `ask` rule matches |
+| 4 | no rule covers the action, or cgh could not read it (`--json` carries `recognised`) |
+| 1 | error: no cgh store here, or the store cannot be read |
+
+Exit 0 is reserved for a matching `allow` rule, so `cgh check "$cmd" && $cmd`
+never runs a command the store was silent about. A `refuse` beats an `ask`,
+which beats an `allow`: to carve an exception out of a refusal, narrow or
+supersede the refusing rule. Rules come from this checkout's own store only,
+never from a shared store or a federated subrepo, and a superseded instruction
+no longer rules. No model is called.
+
+This is a reminder for an agent acting in good faith, not a sandbox: a command
+phrased in a way cgh does not recognise is not covered, and the agent's own
+permission rules remain the enforcement layer.
+
 ### `artifact`
 
 A read-through cache for files cgh cannot parse into the graph: images, and
@@ -1108,6 +1211,48 @@ cgh artifact note <path> --summary "<what it holds>"   # save one (hashes the fi
 Connected agents record and read through the knowledge MCP tools
 (`knowledge_record(..., kind="note", tags="artifact", file_refs=[path])`),
 guided by the bundled `cgh-artifacts` skill that `cgh init` installs.
+
+### `decide`
+
+Ask the knowledge store what was decided before on a question. The answer is
+the best earlier decision, quoted, with the evidence for and against it. No
+model is called: the recommendation is a recorded entry, not a generated text.
+
+```
+cgh decide "<question>" [--root PATH] [--namespace NAME] [--limit N] [--json]
+```
+
+The text output gives the recommendation (or `No recommendation.`), the
+confidence and its basis, then three lists:
+
+- **Supporting**: the local precedents in rank order. A standing instruction
+  comes first, then entries whose outcome is `preferred`, `useful`, unrated,
+  and `contested` last. An entry that barely matches the question never heads
+  the list.
+- **Against**: dead ends and corrected entries, with the note of the last
+  verdict. They are never recommended and always shown.
+- **Untrusted**: hits from the shared stores, written by another repo or
+  session. They are never recommended and never raise the confidence.
+
+Confidence is `high` when the best precedent matches the question well and is
+a standing instruction or has a `preferred` or `useful` outcome, with no rival
+of equal standing; `medium` when it has a rival, was never rated, or matches
+less well but proved useful; `low` otherwise, and `none` when nothing was
+found. A recommendation is given only at `high` or `medium`. Below that the
+command says what to record once the question is settled.
+
+Only decisions, standing instructions, patterns, gotchas and style rules count
+as precedents; notes, glossary entries and session digests do not.
+
+`--namespace` reads one store only: a local facet (`repo`, `ticket:<id>`) or a
+shared store name. `--limit` caps each evidence list (5 by default). `--json`
+prints the payload of the `decide` MCP tool. The command opens the store
+directly, so no server needs to run. Exit code 0 whenever the lookup ran,
+whatever the confidence; 1 on error.
+
+After acting on a recommendation, record whether it held with
+`cgh knowledge outcome useful|dead_end|corrected --id N`: the next `decide`
+ranks on it.
 
 ### `knowledge`
 
@@ -1166,6 +1311,36 @@ entry that fixed it. `outcomes` lists the rated entries and files with their
 status (`preferred`, `useful`, `contested`, `dead_end`, `corrected`, `faded`),
 decayed score and verdict counts. Verdicts fade with a half-life set by
 `[cgh] knowledge_half_life_days` (30 days by default).
+
+#### `knowledge gc`
+
+List the entries nobody uses: never rated useful, and not recalled for a
+while. They are the candidates to forget, or to merge into a newer entry.
+
+```
+cgh knowledge gc [--days N] [--limit N] [--json]
+```
+
+A recall is a `knowledge_search` answer that served the entry with a high or
+medium confidence, or a read of the entry with `knowledge_list(entry_id=...)`.
+Each one adds to the entry's recall count and moves its last recall time; a
+weak (low confidence) hit, a shared-store hit and a plain listing do not
+count. The counters live in their own `knowledge_usage` table (entry id,
+count, last recall time, never the query) and stay in the store they were
+counted in: export, import and promotion leave them behind.
+
+An entry is listed when it was last recalled more than `--days` ago (90 by
+default), or was never recalled and was recorded more than `--days` ago. The
+stalest come first, with the idle time, the recall count and the outcome
+status when one is on record. Left out on purpose: standing instructions and
+glossary entries, session digests and checkpoints, superseded entries, and
+entries with a `useful` or `dead_end` verdict (a false trail is kept so nobody
+pays for it twice). The command deletes nothing: forget an entry with the
+`knowledge_forget` MCP tool, or merge it with `knowledge_record(supersedes=N)`.
+
+With `[cgh] knowledge_recency_half_life_days` set, a recall also restarts the
+entry's age clock for search ranking: a note searches keep serving does not
+fade, one nobody recalls fades from its origin.
 
 #### `knowledge export` / `knowledge import`
 

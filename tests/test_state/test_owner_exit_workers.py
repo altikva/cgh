@@ -63,3 +63,26 @@ def test_spawner_alive_only_for_the_live_parent():
     assert not ipc.spawner_alive(os.getpid())  # not our parent
     assert not ipc.spawner_alive(1)
     assert not ipc.spawner_alive(0)
+
+
+def test_spawner_alive_needs_no_pid_probe_on_posix(monkeypatch):
+    # The owner asks this every second. On POSIX getppid() still naming the
+    # spawner already proves it runs, so no probe (a ps on macOS) is made.
+    if os.name == "nt":
+        return
+
+    def _no_probe(pid):
+        raise AssertionError("spawner_alive probed the pid")
+
+    monkeypatch.setattr(ipc, "is_pid_alive", _no_probe)
+    assert ipc.spawner_alive(os.getppid())
+
+
+def test_spawner_alive_probes_the_pid_on_windows(monkeypatch):
+    # Windows keeps the creation-time parent pid after the parent exits, so
+    # the parent check alone could vouch for a dead spawner.
+    monkeypatch.setattr(ipc.os, "name", "nt")
+    monkeypatch.setattr(ipc, "is_pid_alive", lambda pid: False)
+    assert not ipc.spawner_alive(os.getppid())
+    monkeypatch.setattr(ipc, "is_pid_alive", lambda pid: True)
+    assert ipc.spawner_alive(os.getppid())

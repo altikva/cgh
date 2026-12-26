@@ -7,13 +7,18 @@
 # Description: MCP tools for cgh's knowledge store: record, search,
 #              list, terms (glossary), forget, outcome, and compact_session.
 #              Lets Claude persist distilled insights across sessions and
-#              record whether relying on them worked.
+#              record whether relying on them worked. A search answer and a
+#              read by id count a recall for each repo entry they serve, the
+#              usage `cgh knowledge gc` reads to list stale entries.
 
 from __future__ import annotations
 
 import json
 
+from pydantic import StrictInt
+
 from cgh.core.config import state_dir_for
+from cgh.errors import SharedStoreUnavailable
 from cgh.server._budget import dumps_answer
 
 
@@ -147,8 +152,15 @@ def _read_shared_namespaces(
     for ns in names:
         if not valid_shared_namespace(ns):
             continue
+        # recall: a question worded as a sentence finds a shared entry worded
+        # differently, as it does in the repo store.
         for row in knowledge_search_ro(
-            shared_store_path(ns), query, kind=kind, limit=limit, with_provenance=True
+            shared_store_path(ns),
+            query,
+            kind=kind,
+            limit=limit,
+            with_provenance=True,
+            recall=True,
         ):
             # The raw row id belongs to the shared store and collides with repo
             # ids. Present a namespaced, non-reusable id so it can never be fed
@@ -161,12 +173,27 @@ def _read_shared_namespaces(
     return rows
 
 
-def _repo_entry_id(value) -> int:
-    """Resolve an entry_id argument to a repo-store row id. A namespaced id
-    (``"<namespace>:<id>"``, how a shared-store hit is shown) is refused with a
-    clear message: entry_id tools act on the repo store only, never on a shared
-    store, so a shared id must never be treated as a repo id. Returns 0 for an
-    empty value; raises ValueError on a shared or malformed id."""
+# An entry id as a tool argument: the integer search and list answers show, or
+# its decimal string. The integer is strict so a boolean is refused by the
+# argument validation instead of being read as entry 1 or 0.
+EntryId = StrictInt | str
+
+_INVALID_ENTRY_ID = (
+    "invalid entry_id: {value!r}; pass the integer id of an entry, as shown by "
+    'knowledge_search or knowledge_list (12 or "12")'
+)
+
+
+def _repo_entry_id(value: int | str) -> int:
+    """Resolve an entry_id argument to a repo-store row id. The id is accepted
+    as an integer (how search and list answers show it) or as its decimal
+    string. A namespaced id (``"<namespace>:<id>"``, how a shared-store hit is
+    shown) is refused with a clear message: entry_id tools act on the repo
+    store only, never on a shared store, so a shared id must never be treated
+    as a repo id. Returns 0 for an empty value; raises ValueError on a shared
+    or malformed id."""
+    if isinstance(value, bool):
+        raise ValueError(_INVALID_ENTRY_ID.format(value=value))
     s = str(value).strip()
     if not s or s == "0":
         return 0
@@ -179,7 +206,7 @@ def _repo_entry_id(value) -> int:
     try:
         return int(s)
     except ValueError:
-        raise ValueError(f"invalid entry_id: {value!r}") from None
+        raise ValueError(_INVALID_ENTRY_ID.format(value=value)) from None
 
 
 def _dedup_by_origin(hits: list[dict]) -> list[dict]:
@@ -252,6 +279,22 @@ def _parse_since(value: str) -> float:
         return float(parse_time(value))
     except Exception:
         return 0.0
+
+
+def _count_recalls(hits: list[dict], root) -> None:
+    """Count a recall for each entry of this repo's store an answer served.
+    A weak (low confidence) hit is a near miss shown for lack of better, not a
+    recall, and a shared or federated hit belongs to another store: neither is
+    counted. A counter write never fails the answer."""
+    from cgh.state.call_log import record_entry_recalls
+
+    ids = [
+        h.get("id") for h in hits if not h.get("scope") and h.get("confidence") != "low"
+    ]
+    try:
+        record_entry_recalls(ids, repo_root=root)
+    except Exception:
+        pass  # usage counters are a hint for gc, never worth failing a read
 
 
 def _mark_shared(rows: list[dict], ns: str) -> list[dict]:
@@ -425,7 +468,11 @@ def register(mcp) -> None:
 
         kind: pattern | decision | gotcha | style | glossary | note |
               standing_instruction (durable rules and corrections from the
-              user; these lead every resume bundle)
+              user; these lead every resume bundle). A line
+              `cgh-rule: <refuse|ask|allow> <verb> [key=glob ...]` in its
+              body makes it a rule check_action applies, for instance
+              `cgh-rule: refuse git.push branch=main|develop`; the answer
+              echoes the parsed `rules` and any `rule_errors`.
         tags: comma-separated, short. These ARE the glossary index.
         file_refs: comma-separated canonical file paths involved.
         session_id: optional, stamps the entry with the current session.
@@ -492,9 +539,10 @@ def register(mcp) -> None:
                 origin_repo=origin_repo,
                 symptom=symptom,
             )
-        except ValueError as exc:
-            # A rejected shared-namespace write (bad name, or a durable-authority
-            # kind that may not be shared): report it, do not write.
+        except (ValueError, SharedStoreUnavailable) as exc:
+            # A rejected shared-namespace write (bad name, a durable-authority
+            # kind that may not be shared, or a store whose directory is
+            # denied): report it, do not write.
             return dumps_answer({"error": str(exc)})
         try:
             from cgh.state.activity import log as _log
@@ -524,6 +572,16 @@ def register(mcp) -> None:
                 + ", ".join(f"#{c['id']}" for c in cand["weak"])
                 + "; to retire one, record again with supersedes=<id>."
             )
+        if kind == "standing_instruction":
+            # Rule lines are parsed at record time so a typo is seen now, not
+            # the day the rule should have applied. A line that does not
+            # parse never rules.
+            from cgh.state.action_rules import parse_rule_lines
+
+            rules, rule_errors = parse_rule_lines(body)
+            if rules or rule_errors:
+                out["rules"] = [r.as_dict() for r in rules]
+                out["rule_errors"] = rule_errors
         return dumps_answer(out)
 
     @mcp.tool()
@@ -688,6 +746,7 @@ def register(mcp) -> None:
 
         payload = json.loads(json.dumps(payload, default=str))
         _fit_search_answer(payload, drop_hits=limit <= _kr.DEFAULT_LIMIT)
+        _count_recalls(payload.get("hits") or [], root)
         return dumps_answer(payload)
 
     @mcp.tool()
@@ -763,7 +822,7 @@ def register(mcp) -> None:
         session_id: str = "",
         limit: int = 10,
         offset: int = 0,
-        entry_id: str = "",
+        entry_id: EntryId = "",
         namespace: str = "",
     ) -> str:
         """
@@ -810,6 +869,7 @@ def register(mcp) -> None:
             entry = knowledge_get(eid, repo_root=_srv._root)
             if entry is None:
                 return dumps_answer({"error": f"no knowledge entry with id {eid}"})
+            _count_recalls([{"id": eid}], _srv._root)
             return dumps_answer(
                 {"entry_id": eid, "total": 1, "returned": 1, "has_more": False,
                  "entries": json.loads(json.dumps([entry], default=str))}
@@ -917,7 +977,7 @@ def register(mcp) -> None:
 
     @mcp.tool()
     @_logged_tool
-    def knowledge_forget(entry_id: str) -> str:
+    def knowledge_forget(entry_id: EntryId) -> str:
         """Delete a single knowledge entry by id (obtained from search/list).
 
         Acts on this repo's store only; a namespaced shared-store id is refused.
@@ -937,7 +997,7 @@ def register(mcp) -> None:
     @_logged_tool
     def knowledge_outcome(
         verdict: str,
-        entry_id: str = "",
+        entry_id: EntryId = "",
         query: str = "",
         note: str = "",
         file_refs: str = "",
@@ -1052,7 +1112,7 @@ def register(mcp) -> None:
     @mcp.tool()
     @_logged_tool
     def knowledge_promote(
-        entry_id: str = "",
+        entry_id: EntryId = "",
         since: str = "",
         tags: str = "",
         to: str = "",
@@ -1065,7 +1125,8 @@ def register(mcp) -> None:
         org step: promote once the learning has settled, not a draft.
 
         Selection (combine freely; empty = the durable kinds plus plain notes):
-          entry_id: comma-separated source entry ids to promote, e.g. "12,15".
+          entry_id: source entry ids to promote, comma-separated ("12,15"),
+              or a single id as a number.
           since: only entries at or after this time (epoch, or an ISO date).
           tags: comma-separated; keep entries carrying at least one of them.
 
@@ -1094,7 +1155,7 @@ def register(mcp) -> None:
                 target = "org-platform"
             target = target or "org-platform"
 
-        id_tokens = (entry_id or "").replace(" ", ",").split(",")
+        id_tokens = str(entry_id or "").replace(" ", ",").split(",")
         ids = [int(x) for x in id_tokens if x.strip().isdigit()]
         tag_list = [
             t.strip() for t in (tags or "").replace(" ", ",").split(",") if t.strip()
@@ -1113,7 +1174,7 @@ def register(mcp) -> None:
                 origin_repo=repo_slug(root),
                 dry_run=bool(dry_run),
             )
-        except ValueError as exc:
+        except (ValueError, SharedStoreUnavailable) as exc:
             return dumps_answer({"error": str(exc)})
         try:
             from cgh.state.activity import log as _log

@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 # Extensions to try when a JS/TS import has no explicit extension.
@@ -143,6 +145,51 @@ def resolve_python(
     return None
 
 
+def resolve_python_targets(
+    source_module: str,
+    symbols: list[str],
+    importer_path: Path,
+    repo_root: Path,
+    *,
+    package_member: bool = False,
+) -> list[tuple[Path, str]]:
+    """Every file a Python import statement reaches, with the name it takes.
+
+    Returns ``(target, symbol)`` pairs, ``symbol`` being "" for a whole-module
+    pull. On top of ``resolve_python`` it reads two valid forms the module
+    name alone does not settle:
+
+      * ``package_member``: ``from . import name`` became ``.name``. With no
+        module ``name`` beside the importer, ``name`` is defined in the
+        package's ``__init__.py``, which is the target, for that symbol.
+      * a namespace package: ``from a.b import c`` where ``a/b/`` has no
+        ``__init__.py`` names no file, but each imported name may be a
+        module of that directory, ``a/b/c.py`` or ``a/b/c/__init__.py``.
+    """
+    hit = resolve_python(source_module, importer_path, repo_root)
+    if hit is not None:
+        return [(hit, sym) for sym in symbols or [""]]
+
+    if package_member:
+        cut = source_module.rfind(".") + 1
+        package, name = source_module[:cut], source_module[cut:]
+        if package.strip("."):
+            package = package[:-1]  # "a.b." -> "a.b"; "." and ".." stay
+        init = resolve_python(package, importer_path, repo_root) if name else None
+        if init is not None and init.name in ("__init__.py", "__init__.pyi"):
+            return [(init, name)]
+        return []
+
+    sep = "" if source_module.endswith(".") else "."
+    out: list[tuple[Path, str]] = []
+    for sym in symbols:
+        if sym and sym != "*":
+            sub = f"{source_module}{sep}{sym}"
+            if (target := resolve_python(sub, importer_path, repo_root)) is not None:
+                out.append((target, ""))
+    return out
+
+
 def _resolve_python_under(base: Path, parts: list[str]) -> Path | None:
     """Resolve a dotted module below one source root."""
     target_dir = base.joinpath(*parts[:-1]) if len(parts) > 1 else base
@@ -154,6 +201,47 @@ def _resolve_python_under(base: Path, parts: list[str]) -> Path | None:
             target_dir / leaf / "__init__.py",
         ]
     )
+
+
+def python_local_names(paths: Iterable[Path], repo_root: Path) -> frozenset[str]:
+    """Top-level names a Python import may use to reach code of this repo.
+
+    Every Python file gives its own module name and the name of each directory
+    above it, up to the repo root. The set is deliberately wider than the
+    source roots the resolver tries: a script that extends `sys.path` at run
+    time imports a module by a name no layout rule predicts, and that import
+    is still about this repo.
+    """
+    root = repo_root.resolve()
+    names: set[str] = set()
+    for path in paths:
+        if path.suffix not in (".py", ".pyi"):
+            continue
+        try:
+            rel = path.resolve().relative_to(root)
+        except ValueError:
+            continue
+        names.update(rel.parts[:-1])
+        if rel.stem != "__init__":
+            names.add(rel.stem)
+    return frozenset(names)
+
+
+def python_import_is_external(source_module: str, local_names: frozenset[str]) -> bool:
+    """Whether an unresolved Python import points outside the repo.
+
+    A relative import is always about the repo. The standard library wins over
+    a local file of the same name, so one `logging.py` somewhere does not turn
+    every `import logging` into a broken internal import. Anything else is
+    internal only when its first segment names a module or a directory of the
+    repo: that is an import the resolver should have found a file for.
+    """
+    if source_module.startswith("."):
+        return False
+    top = source_module.split(".", 1)[0]
+    if top in sys.stdlib_module_names:
+        return True
+    return top not in local_names
 
 
 # Project roots per importer directory, for the `~/` and `@/` conventions.

@@ -11,10 +11,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import threading
 import time
+from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -153,6 +155,24 @@ def _get_conn_at(db_file: str | Path) -> sqlite3.Connection:
         return _init_conn(db_file=db_file)
 
 
+def _open_shared_store(name: str) -> sqlite3.Connection:
+    """Connection to the shared store ``name`` for a write, created on first
+    use. A store whose directory cannot be reached or created (EACCES from a
+    mode, EPERM from a sandbox) raises SharedStoreUnavailable, a one-line
+    error naming the store, instead of the raw OSError or sqlite error."""
+    from cgh.errors import SharedStoreUnavailable
+
+    path = shared_store_path(name)
+    try:
+        return _get_conn_at(path)
+    except OSError as exc:
+        raise SharedStoreUnavailable(
+            name, path.parent, exc.strerror or str(exc)
+        ) from exc
+    except sqlite3.OperationalError as exc:
+        raise SharedStoreUnavailable(name, path.parent, str(exc)) from exc
+
+
 def reset_for_tests() -> None:
     # Close every cached connection. Test helper, mirrors findings.py.
     with _LOG_LOCK:
@@ -173,7 +193,11 @@ def _init_conn(
     if db_file is not None:
         db_path = Path(db_file)
         key = str(db_path.resolve())
-        db_path.parent.mkdir(parents=True, exist_ok=True)
+        # os.makedirs, not Path.mkdir: on a denied parent Path.mkdir probes
+        # is_dir(), which raises up to Python 3.13 and answers False on 3.14,
+        # so the same denial surfaced from two places. os.makedirs re-raises
+        # the mkdir error itself on every version.
+        os.makedirs(db_path.parent, exist_ok=True)
     else:
         key = _cache_key(repo_root)
         db_path = Path(key) / _DB_DIR / _LOG_FILE
@@ -370,6 +394,19 @@ def _init_conn(
             outcome  TEXT NOT NULL,
             count    INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (day, outcome)
+        )
+    """)
+    # Per-entry recall: how many times a knowledge_search answer, or a read of
+    # the entry by id, served an entry, and when it last did. A table of its own
+    # rather than columns on knowledge: an UPDATE there fires the FTS trigger
+    # and rewrites the entry's index row on every search, and an older owner
+    # reading the same store sees nothing new. Ids, counts and timestamps only,
+    # never the query text.
+    _conn.execute("""
+        CREATE TABLE IF NOT EXISTS knowledge_usage (
+            entry_id          INTEGER PRIMARY KEY,
+            recall_count      INTEGER NOT NULL DEFAULT 0,
+            last_recalled_ts  REAL
         )
     """)
     # Who triggered each call (agent, hook, cli, internal) and which repo it
@@ -775,9 +812,7 @@ def knowledge_record(
     # A shared namespace routes the write to its own store under the global
     # dir, created on first write; everything else stays in the repo store.
     shared = is_shared_namespace(namespace)
-    conn = (
-        _get_conn_at(shared_store_path(namespace)) if shared else _get_conn(repo_root)
-    )
+    conn = _open_shared_store(namespace) if shared else _get_conn(repo_root)
     # Owner authority is derived server-side and stored only for a shared write;
     # the caller-supplied origin_repo is provenance, never authority.
     owner = repo_owner_id(repo_root) if shared else None
@@ -1112,9 +1147,7 @@ def promote_knowledge(
     # Target store: the shared store file for a namespace, else the checkout.
     # A shared write is attributed to this repo's collision-resistant owner.
     owner = repo_owner_id(from_root) if shared else None
-    tgt = (
-        _get_conn_at(shared_store_path(to_namespace)) if shared else _get_conn(to_root)
-    )
+    tgt = _open_shared_store(to_namespace) if shared else _get_conn(to_root)
     # Every target row, superseded ones included: a re-run must not resurrect
     # an entry the target has since replaced. owned_targets is the subset this
     # repo may retire in a shared store (None = a checkout, where all apply).
@@ -1313,6 +1346,13 @@ def knowledge_search(
     hits = search(
         conn, query, kind, max(limit * 3, limit + 10), raw, namespace=namespace
     )
+    # A recall restarts the age clock: a note searches keep serving is not
+    # stale however old it is, while one nobody recalls fades from its origin.
+    last_recalled = (
+        {i: u[1] for i, u in _usage(conn, [h["id"] for h in hits]).items()}
+        if recency_hl > 0
+        else {}
+    )
     # Rank on the unrounded relevance: on a small store BM25 scores are tiny
     # and round to zero, which would erase the outcome and recency factors.
     adjusted: list[float] = []
@@ -1327,6 +1367,7 @@ def knowledge_search(
             origin_ts = (
                 (h.get("provenance") or {}).get("origin_ts") or h.get("ts") or now
             )
+            origin_ts = max(origin_ts, last_recalled.get(h["id"]) or 0.0)
             factor *= recency_factor(
                 now - origin_ts,
                 recency_hl,
@@ -1509,6 +1550,165 @@ def _recall_stats(conn: sqlite3.Connection) -> dict:
     }
 
 
+@_locked
+def record_entry_recalls(
+    entry_ids: Iterable[object],
+    repo_root: str | Path | None = None,
+    now: float | None = None,
+) -> int:
+    """Count one recall for each entry of this repo's store in ``entry_ids``
+    (a search answer's hits, or an entry read by id): its recall_count goes up
+    by one and its last_recalled_ts moves to ``now``. Anything other than a
+    positive integer id (a namespaced shared-store id) and ids with no entry
+    are skipped. Returns how many entries were counted."""
+    ids = sorted(
+        {
+            i
+            for i in entry_ids
+            if isinstance(i, int) and not isinstance(i, bool) and i > 0
+        }
+    )
+    if not ids:
+        return 0
+    ts = time.time() if now is None else float(now)
+    conn = _get_conn(repo_root)
+    counted = 0
+    for entry_id in ids:
+        # The WHERE on the SELECT is what SQLite needs to parse the upsert, and
+        # it keeps an id with no entry from leaving an orphan counter behind.
+        cur = conn.execute(
+            "INSERT INTO knowledge_usage (entry_id, recall_count, last_recalled_ts) "
+            "SELECT id, 1, ? FROM knowledge WHERE id = ? "
+            "ON CONFLICT(entry_id) DO UPDATE SET "
+            "recall_count = recall_count + 1, last_recalled_ts = excluded.last_recalled_ts",
+            (ts, entry_id),
+        )
+        counted += max(cur.rowcount, 0)
+    conn.commit()
+    return counted
+
+
+def _usage(
+    conn: sqlite3.Connection, entry_ids: Iterable[int] | None = None
+) -> dict[int, tuple[int, float | None]]:
+    """{entry id: (recall_count, last_recalled_ts)} for the given entries, or
+    for every counted entry when ``entry_ids`` is None. Caller holds the lock."""
+    if entry_ids is None:
+        rows = conn.execute(
+            "SELECT entry_id, recall_count, last_recalled_ts FROM knowledge_usage"
+        ).fetchall()
+    else:
+        ids = [i for i in entry_ids if isinstance(i, int)]
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        rows = conn.execute(
+            "SELECT entry_id, recall_count, last_recalled_ts FROM knowledge_usage "
+            f"WHERE entry_id IN ({marks})",
+            ids,
+        ).fetchall()
+    return {int(r[0]): (int(r[1] or 0), r[2]) for r in rows}
+
+
+@_locked
+def knowledge_usage(
+    entry_ids: Iterable[int] | None = None,
+    repo_root: str | Path | None = None,
+) -> dict[int, tuple[int, float | None]]:
+    """{entry id: (recall_count, last_recalled_ts)} from this repo's store. An
+    entry never recalled has no row."""
+    return _usage(_get_conn(repo_root), entry_ids)
+
+
+# How long an entry may go unrecalled before `cgh knowledge gc` lists it.
+DEFAULT_STALE_DAYS = 90.0
+
+
+def _iso_minute(ts: float | None) -> str | None:
+    if not ts:
+        return None
+    return time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(float(ts)))
+
+
+@_locked
+def knowledge_stale(
+    idle_days: float = DEFAULT_STALE_DAYS,
+    limit: int = 50,
+    repo_root: str | Path | None = None,
+    now: float | None = None,
+) -> dict:
+    """Live entries of this repo's store that nothing uses: never rated useful,
+    and not recalled for ``idle_days`` (or never recalled, and older than
+    that). These are the candidates to forget, or to merge into a newer entry.
+    Read-only: nothing is deleted.
+
+    Left out on purpose: standing instructions and glossary entries (durable,
+    they never fade), session digests and checkpoints (session state read by
+    resume, not by search), and entries carrying a dead_end verdict (a false
+    trail is kept so nobody pays for it twice).
+
+    Returns {"idle_days", "total", "entries"}, the stalest first; each entry
+    has id, title, kind, tags, recorded, recall_count, last_recalled,
+    idle_days, reason and, when rated, outcome.
+    """
+    from cgh.state.knowledge_outcomes import RECENCY_EXEMPT_KINDS
+
+    now = time.time() if now is None else float(now)
+    cutoff = now - max(0.0, float(idle_days)) * 86400.0
+    conn = _get_conn(repo_root)
+    verdicts: dict[int, set[str]] = {}
+    for entry_id, verdict in conn.execute(
+        "SELECT entry_id, verdict FROM knowledge_outcome WHERE entry_id IS NOT NULL"
+    ).fetchall():
+        verdicts.setdefault(int(entry_id), set()).add(str(verdict))
+    entries: dict = {}
+    if verdicts:
+        entries, _files = _outcome_scores(conn, now, _half_life_days(repo_root))
+    usage = _usage(conn)
+    rows = conn.execute(
+        "SELECT id, kind, title, tags, ts, origin_ts FROM knowledge "
+        "WHERE superseded_by IS NULL"
+    ).fetchall()
+    stale: list[tuple[float, dict]] = []
+    for entry_id, kind, title, tags, ts, origin_ts in rows:
+        if kind in RECENCY_EXEMPT_KINDS:
+            continue
+        if _tag_set(tags or "") & _SESSION_STATE_TAGS:
+            continue
+        if verdicts.get(entry_id, set()) & {"useful", "dead_end"}:
+            continue
+        count, last = usage.get(entry_id, (0, None))
+        recorded = float(origin_ts or ts or 0.0)
+        since = max(recorded, float(last or 0.0))
+        if since > cutoff:
+            continue
+        idle = int((now - since) // 86400)
+        row: dict = {
+            "id": entry_id,
+            "title": title,
+            "kind": kind,
+            "tags": [t for t in (tags or "").split(",") if t],
+            "recorded": _iso_minute(recorded),
+            "recall_count": count,
+            "last_recalled": _iso_minute(last),
+            "idle_days": idle,
+            "reason": (
+                f"not recalled for {idle} days"
+                if count
+                else f"never recalled in {idle} days"
+            ),
+        }
+        if entry_id in entries:
+            row["outcome"] = {"status": entries[entry_id].status}
+        stale.append((since, row))
+    stale.sort(key=lambda s: (s[0], s[1]["id"]))
+    return {
+        "idle_days": idle_days,
+        "total": len(stale),
+        "entries": [r for _since, r in stale[: max(0, int(limit))]],
+    }
+
+
 def _knowledge_search(
     conn: sqlite3.Connection,
     query: str,
@@ -1567,6 +1767,7 @@ def knowledge_search_ro(
     kind: str | None = None,
     limit: int = 10,
     with_provenance: bool = False,
+    recall: bool = False,
 ) -> list[dict]:
     """Read-only knowledge search against an arbitrary knowledge store (a
     federated child's call_log.db, or a shared store's knowledge.db). Fresh
@@ -1576,8 +1777,17 @@ def knowledge_search_ro(
 
     With with_provenance, each hit also carries origin_repo, origin_id and
     namespace when the store has those columns, for cross-store de-duplication;
-    a store predating them (an old child) silently reads back without."""
-    if not db_path.exists():
+    a store predating them (an old child) silently reads back without.
+
+    With recall, a free-text query is matched like the repo store's recall
+    search: by its concepts (stems, folded accents and case, French and
+    English synonyms), not as one literal substring, so a question worded as
+    a sentence finds an entry worded differently. Hits are ranked by the share
+    of concepts they cover, newest first inside a share, and carry a
+    ``confidence``; weak hits only fill an answer that has nothing better."""
+    # os.path.exists, not Path.exists: a store under a directory that denies
+    # the lookup reads as absent on every Python version.
+    if not os.path.exists(db_path):
         return []
     from cgh.core.utils import ro_sqlite_uri
 
@@ -1585,21 +1795,26 @@ def knowledge_search_ro(
         conn = sqlite3.connect(ro_sqlite_uri(db_path), uri=True)
     except sqlite3.Error:
         return []
+    from cgh.state import knowledge_recall as kr
+
+    items = kr.concepts(query) if recall and query.strip() else []
     like = f"%{query}%"
     base = "id, kind, title, body, tags, file_refs, session_id, ts"
     prov = ", origin_repo, origin_id, namespace"
 
     def _run(cols: str) -> list:
-        sql = (
-            f"SELECT {cols} FROM knowledge WHERE superseded_by IS NULL "
-            "AND (title LIKE ? OR body LIKE ? OR tags LIKE ?) "
-        )
-        params: list = [like, like, like]
+        sql = f"SELECT {cols} FROM knowledge WHERE superseded_by IS NULL "
+        params: list = []
+        if not items:
+            sql += "AND (title LIKE ? OR body LIKE ? OR tags LIKE ?) "
+            params += [like, like, like]
         if kind:
             sql += "AND kind = ? "
             params.append(kind)
         sql += "ORDER BY ts DESC LIMIT ?"
-        params.append(limit)
+        # A recall search grades the live rows in Python, newest first, up to
+        # a bound that keeps a large store cheap to read.
+        params.append(_RO_RECALL_SCAN if items else limit)
         return conn.execute(sql, params).fetchall()
 
     has_prov = with_provenance
@@ -1614,15 +1829,54 @@ def knowledge_search_ro(
         return []
     finally:
         conn.close()
+    if items:
+        rows = _ro_recall_rank(rows, items, query, limit)
     out: list[dict] = []
     for i, row in enumerate(rows):
+        conf = None
+        if items:
+            row, conf = row
         hit = _knowledge_row_to_dict(row[:8], score=1.0 / (i + 1))
+        if conf is not None:
+            hit["confidence"] = conf
         if has_prov:
             hit["origin_repo"] = row[8]
             hit["origin_id"] = row[9]
             hit["namespace"] = row[10]
         out.append(hit)
     return out
+
+
+# Most live rows a recall read of a foreign store grades, newest first.
+_RO_RECALL_SCAN = 5000
+
+
+def _ro_recall_rank(
+    rows: list, items: list, query: str, limit: int
+) -> list[tuple[tuple, str]]:
+    """The rows of a read-only recall search that cover a concept of the
+    query (or hold it as written), best covered first, newest first inside a
+    grade (rows arrive newest first and the sort is stable), each with its
+    confidence. Low hits are dropped next to a better one and capped at
+    _WEAK_HITS when they are all there is, as in the repo store."""
+    from cgh.state import knowledge_recall as kr
+
+    needle = kr.fold(query).strip()
+    graded: list[tuple[float, tuple, str]] = []
+    for row in rows:
+        title, body, tags = row[2] or "", row[3] or "", row[4] or ""
+        matched, counted = kr.coverage(items, f"{title} {tags}", body)
+        conf = kr.confidence(matched, counted)
+        literal = bool(needle) and needle in kr.fold(f"{title} {body} {tags}")
+        if conf is None and not literal:
+            continue
+        ratio = matched / counted if counted else 0.0
+        graded.append((ratio, row, conf or "high"))
+    graded.sort(key=lambda g: -g[0])
+    strong = [(r, c) for _, r, c in graded if c != "low"]
+    if strong:
+        return strong[:limit]
+    return [(r, c) for _, r, c in graded][: min(limit, _WEAK_HITS)]
 
 
 @_locked
@@ -1639,6 +1893,104 @@ def knowledge_get(entry_id: int, repo_root: str | Path | None = None) -> dict | 
     if _has_outcomes(conn):
         entries, _files = _outcome_scores(conn, time.time(), _half_life_days(repo_root))
         _attach_outcomes([out], entries)
+    return out
+
+
+@_locked
+def standing_rule_entries(repo_root: str | Path | None = None) -> list[dict]:
+    """Live standing instructions of the repo store whose body carries a rule
+    line (``cgh-rule``), newest first, as ``{id, title, body, session_id, ts}``.
+
+    The only source of rules for check_action: the store of this checkout.
+    Shared stores are not opened, a row filed under a shared namespace is
+    dropped, and a superseded entry is how a rule is withdrawn, so it is out.
+    """
+    return _rule_entries(_get_conn(repo_root))
+
+
+def standing_rule_entries_readonly(
+    repo_root: str | Path, busy_timeout: float = 0.05
+) -> list[dict] | None:
+    """``standing_rule_entries`` for a caller on a deadline that must not
+    write: the store file is opened read-only on a connection of its own,
+    waiting at most ``busy_timeout`` seconds on a lock, and no directory,
+    file or schema is created. None when the repo has no store yet. A locked,
+    corrupt or older store raises ``sqlite3.Error``: the caller decides what
+    a store it cannot read means.
+    """
+    db_path = Path(repo_root) / _DB_DIR / _LOG_FILE
+    if not db_path.is_file():
+        return None
+    conn = sqlite3.connect(
+        f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=busy_timeout
+    )
+    try:
+        return _rule_entries(conn)
+    finally:
+        conn.close()
+
+
+def _rule_entries(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, title, body, session_id, ts, namespace FROM knowledge "
+        "WHERE kind = 'standing_instruction' AND superseded_by IS NULL "
+        "AND body LIKE '%cgh-rule%' ORDER BY ts DESC, id DESC"
+    ).fetchall()
+    return [
+        {
+            "id": row[0],
+            "title": row[1] or "",
+            "body": row[2] or "",
+            "session_id": row[3] or "",
+            "ts": row[4],
+        }
+        for row in rows
+        if not is_shared_namespace(row[5] or "")
+    ]
+
+
+def check_action(
+    action: str,
+    session_id: str = "",
+    repo_root: str | Path | None = None,
+    git_timeout: float | None = None,
+) -> dict:
+    """Check an action against the rule lines of this repo's standing
+    instructions. Read-only. The answer shape is the one of the check_action
+    MCP tool; see cgh/state/action_rules.py for the matching. ``git_timeout``
+    is the budget in seconds of the git call that reads the branch (two
+    seconds by default); a caller on a tighter deadline passes its own."""
+    from cgh.state import action_rules
+
+    root = Path(repo_root) if repo_root else Path.cwd()
+    out = action_rules.evaluate(
+        action,
+        standing_rule_entries(root),
+        session_id=session_id or "",
+        cwd=root,
+        git_timeout=git_timeout,
+    )
+    if out["verdict"] == "no_rule" and out["recognised"]:
+        words = action_rules.search_words(out["actions"])
+        if words:
+            try:
+                hits = knowledge_search(
+                    words,
+                    kind="standing_instruction",
+                    limit=3,
+                    repo_root=root,
+                    recall=True,
+                )
+            except sqlite3.Error:
+                hits = []
+            out["related"] = [
+                {
+                    "id": h.get("id"),
+                    "title": h.get("title") or "",
+                    "confidence": h.get("confidence") or "low",
+                }
+                for h in hits[:3]
+            ]
     return out
 
 
@@ -1785,6 +2137,7 @@ def knowledge_forget(
     # FTS sync is handled by the AFTER DELETE trigger.
     conn.execute("DELETE FROM knowledge WHERE id = ?", (entry_id,))
     conn.execute("DELETE FROM knowledge_outcome WHERE entry_id = ?", (entry_id,))
+    conn.execute("DELETE FROM knowledge_usage WHERE entry_id = ?", (entry_id,))
     conn.commit()
     return True
 
@@ -2161,7 +2514,9 @@ def knowledge_symptom_search_ro(
     from cgh.state.knowledge_outcomes import DEFAULT_HALF_LIFE_DAYS
 
     db_path = Path(db_path)
-    if not db_path.exists():
+    # os.path.exists, not Path.exists: a store under a directory that denies
+    # the lookup reads as absent on every Python version.
+    if not os.path.exists(db_path):
         return []
     from cgh.core.utils import ro_sqlite_uri
 

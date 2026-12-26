@@ -265,6 +265,28 @@ def test_mcp_tools_contract():
     check_snapshot("mcp_tools", _mcp_tools())
 
 
+# The manifests announce the tool count to users; a hand-typed number drifts
+# from the reviewed snapshot, so each one is checked against it.
+_ANNOUNCED_TOOL_COUNT = re.compile(r"(\d+) MCP tools")
+_TOOL_COUNT_MANIFESTS = (
+    "pyproject.toml",
+    ".claude-plugin/plugin.json",
+    ".claude-plugin/marketplace.json",
+)
+
+
+def test_announced_mcp_tool_count_matches_snapshot():
+    snapshot = json.loads((SNAPSHOTS / "mcp_tools.json").read_text(encoding="utf-8"))
+    for manifest in _TOOL_COUNT_MANIFESTS:
+        text = (REPO / manifest).read_text(encoding="utf-8")
+        match = _ANNOUNCED_TOOL_COUNT.search(text)
+        assert match, f"{manifest} announces no MCP tool count"
+        assert int(match.group(1)) == len(snapshot), (
+            f"{manifest} announces {match.group(1)} MCP tools, "
+            f"the snapshot holds {len(snapshot)}"
+        )
+
+
 # ---------------------------------------------------------------------------
 # CLI: verbs and option strings (core only, plugins not loaded)
 # ---------------------------------------------------------------------------

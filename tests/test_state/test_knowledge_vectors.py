@@ -584,8 +584,9 @@ def test_a_threshold_is_chosen_on_one_half_and_judged_on_the_other(
 
     words = {family: [False] * len(q) for family, q in cases.QUESTIONS.items()}
     meaning = {family: [False] * len(q) for family, q in cases.QUESTIONS.items()}
+    second = len(cases.QUESTIONS["para_en"]) // 2
     meaning["para_en"][0] = True  # a gain in the half that chooses
-    meaning["para_en"][1] = holds_when_judged  # and in the half that judges
+    meaning["para_en"][second] = holds_when_judged  # and in the half that judges
     quiet = [False] * len(cases.OFF_TOPIC)
     measure.report({0.5: (meaning, quiet)}, (words, quiet))
     out = capsys.readouterr().out
@@ -598,11 +599,19 @@ def test_both_halves_hold_every_family_and_both_languages(monkeypatch):
     monkeypatch.syspath_prepend(str(HERE))
     import knowledge_eval_set as cases
 
+    asked: list[set[str]] = []
     for number in (cases.CHOOSE, cases.JUDGE):
+        keys = set()
         for family, questions in cases.QUESTIONS.items():
-            size = 3 if family.startswith("cross") else 6
-            assert len(cases.half(questions, number)) == size, family
-        off = cases.half(cases.OFF_TOPIC, number)
-        french = [q for q in off if q in cases.OFF_TOPIC[6:12] + cases.OFF_TOPIC[18:]]
-        assert len(off) == 12
-        assert len(french) == 6
+            chosen = cases.half(questions, number)
+            assert len(chosen) == 20, family
+            assert len({key for _, key in chosen}) == 20, family
+            keys |= {key for _, key in chosen}
+        asked.append(keys)
+        assert len(cases.half(cases.OFF_TOPIC, number)) == 20
+    # No note serves both halves, and every question is asked once.
+    assert not asked[0] & asked[1]
+    assert asked[0] | asked[1] <= set(cases.NOTES)
+    everything = [q for qs in cases.QUESTIONS.values() for q, _ in qs]
+    everything += list(cases.OFF_TOPIC)
+    assert len(everything) == len(set(everything)) == 280

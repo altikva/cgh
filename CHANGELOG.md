@@ -8,6 +8,19 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 
 ## [Unreleased]
 
+### Added
+- **Meaning search in `knowledge_search`, off by default.** The store matched
+  words only, so a question worded otherwise than the note missed it. With a
+  threshold in `CGH_KNOWLEDGE_SEMANTIC` and the neural model already cached,
+  the tool also ranks this repo's notes by meaning and merges both rankings by
+  reciprocal rank, outcomes still applying on top. A dead end, a corrected or a
+  superseded entry is never brought by it. Vectors are cached in a new
+  `knowledge_vec` table, a search waits two seconds at most, and nothing is
+  downloaded. Off, or without a model, answers are unchanged. Off by default
+  because no threshold has been measured on the model yet;
+  `tests/test_state/measure_knowledge_recall.py` measures one. See "Search by
+  meaning" in docs/MEMORY.md.
+
 ## [0.21.1] - 2026-12-19
 
 ### Added

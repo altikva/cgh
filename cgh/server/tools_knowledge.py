@@ -636,6 +636,7 @@ def register(mcp) -> None:
         of the body. Read any entry whole with knowledge_list(entry_id=<id>).
         """
         from cgh.state import knowledge_recall as _kr
+        from cgh.state import knowledge_vectors as _kv
         from cgh.state.call_log import is_shared_namespace, record_recall_outcome
         from cgh.state.call_log import knowledge_search as _search
 
@@ -697,10 +698,18 @@ def register(mcp) -> None:
                 repo_root=root,
                 recall=True,
                 namespace=ns,
+                meaning=_kv.meaning_for(
+                    query, repo_root=root, kind=kind or None, namespace=ns
+                ),
             )
         else:
             hits = _search(
-                query, kind=kind or None, limit=limit, repo_root=root, recall=True
+                query,
+                kind=kind or None,
+                limit=limit,
+                repo_root=root,
+                recall=True,
+                meaning=_kv.meaning_for(query, repo_root=root, kind=kind or None),
             )
             if root is not None:
                 hits.extend(

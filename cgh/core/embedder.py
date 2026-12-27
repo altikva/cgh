@@ -16,7 +16,10 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import tempfile
+from pathlib import Path
 from typing import Protocol
 
 import numpy as np
@@ -82,16 +85,47 @@ class LexicalEmbedder:
         return np.vstack([self._one(t) for t in texts])
 
 
+NEURAL_MODEL = "BAAI/bge-small-en-v1.5"
+# Where fastembed keeps that model: a Hugging Face hub snapshot (the repo name
+# changed case between releases), or the archive older releases unpacked.
+_HUB_FOLDER = "models--qdrant--bge-small-en-v1.5-onnx-q"
+_ARCHIVE_FOLDER = "fast-bge-small-en-v1.5"
+_MODEL_FILE = "model_optimized.onnx"
+
+
+def cached_neural_model() -> Path | None:
+    """The folder of the neural model already on this machine, or None. Only
+    looks at files: nothing is imported, created or downloaded."""
+    cache = Path(
+        os.getenv("FASTEMBED_CACHE_PATH")
+        or os.path.join(tempfile.gettempdir(), "fastembed_cache")
+    )
+    try:
+        for folder in sorted(cache.iterdir()):
+            if folder.name.lower() != _HUB_FOLDER:
+                continue
+            for snapshot in sorted((folder / "snapshots").iterdir()):
+                if (snapshot / _MODEL_FILE).is_file():
+                    return snapshot
+        if (cache / _ARCHIVE_FOLDER / _MODEL_FILE).is_file():
+            return cache / _ARCHIVE_FOLDER
+    except OSError:
+        return None
+    return None
+
+
 class NeuralEmbedder:
     """fastembed (bge-small-en-v1.5) ONNX embeddings, loaded lazily.
 
     Opt-in: the model is ~90 MB downloaded on first use, so it is never in the
-    standalone binary. Requires the `neural` extra (`pip install cgh[neural]`)."""
+    standalone binary. Requires the `neural` extra (`pip install cgh[neural]`).
+    With `local_only`, a model that is not already cached raises instead of
+    being downloaded."""
 
     mode = "neural"
-    _MODEL = "BAAI/bge-small-en-v1.5"
+    model = NEURAL_MODEL
 
-    def __init__(self) -> None:
+    def __init__(self, local_only: bool = False) -> None:
         try:
             from fastembed import TextEmbedding
         except ImportError as exc:  # pragma: no cover - exercised via get_embedder
@@ -99,7 +133,8 @@ class NeuralEmbedder:
                 "neural embeddings need the optional dependency: "
                 "pip install 'cgh[neural]'"
             ) from exc
-        self._emb = TextEmbedding(self._MODEL)
+        options = {"local_files_only": True} if local_only else {}
+        self._emb = TextEmbedding(self.model, **options)
         self.dim = 384  # bge-small-en-v1.5
 
     def embed(self, texts: list[str]) -> np.ndarray:

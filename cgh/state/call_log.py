@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -1309,6 +1310,7 @@ def knowledge_search(
     rank_outcomes: bool = True,
     recall: bool = False,
     namespace: str | None = None,
+    meaning: list[tuple[int, float]] | None = None,
 ) -> list[dict]:
     """BM25 search over knowledge entries. Graceful LIKE fallback.
 
@@ -1322,6 +1324,11 @@ def knowledge_search(
     spellings as a last resort), and every hit carries a ``confidence`` of
     high, medium or low. When only weak matches exist, at most three come
     back.
+
+    meaning, with recall, is the (entry id, similarity) list of
+    knowledge_vectors.meaning_for, closest first: it is merged with the word
+    ranking, and outcomes and age apply on top. A dead end or a corrected
+    entry is never brought or lifted by it.
     """
     conn = _get_conn(repo_root)
     search = _knowledge_recall if recall else _knowledge_search
@@ -1329,6 +1336,14 @@ def knowledge_search(
     # Recency is a ranking factor, so rank_outcomes=False (an exact resolve of a
     # query to one entry) opts out of it too, staying on pure relevance.
     recency_hl = _recency_half_life_days(repo_root) if rank_outcomes else 0.0
+    now = time.time()
+    entries: dict = {}
+    if use_outcomes:
+        entries, _files = _outcome_scores(conn, now, _half_life_days(repo_root))
+    penalised = {i for i, score in entries.items() if _is_penalised(score)}
+    meaning = [m for m in meaning or [] if m[0] not in penalised] if recall else []
+    if meaning:
+        search = functools.partial(_knowledge_recall, meaning=meaning)
     # Default path: no outcomes to rank by and age decay off -> plain relevance,
     # byte-for-byte the behaviour before age decay existed.
     if not use_outcomes and recency_hl <= 0:
@@ -1337,10 +1352,6 @@ def knowledge_search(
         )
     from cgh.state.knowledge_outcomes import rank_factor, recency_factor
 
-    now = time.time()
-    entries: dict = {}
-    if use_outcomes:
-        entries, _files = _outcome_scores(conn, now, _half_life_days(repo_root))
     # Room for a well-rated or fresher entry just under the cut to move up.
     raw: list[float] = []
     hits = search(
@@ -1375,11 +1386,50 @@ def knowledge_search(
                 status=score.status if score else None,
             )
         adjusted.append(r * factor)
+    if meaning and penalised and hits:
+        by_words = knowledge_search(
+            query,
+            kind,
+            len(hits),
+            repo_root,
+            rank_outcomes,
+            recall,
+            namespace,
+        )
+        adjusted = _hold_penalised(
+            hits, adjusted, penalised, [h["id"] for h in by_words]
+        )
     order = sorted(range(len(hits)), key=lambda i: -adjusted[i])  # stable on ties
     hits = [hits[i] | {"score": round(adjusted[i], 4)} for i in order[:limit]]
     if use_outcomes:
         _attach_outcomes(hits, entries)
     return _cap_weak(hits, limit, recall)
+
+
+def _is_penalised(score) -> bool:
+    """A dead end or a corrected entry, a faded one included: similarity of
+    meaning must never bring it back up."""
+    if score.status in ("dead_end", "corrected"):
+        return True
+    return score.status == "faded" and score.score < 0
+
+
+def _hold_penalised(
+    hits: list[dict],
+    adjusted: list[float],
+    penalised: set[int],
+    by_words: list[int],
+) -> list[float]:
+    """The scores of a merged ranking, each penalised entry kept under every
+    entry that is ahead of it when searching by words only."""
+    value = {h["id"]: a for h, a in zip(hits, adjusted, strict=True)}
+    for position, entry_id in enumerate(by_words):
+        if entry_id not in penalised or entry_id not in value:
+            continue
+        ahead = [value[i] for i in by_words[:position] if i in value]
+        if ahead:
+            value[entry_id] = min(value[entry_id], min(ahead) * (1 - 1e-6))
+    return [value[h["id"]] for h in hits]
 
 
 # Most weak (low confidence) hits a recall search returns when it found
@@ -1452,6 +1502,7 @@ def _knowledge_recall(
     limit: int,
     raw_scores: list[float] | None = None,
     namespace: str | None = None,
+    meaning: list[tuple[int, float]] | None = None,
 ) -> list[dict]:
     """Free-text search behind knowledge_search(recall=True). Caller holds
     the lock.
@@ -1460,7 +1511,8 @@ def _knowledge_recall(
     query's concepts (stems and synonyms) are ORed, and when that finds
     nothing either, close spellings of the query words are tried. Each hit is
     graded by the share of concepts its title, tags and body cover; the
-    relevance score orders by that grade first, BM25 inside a grade.
+    relevance score orders by that grade first, BM25 inside a grade. With
+    meaning, that order is then merged with the meaning ranking.
     """
     from cgh.state import knowledge_recall as kr
 
@@ -1503,6 +1555,12 @@ def _knowledge_recall(
         tier = kr.CONFIDENCE_ORDER.index(conf)
         graded.append((tier, ratio, bm25, h | {"confidence": conf}))
     graded.sort(key=lambda g: (g[0], -g[1], -g[2]))  # stable on ties
+    if meaning:
+        blended = _blend_meaning(
+            conn, [g[3] for g in graded], meaning, kind, namespace, limit, raw
+        )
+        if blended is not None:
+            return blended
     out: list[dict] = []
     for tier, ratio, bm25, h in graded[:limit]:
         # Grade first, then coverage, then BM25: each term stays under 1.
@@ -1512,6 +1570,61 @@ def _knowledge_recall(
         raw.append(relevance)
         out.append(h | {"score": round(relevance, 4)})
     return out
+
+
+def _blend_meaning(
+    conn: sqlite3.Connection,
+    by_words: list[dict],
+    meaning: list[tuple[int, float]],
+    kind: str | None,
+    namespace: str | None,
+    limit: int,
+    raw: list[float],
+) -> list[dict] | None:
+    """The word ranking merged with the meaning ranking by reciprocal rank.
+    A hit that is there, or graded higher, because of its meaning carries
+    match="meaning". None when no entry of the meaning list is live."""
+    from cgh.state import knowledge_vectors as kv
+
+    words = {h["id"]: h for h in by_words}
+    others: dict[int, dict] = {}
+    wanted = [i for i, _ in meaning if i not in words]
+    if wanted:
+        sql = (
+            f"SELECT {_k_cols()} FROM knowledge WHERE superseded_by IS NULL "
+            f"AND id IN ({','.join('?' * len(wanted))}) "
+        )
+        params: list = list(wanted)
+        if kind:
+            sql += "AND kind = ? "
+            params.append(kind)
+        if namespace:
+            sql += "AND namespace = ? "
+            params.append(namespace)
+        for row in conn.execute(sql, params).fetchall():
+            entry = _knowledge_row_to_dict(row)
+            others[entry["id"]] = entry | {"confidence": "low"}
+    closest = [i for i, _ in meaning if i in words or i in others]
+    if not closest:
+        return None
+    out: list[dict] = []
+    for entry_id, score, rank in kv.fuse(list(words), closest)[:limit]:
+        hit = words.get(entry_id) or others[entry_id] | {"match": "meaning"}
+        if (
+            rank is not None
+            and rank <= kv.MEANING_STRONG
+            and hit["confidence"] == "low"
+        ):
+            hit = hit | {"confidence": "medium", "match": "meaning"}
+        raw.append(score)
+        out.append(hit | {"score": round(score, 4)})
+    return out
+
+
+def knowledge_db_path(repo_root: str | Path | None = None) -> Path:
+    """The file of the repo's knowledge store, its schema in place."""
+    _get_conn(repo_root)
+    return Path(_cache_key(repo_root)) / _DB_DIR / _LOG_FILE
 
 
 @_locked
@@ -2138,6 +2251,10 @@ def knowledge_forget(
     conn.execute("DELETE FROM knowledge WHERE id = ?", (entry_id,))
     conn.execute("DELETE FROM knowledge_outcome WHERE entry_id = ?", (entry_id,))
     conn.execute("DELETE FROM knowledge_usage WHERE entry_id = ?", (entry_id,))
+    try:
+        conn.execute("DELETE FROM knowledge_vec WHERE entry_id = ?", (entry_id,))
+    except sqlite3.OperationalError:
+        pass  # no vector was ever written in this store
     conn.commit()
     return True
 

@@ -56,7 +56,7 @@ jobs:
         # Intel-Mac users install with Python instead (`uvx cgh` / `pip install
         # cgh`); the npx wrapper tells them so rather than 404ing.
         plat:
-          - { target: macos-arm64, runner: macos-14 }
+          - { target: macos-arm64, runner: macos-15 }
           - { target: linux-x64, runner: ubuntu-latest }
           - { target: linux-arm64, runner: ubuntu-24.04-arm }
           - { target: windows-x64, runner: windows-latest }

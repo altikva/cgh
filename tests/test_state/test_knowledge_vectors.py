@@ -574,25 +574,58 @@ def test_fusion_keeps_the_word_order_on_ties():
 # -- the measurement command ------------------------------------------------------
 
 
-@pytest.mark.parametrize("holds_when_judged", [True, False])
-def test_a_threshold_is_chosen_on_one_half_and_judged_on_the_other(
-    monkeypatch, capsys, holds_when_judged
-):
+def _runs(monkeypatch):
+    """The measurement module, its set, and a run where nothing is found."""
     monkeypatch.syspath_prepend(str(HERE))
     import knowledge_eval_set as cases
     import measure_knowledge_recall as measure
 
-    words = {family: [False] * len(q) for family, q in cases.QUESTIONS.items()}
-    meaning = {family: [False] * len(q) for family, q in cases.QUESTIONS.items()}
+    def empty():
+        found = {f: [False] * len(q) for f, q in cases.QUESTIONS.items()}
+        alone = {f: [False] * len(q) for f, q in cases.QUESTIONS.items()}
+        return measure.Run(found, alone, [False] * len(cases.OFF_TOPIC))
+
+    return cases, measure, empty
+
+
+@pytest.mark.parametrize("holds_when_judged", [True, False])
+def test_a_threshold_is_chosen_on_one_half_and_judged_on_the_other(
+    monkeypatch, capsys, holds_when_judged
+):
+    cases, measure, empty = _runs(monkeypatch)
+    words, merged = empty(), empty()
     second = len(cases.QUESTIONS["para_en"]) // 2
-    meaning["para_en"][0] = True  # a gain in the half that chooses
-    meaning["para_en"][second] = holds_when_judged  # and in the half that judges
-    quiet = [False] * len(cases.OFF_TOPIC)
-    measure.report({0.5: (meaning, quiet)}, (words, quiet))
+    merged.found["para_en"][0] = True  # a gain in the half that chooses
+    merged.found["para_en"][second] = holds_when_judged  # and in the judging one
+    measure.report({0.5: merged}, words)
     out = capsys.readouterr().out
     assert "chosen on the first half: 0.5" in out
     assert ("DEFAULT_THRESHOLD = 0.5" in out) is holds_when_judged
     assert ("keep meaning search off" in out) is not holds_when_judged
+
+
+@pytest.mark.parametrize(
+    "french_gained, noisy, holds",
+    [(1, 0, True), (0, 0, False), (1, 2, True), (1, 3, False)],
+)
+def test_the_rule_counts_french_in_total_and_names_what_is_lost(
+    monkeypatch, capsys, french_gained, noisy, holds
+):
+    cases, measure, empty = _runs(monkeypatch)
+    words, merged = empty(), empty()
+    merged.found["para_en"][0] = True
+    # One French question lost in a family, made up (or not) by another family.
+    words.found["exact_fr"][0] = True
+    merged.found["para_fr"][0] = bool(french_gained)
+    merged.noisy[:noisy] = [True] * noisy
+    assert measure.holds(words, merged, cases.CHOOSE) is holds
+    question, key = cases.QUESTIONS["exact_fr"][0]
+    assert measure.lost(words, merged, cases.CHOOSE) == [("exact_fr", question, key)]
+    assert measure.lost(words, merged, cases.JUDGE) == []
+    measure.report({0.5: merged}, words)
+    out = capsys.readouterr().out
+    assert repr(question) in out
+    assert ("no threshold meets the rule" in out) is not holds
 
 
 def test_both_halves_hold_every_family_and_both_languages(monkeypatch):

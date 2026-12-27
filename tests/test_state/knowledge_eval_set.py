@@ -278,13 +278,19 @@ QUESTIONS: dict[str, list[tuple[str, str]]] = {
         ("des données manquent après avoir remonté la copie", "sauvegarde"),
         ("nos messages finissent dans le spam des clients", "courriel"),
         ("un client a été facturé deux fois", "paiement"),
-        ("le navigateur signale une connexion non sécurisée en préproduction", "certificat"),
+        (
+            "le navigateur signale une connexion non sécurisée en préproduction",
+            "certificat",
+        ),
         ("on voit des identifiants techniques à la place du texte", "traduction"),
         ("impossible d'envoyer un document vers le bucket", "droits"),
         ("la somme affichée diffère légèrement de l'addition des lignes", "arrondi"),
         ("tout le monde doit se reconnecter après une mise en ligne", "session"),
         ("plus aucun traitement en arrière-plan n'avance", "file_attente"),
-        ("le mot de passe est bon mais l'accès échoue avec des capitales", "majuscules"),
+        (
+            "le mot de passe est bon mais l'accès échoue avec des capitales",
+            "majuscules",
+        ),
         ("le serveur n'a plus de place à cause des traces", "disque"),
     ],
     "cross": [

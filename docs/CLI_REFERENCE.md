@@ -57,6 +57,30 @@ scripted or empty-repo bootstrap.
 8. Counts parseable files by language
 9. Optionally runs `cgh index`
 
+#### When a file cannot be written
+
+If a file or directory cannot be written (permission, read-only file system, a
+directory in the way, disk full), `cgh init` stops there with exit code 1 and
+reports on stderr:
+
+```
+cgh init stopped: .mcp.json: Permission denied
+
+Created or changed by this run, and left in place:
+  .cgh/.gitignore
+  .cgh/auth.key
+  .cgh/config.toml
+The index was not built.
+
+Fix the cause, then finish with:
+  cgh init --yes
+```
+
+Nothing is rolled back or deleted, and only paths are printed, never file
+content. Fix the cause and run the command it gives: `cgh init` completes a
+partial setup. `cgh setup repair` does not, it only rewrites the start command
+of entries that already exist.
+
 #### Seeding a new checkout with `--from`
 
 A fresh worktree starts with no index and pays a full scan before an agent can

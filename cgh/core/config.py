@@ -45,6 +45,8 @@ import tomllib  # type: ignore
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from cgh.core.utils import naming_path
+
 CGH_DIR = ".cgh"
 # The per-repo state dir older versions wrote. A repo indexed before the
 # rename still has one; cgh reads it until an init/index/serve renames it to
@@ -955,7 +957,8 @@ def init_project(root: Path) -> dict:
 
     config_path = cg_dir / CONFIG_FILE
     if not config_path.exists():
-        config_path.write_text(generate_default_config(), encoding="utf-8")
+        with naming_path(config_path):
+            config_path.write_text(generate_default_config(), encoding="utf-8")
         created.append(str(config_path))
 
     # Generate auth key

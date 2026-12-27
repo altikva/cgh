@@ -17,7 +17,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from cgh.core.utils import quiet_subprocess_kwargs
+from cgh.core.utils import naming_path, quiet_subprocess_kwargs
 
 # post-merge   fires after `git pull` and `git merge`.
 # post-checkout fires after `git checkout <branch>` / `git switch` (and file
@@ -167,7 +167,8 @@ def install_git_hooks(
         elif not existing.startswith("#!"):
             existing = "#!/bin/sh\n\n" + existing
         body = existing + "\n\n" + _reindex_block(event)
-        hook_path.write_text(body, encoding="utf-8")
+        with naming_path(hook_path):
+            hook_path.write_text(body, encoding="utf-8")
         hook_path.chmod(0o755)
         written.append(event)
     return written

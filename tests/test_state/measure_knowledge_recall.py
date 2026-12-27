@@ -5,9 +5,12 @@
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
 # Description: Measures meaning search against word search on the invented set,
-#              with the real model, and advises a similarity threshold. Run:
+#              with the real model, and advises a similarity threshold. The
+#              threshold is chosen on one half of the set and judged on the
+#              other, so the gain shown is not the one it was picked for. Run:
 #
-#                uv run --extra neural python tests/test_state/measure_knowledge_recall.py
+#                HF_HUB_OFFLINE=1 uv run --extra neural \
+#                  python tests/test_state/measure_knowledge_recall.py
 #
 #              It never downloads the model: without a cached one it says how
 #              to fetch it and stops. Not a test, pytest does not collect it.
@@ -22,9 +25,9 @@ import tempfile
 import time
 from pathlib import Path
 
-from knowledge_eval_set import NOTES, OFF_TOPIC, QUESTIONS
+from knowledge_eval_set import CHOOSE, JUDGE, NOTES, OFF_TOPIC, QUESTIONS, half
 
-from cgh.core.embedder import cached_neural_model
+from cgh.core.embedder import NEURAL_MODEL, NeuralEmbedder, cached_neural_model
 from cgh.state import knowledge_vectors as kv
 from cgh.state.call_log import (
     _get_conn,
@@ -36,12 +39,13 @@ from cgh.state.call_log import (
 _THRESHOLDS = [round(0.40 + 0.02 * i, 2) for i in range(26)]
 _ENGLISH = ("exact_en", "para_en", "cross_en_question")
 _FRENCH = ("exact_fr", "para_fr", "cross_fr_question")
-# Most off-topic questions a threshold may answer with a note found by meaning.
+# Most off-topic questions of a half (12) a threshold may answer with a note
+# found by meaning.
 _NOISE_ALLOWED = 1
 
 
 def _identity() -> None:
-    print(f"model: {kv.NeuralEmbedder.model}")
+    print(f"model: {NEURAL_MODEL}")
     for package in ("fastembed", "onnxruntime"):
         print(f"{package}: {importlib.metadata.version(package)}")
     folder = cached_neural_model()
@@ -50,8 +54,9 @@ def _identity() -> None:
         print(f"  {path.relative_to(folder)}  sha256:{digest}")
 
 
-def _run(root: Path, ids: dict[str, int], setting: str) -> tuple[dict, int, list]:
-    """(top 5 hits per family, noisy off-topic questions, search times)."""
+def _run(root: Path, ids: dict[str, int], setting: str) -> tuple[dict, list, list]:
+    """(per family whether each question found its note in the top five, per
+    off-topic question whether meaning brought a note, search times)."""
     os.environ[kv.ENV_VAR] = setting
     spent: list[float] = []
 
@@ -65,18 +70,76 @@ def _run(root: Path, ids: dict[str, int], setting: str) -> tuple[dict, int, list
         return hits
 
     found = {
-        family: sum(ids[key] in [h["id"] for h in search(q)] for q, key in cases)
+        family: [ids[key] in [h["id"] for h in search(q)] for q, key in cases]
         for family, cases in QUESTIONS.items()
     }
-    noisy = sum(any(h.get("match") for h in search(q)) for q in OFF_TOPIC)
+    noisy = [any(h.get("match") for h in search(q)) for q in OFF_TOPIC]
     return found, noisy, sorted(spent)
+
+
+def score(found: dict, noisy: list, number: int) -> tuple[dict, int]:
+    """One half of a run: hits per family, noisy off-topic questions."""
+    return (
+        {family: sum(half(hits, number)) for family, hits in found.items()},
+        sum(half(noisy, number)),
+    )
+
+
+def holds(words: dict, found: dict, noisy: int) -> bool:
+    """More English hits than words, no French family lower, little noise."""
+    return (
+        sum(found[f] - words[f] for f in _ENGLISH) > 0
+        and all(found[f] >= words[f] for f in _FRENCH)
+        and noisy <= _NOISE_ALLOWED
+    )
 
 
 def _line(label: str, found: dict, noisy: int) -> str:
     cells = " ".join(f"{found[f]:>2d}" for f in (*_ENGLISH, *_FRENCH))
     english = sum(found[f] for f in _ENGLISH)
     french = sum(found[f] for f in _FRENCH)
-    return f"{label:>6s} | {cells} | EN {english:>2d} FR {french:>2d} | {noisy:>2d}"
+    return (
+        f"{label:>11s} | {cells} | EN {english:>2d} FR {french:>2d} | off {noisy:>2d}"
+    )
+
+
+def report(runs: dict[float, tuple[dict, list]], words: tuple[dict, list]) -> None:
+    """Choose a threshold on one half, judge it on the other, print both."""
+    print(
+        "\ntop 5 hits per family and half; off = off-topic questions of the half"
+        "\n(12) with a note found by meaning. Columns:"
+        f"\n  {', '.join((*_ENGLISH, *_FRENCH))}"
+        "\nVery few questions per family and half: 6, and only 3 for the two"
+        "\ncross-language ones. One question moves a family by one, so small"
+        "\ndifferences say little."
+    )
+    base = score(*words, CHOOSE)
+    print("\nfirst half, where the threshold is chosen")
+    print(_line("words", *base))
+    passing = []
+    for value, run in runs.items():
+        found, noisy = score(*run, CHOOSE)
+        print(_line(f"{value:.2f}", found, noisy))
+        if holds(base[0], found, noisy):
+            passing.append((sum(found.values()), -noisy, value))
+    print(
+        f"\nrule: more English hits than words, no French family lower, at most "
+        f"{_NOISE_ALLOWED} off-topic question of 12"
+    )
+    if not passing:
+        print("no threshold meets the rule on the first half: keep meaning search off")
+        return
+    chosen = max(passing)[2]
+    print(f"\nchosen on the first half: {chosen}")
+    for number, name in ((CHOOSE, "chosen on"), (JUDGE, "judged on")):
+        print(f"{name} this half:")
+        print(_line("words", *score(*words, number)))
+        print(_line(f"{chosen:.2f}", *score(*runs[chosen], number)))
+    judged_words = score(*words, JUDGE)[0]
+    if holds(judged_words, *score(*runs[chosen], JUDGE)):
+        print(f"\nthe rule holds on the judged half: DEFAULT_THRESHOLD = {chosen}")
+    else:
+        print("\nthe rule fails on the judged half: keep meaning search off")
 
 
 def main() -> int:
@@ -90,7 +153,7 @@ def main() -> int:
     _identity()
 
     start = time.perf_counter()
-    kv._embedder = kv.NeuralEmbedder(local_only=True)
+    kv._embedder = NeuralEmbedder(local_only=True)
     print(f"model load: {time.perf_counter() - start:.2f} s")
     kv.BUDGET_SECONDS = 600.0
 
@@ -100,7 +163,8 @@ def main() -> int:
             key: knowledge_record(title, body, tags=tags, repo_root=root)
             for key, (title, tags, body) in NOTES.items()
         }
-        words, noisy, spent = _run(root, ids, "off")
+        found, noisy, spent = _run(root, ids, "off")
+        words = (found, noisy)
         print(f"search by words, median: {spent[len(spent) // 2] * 1000:.1f} ms")
 
         os.environ[kv.ENV_VAR] = "0.5"
@@ -116,28 +180,10 @@ def main() -> int:
         spent = _run(root, ids, "0.5")[2]
         print(f"search with meaning, median: {spent[len(spent) // 2] * 1000:.1f} ms")
 
-        print("\ntop 5 hits out of 12; off = off-topic questions with a meaning hit")
-        print(f"  thr. | {' '.join(f[:2] for f in (*_ENGLISH, *_FRENCH))} | | off")
-        print(f"       | columns: {', '.join((*_ENGLISH, *_FRENCH))}")
-        print(_line("words", words, noisy))
-        passing = []
-        for value in _THRESHOLDS:
-            found, noisy, _ = _run(root, ids, str(value))
-            print(_line(f"{value:.2f}", found, noisy))
-            gain = sum(found[f] - words[f] for f in _ENGLISH)
-            french_loss = any(found[f] < words[f] for f in _FRENCH)
-            if gain > 0 and not french_loss and noisy <= _NOISE_ALLOWED:
-                passing.append((sum(found.values()), -noisy, value))
+        runs = {value: _run(root, ids, str(value))[:2] for value in _THRESHOLDS}
         reset_for_tests()
 
-    print(
-        "\nrule: more English hits than words, no French family lower, "
-        f"at most {_NOISE_ALLOWED} off-topic question with a meaning hit"
-    )
-    if passing:
-        print(f"advised DEFAULT_THRESHOLD = {max(passing)[2]}")
-    else:
-        print("no threshold meets the rule: keep meaning search off")
+    report(runs, words)
     return 0
 
 

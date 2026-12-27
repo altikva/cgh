@@ -55,8 +55,8 @@ dependency is itself up for review.
 
 This record is about searching code. The knowledge store later got its own
 merge of word and meaning rankings, which this gate would also call hybrid. It
-ships off by default: it has no `call_log` evaluation set, only 72 invented
-questions (60 with an answer, 12 without), and no measure on the model yet. It
+ships off by default: it has no `call_log` evaluation set, only 84 invented
+questions (60 with an answer, 24 without), and no measure on the model yet. It
 is turned on by default only if a measure shows more English answers in the top
 five and no French loss. The gate above still holds for code search.
 

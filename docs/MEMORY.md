@@ -65,8 +65,9 @@ The model cache is `FASTEMBED_CACHE_PATH`, by default a folder in the system's
 temporary directory, which the system may empty. The search then goes back to
 words.
 
-To measure it on the invented question set and get an advised threshold, from a
-checkout: `uv run --extra neural python tests/test_state/measure_knowledge_recall.py`.
+To measure it on the invented question set, from a checkout:
+`HF_HUB_OFFLINE=1 uv run --extra neural python tests/test_state/measure_knowledge_recall.py`.
+It chooses a threshold on one half of the set and judges it on the other.
 
 ## Shared knowledge across the fleet
 

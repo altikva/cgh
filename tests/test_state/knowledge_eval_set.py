@@ -6,12 +6,15 @@
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
 # Description: Invented notes and questions to measure knowledge recall. Every
 #              note and question is made up. Each question names the one note
-#              that answers it. Five families of twelve questions: the note's
-#              own words (English, French), a paraphrase in the same language
-#              (English, French), and a question in the other language. The set
+#              that answers it. Twelve questions in each family for the note's
+#              own words (English, French) and for a paraphrase in the same
+#              language (English, French), six in each for a question asked in
+#              the other language (in French, in English). The set
 #              was written before the ranking it measures, so it is not fitted
 #              to it. OFF_TOPIC questions have no answer in the notes: they
-#              measure how often a ranking brings something anyway.
+#              measure how often a ranking brings something anyway. half() cuts
+#              each family in two fixed halves, one to choose a threshold and
+#              one to judge it, both written before any measure with a model.
 
 from __future__ import annotations
 
@@ -326,4 +329,25 @@ OFF_TOPIC: tuple[str, ...] = (
     "règles du jeu de dames",
     "quel vélo choisir pour la montagne",
     "apprendre le piano à l'âge adulte",
+    "how long to boil an egg",
+    "which telescope for a beginner",
+    "planting bulbs before the frost",
+    "scoring rules in volleyball",
+    "repairing a leaking kitchen tap",
+    "best season to visit a volcano",
+    "comment monter des blancs en neige",
+    "quelle laine pour tricoter un bonnet",
+    "entretenir une planche à découper en bois",
+    "observer les étoiles filantes en été",
+    "préparer un sac pour une randonnée",
+    "choisir un parfum pour un cadeau",
 )
+
+# The two halves of half().
+CHOOSE, JUDGE = 0, 1
+
+
+def half(cases, number: int):
+    """Every other case of a family, so both halves hold every family and both
+    languages. CHOOSE picks a threshold, JUDGE says whether it holds."""
+    return cases[number::2]

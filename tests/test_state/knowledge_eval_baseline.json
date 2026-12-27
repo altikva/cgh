@@ -70,5 +70,17 @@
   "comment tailler un rosier en hiver": {"confidence": "low", "hits": [["disque", "low"]]},
   "règles du jeu de dames": {"confidence": "low", "hits": [["disque", "low"]]},
   "quel vélo choisir pour la montagne": {"confidence": "low", "hits": [["majuscules", "low"]]},
-  "apprendre le piano à l'âge adulte": {"confidence": "low", "hits": [["cache", "low"]]}
+  "apprendre le piano à l'âge adulte": {"confidence": "low", "hits": [["cache", "low"]]},
+  "how long to boil an egg": {"confidence": "low", "hits": [["proxy", "low"], ["cache", "low"]]},
+  "which telescope for a beginner": {"confidence": "none", "hits": []},
+  "planting bulbs before the frost": {"confidence": "medium", "hits": [["lock", "medium"]]},
+  "scoring rules in volleyball": {"confidence": "none", "hits": []},
+  "repairing a leaking kitchen tap": {"confidence": "none", "hits": []},
+  "best season to visit a volcano": {"confidence": "none", "hits": []},
+  "comment monter des blancs en neige": {"confidence": "low", "hits": [["d_export", "low"], ["arrondi", "low"]]},
+  "quelle laine pour tricoter un bonnet": {"confidence": "low", "hits": [["majuscules", "low"]]},
+  "entretenir une planche à découper en bois": {"confidence": "none", "hits": []},
+  "observer les étoiles filantes en été": {"confidence": "low", "hits": [["paiement", "low"], ["d_proxy", "low"], ["lock", "low"]]},
+  "préparer un sac pour une randonnée": {"confidence": "low", "hits": [["d_journal", "low"]]},
+  "choisir un parfum pour un cadeau": {"confidence": "none", "hits": []}
 }

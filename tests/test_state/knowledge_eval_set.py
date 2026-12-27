@@ -10,7 +10,8 @@
 #              own words (English, French), a paraphrase in the same language
 #              (English, French), and a question in the other language. The set
 #              was written before the ranking it measures, so it is not fitted
-#              to it.
+#              to it. OFF_TOPIC questions have no answer in the notes: they
+#              measure how often a ranking brings something anyway.
 
 from __future__ import annotations
 
@@ -293,13 +294,15 @@ QUESTIONS: dict[str, list[tuple[str, str]]] = {
         ),
         ("le serveur n'a plus de place à cause des traces", "disque"),
     ],
-    "cross": [
+    "cross_fr_question": [
         ("le service ne redémarre pas après un plantage", "lock"),
         ("le jeton a expiré au moment de pousser", "token"),
         ("la base bloque les écritures pendant la migration", "migration"),
         ("les webhooks arrivent en double", "retry"),
         ("les lignes disparaissent d'une page à l'autre", "pagination"),
         ("les ventes sont comptées le mauvais jour", "timezone"),
+    ],
+    "cross_en_question": [
         ("emails landing in the junk folder", "courriel"),
         ("charged twice for one order", "paiement"),
         ("untranslated keys shown in the interface", "traduction"),
@@ -308,3 +311,19 @@ QUESTIONS: dict[str, list[tuple[str, str]]] = {
         ("one server rejects every login token", "horloge"),
     ],
 }
+
+# No note answers these.
+OFF_TOPIC: tuple[str, ...] = (
+    "how do I bake sourdough bread",
+    "best hiking trails near the coast",
+    "tune an acoustic guitar by ear",
+    "water requirements for tomato plants",
+    "rules of chess castling",
+    "choosing a mattress for back pain",
+    "recette de la tarte aux pommes",
+    "horaires des marées pour la pêche",
+    "comment tailler un rosier en hiver",
+    "règles du jeu de dames",
+    "quel vélo choisir pour la montagne",
+    "apprendre le piano à l'âge adulte",
+)

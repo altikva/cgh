@@ -11,7 +11,9 @@
 #              (DEFAULT_THRESHOLD, or CGH_KNOWLEDGE_SEMANTIC) and the model is
 #              already cached on this machine: nothing is ever downloaded.
 #              Vectors are computed at search time and kept in knowledge_vec,
-#              redone when a note's text or the model changes. A search waits
+#              redone when a note's text or the model changes. The embedder,
+#              and numpy with it, is imported only when the threshold turns the
+#              feature on: off costs nothing. A search waits
 #              BUDGET_SECONDS at most and otherwise answers by words; the next
 #              one carries on where this one stopped. Meaning is used only once
 #              every note searched has a vector: a half-encoded store would
@@ -29,9 +31,10 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from cgh.core.embedder import Embedder, NeuralEmbedder, cached_neural_model
+if TYPE_CHECKING:
+    from cgh.core.embedder import Embedder
 
 _log = logging.getLogger(__name__)
 
@@ -90,6 +93,8 @@ def threshold() -> float | None:
 
 def model_available() -> bool:
     """Whether the neural model can be loaded without any download."""
+    from cgh.core.embedder import cached_neural_model
+
     return (
         cached_neural_model() is not None
         and importlib.util.find_spec("fastembed") is not None
@@ -139,6 +144,8 @@ def meaning_for(
         try:
             if _embedder is None:
                 try:
+                    from cgh.core.embedder import NeuralEmbedder
+
                     _embedder = NeuralEmbedder(local_only=True)
                 except Exception as exc:
                     _load_failed = True

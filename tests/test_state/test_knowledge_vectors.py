@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -25,6 +26,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import cgh
 import cgh.server as _srv
 from cgh.core import embedder as core_embedder
 from cgh.server.tools_knowledge import register
@@ -101,7 +103,7 @@ def store(tmp_path, monkeypatch):
 def model(store, monkeypatch) -> _FakeModel:
     fake = _FakeModel()
     monkeypatch.setattr(kv, "model_available", lambda: True)
-    monkeypatch.setattr(kv, "NeuralEmbedder", lambda local_only: fake)
+    monkeypatch.setattr(core_embedder, "NeuralEmbedder", lambda local_only: fake)
     monkeypatch.setenv(kv.ENV_VAR, "0.5")
     return fake
 
@@ -193,7 +195,7 @@ def test_no_cached_model_loads_nothing(store, monkeypatch):
         raise AssertionError("the model must not be loaded")
 
     monkeypatch.setenv(kv.ENV_VAR, "0.5")
-    monkeypatch.setattr(kv, "NeuralEmbedder", _never)
+    monkeypatch.setattr(core_embedder, "NeuralEmbedder", _never)
     _seed(store)
     assert kv.meaning_for(ASKED, repo_root=store) is None
     assert not _has_table(store)
@@ -231,6 +233,44 @@ def test_off_answer_is_byte_for_byte_the_same(store, model, monkeypatch, query):
     off = search(query)
     monkeypatch.setattr(kv, "meaning_for", lambda *a, **k: None)
     assert search(query) == off
+
+
+@pytest.mark.parametrize("value", ["", "off"])
+def test_off_never_imports_the_embedder(store, value):
+    """A new process, since this one has numpy loaded already."""
+    script = (
+        "import sys, json\n"
+        "from pathlib import Path\n"
+        "import cgh.core.config\n"
+        "import cgh.server as srv\n"
+        "from cgh.server.tools_knowledge import register\n"
+        "from cgh.state.call_log import knowledge_record\n"
+        "tools = {}\n"
+        "class Mcp:\n"
+        "    def tool(self):\n"
+        "        return lambda fn: tools.setdefault(fn.__name__, fn)\n"
+        "root = Path(sys.argv[1])\n"
+        "cgh.core.config.GLOBAL_DIR = root / 'home' / '.cgh'\n"
+        "srv._root = root\n"
+        "knowledge_record('Stale lock', 'left behind', repo_root=root)\n"
+        "register(Mcp())\n"
+        "assert json.loads(tools['knowledge_search']('stale lock'))['hits']\n"
+        "bad = [m for m in ('numpy', 'cgh.core.embedder') if m in sys.modules]\n"
+        "assert not bad, bad\n"
+    )
+    env = os.environ | {
+        kv.ENV_VAR: value,
+        "PYTHONPATH": str(Path(cgh.__file__).parents[1]),
+    }
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(store)],
+        env=env,
+        cwd=store,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
 
 
 # -- on -------------------------------------------------------------------------
@@ -448,7 +488,7 @@ def test_a_load_longer_than_the_budget_still_encodes_the_store(
         return model
 
     monkeypatch.setattr(kv, "BUDGET_SECONDS", 0.1)
-    monkeypatch.setattr(kv, "NeuralEmbedder", _slow_load)
+    monkeypatch.setattr(core_embedder, "NeuralEmbedder", _slow_load)
     _seed(store)
     for i in range(3 * kv._BATCH):
         knowledge_record(f"Filler {i}", "nothing", repo_root=store)
@@ -468,7 +508,7 @@ def test_a_model_load_that_hangs_does_not_hang_the_search(store, model, monkeypa
         return model
 
     monkeypatch.setattr(kv, "BUDGET_SECONDS", 0.2)
-    monkeypatch.setattr(kv, "NeuralEmbedder", _hang)
+    monkeypatch.setattr(core_embedder, "NeuralEmbedder", _hang)
     ids = _seed(store)
     try:
         start = time.monotonic()
@@ -488,7 +528,7 @@ def test_a_model_that_fails_to_load_is_not_retried(store, model, monkeypatch):
         loads.append(local_only)
         raise ValueError("corrupted model")
 
-    monkeypatch.setattr(kv, "NeuralEmbedder", _broken)
+    monkeypatch.setattr(core_embedder, "NeuralEmbedder", _broken)
     _seed(store)
     assert kv.meaning_for(ASKED, repo_root=store) is None
     assert kv.meaning_for(ASKED, repo_root=store) is None
@@ -529,3 +569,40 @@ def test_fusion_keeps_the_word_order_on_ties():
     merged = kv.fuse([1, 2], [3, 2])
     assert [m[0] for m in merged] == [2, 1, 3]
     assert [m[2] for m in merged] == [2, None, 1]
+
+
+# -- the measurement command ------------------------------------------------------
+
+
+@pytest.mark.parametrize("holds_when_judged", [True, False])
+def test_a_threshold_is_chosen_on_one_half_and_judged_on_the_other(
+    monkeypatch, capsys, holds_when_judged
+):
+    monkeypatch.syspath_prepend(str(HERE))
+    import knowledge_eval_set as cases
+    import measure_knowledge_recall as measure
+
+    words = {family: [False] * len(q) for family, q in cases.QUESTIONS.items()}
+    meaning = {family: [False] * len(q) for family, q in cases.QUESTIONS.items()}
+    meaning["para_en"][0] = True  # a gain in the half that chooses
+    meaning["para_en"][1] = holds_when_judged  # and in the half that judges
+    quiet = [False] * len(cases.OFF_TOPIC)
+    measure.report({0.5: (meaning, quiet)}, (words, quiet))
+    out = capsys.readouterr().out
+    assert "chosen on the first half: 0.5" in out
+    assert ("DEFAULT_THRESHOLD = 0.5" in out) is holds_when_judged
+    assert ("keep meaning search off" in out) is not holds_when_judged
+
+
+def test_both_halves_hold_every_family_and_both_languages(monkeypatch):
+    monkeypatch.syspath_prepend(str(HERE))
+    import knowledge_eval_set as cases
+
+    for number in (cases.CHOOSE, cases.JUDGE):
+        for family, questions in cases.QUESTIONS.items():
+            size = 3 if family.startswith("cross") else 6
+            assert len(cases.half(questions, number)) == size, family
+        off = cases.half(cases.OFF_TOPIC, number)
+        french = [q for q in off if q in cases.OFF_TOPIC[6:12] + cases.OFF_TOPIC[18:]]
+        assert len(off) == 12
+        assert len(french) == 6

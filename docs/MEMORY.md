@@ -67,7 +67,10 @@ words.
 
 To measure it on the invented question set, from a checkout:
 `HF_HUB_OFFLINE=1 uv run --extra neural python tests/test_state/measure_knowledge_recall.py`.
-It chooses a threshold on one half of the set and judges it on the other.
+It chooses a threshold on one half of the set and judges it on the other: more
+English questions found than by words, not one French question fewer in total,
+and at most 2 of the 20 off-topic questions answered by meaning. It prints the
+counts per family and names every question lost, even when the totals pass.
 
 ## Shared knowledge across the fleet
 

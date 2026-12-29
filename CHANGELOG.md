@@ -23,6 +23,13 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   which cut them at 2,048, read them whole. In all, cgh
   adds 30,200 characters to the first request of a session instead of 46,300. No
   tool, argument or answer changed.
+- **With hook answers on, a source file over 12 KB is answered with its
+  outline.** A full Read of a source file of 12 to 32 KB used to get the outline
+  beside the whole file, so the agent paid for both. It is now denied with the
+  outline, as past 32 KB, when cgh has one; repeating the same Read lets it
+  through. Over the pinned bench repos, the outline and one symbol weigh a
+  tenth of such a file. Files without an outline keep the 32 KB limit, and
+  nothing changes with answers off, the default (#478).
 
 ### Fixed
 - **Claude Code sees every cgh tool again.** `[tools] expose = "auto"` lists the

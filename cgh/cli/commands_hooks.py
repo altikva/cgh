@@ -17,7 +17,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from cgh.cli import hook_advice, hook_answers, hook_check
+from cgh.cli import hook_advice, hook_answers, hook_check, hook_images
 from cgh.core.config import state_dir_for
 
 # Bare identifier: starts with a letter or underscore, followed by 2+ word
@@ -682,9 +682,10 @@ def _answer_large_read(
     parsed: list | None = None,
     source: str = hook_answers.FROM_GRAPH,
 ) -> None:
-    """Answer mode for a full Read of a text file past FULL_READ_ANSWER: deny
-    it with the file's plan, or return when the Read should run. It runs when
-    the file is small, binary or a notebook, when there is no session to
+    """Answer mode for a full Read of a text file past FULL_READ_ANSWER, or
+    past OUTLINED_READ_ANSWER when its symbols give an outline: deny it with
+    the file's plan, or return when the Read should run. It runs when the
+    file is small, binary or a notebook, when there is no session to
     remember the deny in, and on the first retry after a deny. ``parsed``
     holds the rows of an in-memory parse, used in place of the index."""
     session_id = payload.get("session_id")
@@ -696,33 +697,37 @@ def _answer_large_read(
         size = target.stat().st_size
     except OSError:
         return
-    if size <= hook_answers.FULL_READ_ANSWER or not target.is_file():
+    if size <= hook_answers.OUTLINED_READ_ANSWER or not target.is_file():
         return
     if hook_answers.is_binary(target):
+        return
+    outline: str | None = None
+    if symbol_count >= _MIN_SYMBOLS_FOR_OUTLINE_HINT:
+        outline = (
+            hook_answers.format_outline(rel_path, parsed, tail=False, source=source)
+            if parsed is not None
+            else hook_answers.outline_answer(
+                repo_root, target, tail=False, source=source
+            )
+        )
+    if outline is None and size <= hook_answers.FULL_READ_ANSWER:
         return
     if hook_answers.retry_after_deny(repo_root, session_id, abs_path):
         # The plan is already in the transcript from the deny: say nothing.
         sys.exit(0)
-    plan: str | None = None
-    if symbol_count:
-        if symbol_count >= _MIN_SYMBOLS_FOR_OUTLINE_HINT:
-            plan = (
-                hook_answers.format_outline(rel_path, parsed, tail=False, source=source)
-                if parsed is not None
-                else hook_answers.outline_answer(
-                    repo_root, target, tail=False, source=source
-                )
-            )
-        if plan is None:
-            try:
-                rows = _symbol_ranges(fts_db, abs_path, rel_path, parsed)
-                plan = hook_advice.ranges_advice(target, size, rows, bare=True)
-            except Exception:
-                plan = None
+    plan = outline
+    if plan is None and symbol_count:
+        try:
+            rows = _symbol_ranges(fts_db, abs_path, rel_path, parsed)
+            plan = hook_advice.ranges_advice(target, size, rows, bare=True)
+        except Exception:
+            plan = None
     if plan is None:
         plan = hook_answers.text_outline(target, size)
     if not hook_answers.remember_deny(repo_root, session_id, abs_path):
         return
+    # text_reread_hint noted this Read before it was denied.
+    hook_images.forget_text_read(payload, target)
     _emit_deny(hook_answers.full_read_reason(rel_path, size, plan))
 
 
@@ -735,8 +740,8 @@ def cmd_hook_precheck_read(args: argparse.Namespace) -> None:
     a lock file, a log) gets a one-line hint to read a part of it instead,
     and one of a large indexed file a line with its main symbols' ranges.
     The suggestion is delivered via hookSpecificOutput.additionalContext.
-    With hook answers on, a full Read of a text file past 32 KB is denied
-    instead, the reason carrying the file's plan; repeating the Read lets it
+    With hook answers on, a full Read of a text file past 32 KB, or past 12 KB
+    for a source file cgh can outline, is denied instead, the reason carrying the file's plan; repeating the Read lets it
     through. A file the index lacks or holds in an older version is first
     indexed by the live owner, or parsed in memory without one (always for a
     file outside the repo), then answered the same way; a gitignored file is
@@ -763,9 +768,7 @@ def cmd_hook_precheck_read(args: argparse.Namespace) -> None:
 
     # An image read earlier in this session is still in the conversation:
     # say so instead of letting the same capture be paid for twice.
-    from cgh.cli.hook_images import reread_hint, text_reread_hint
-
-    image_hint = reread_hint(payload, target)
+    image_hint = hook_images.reread_hint(payload, target)
     if image_hint:
         _emit_nudge(image_hint)
     # The same for a text file read in full, by this agent or by another
@@ -773,11 +776,14 @@ def cmd_hook_precheck_read(args: argparse.Namespace) -> None:
     # With hook answers on, another agent's re-read is denied with the plan:
     # a note beside the Read did not stop the read.
     cwd = payload.get("cwd")
-    text_hint = text_reread_hint(
+    text_hint = hook_images.text_reread_hint(
         payload, target, hook_answers.enabled(Path(cwd) if cwd else target.parent)
     )
     if text_hint:
         text, deny = text_hint
+        if not text:
+            # The repeat of a denied Read: the plan is in the transcript.
+            sys.exit(0)
         if deny:
             _emit_deny(text)
         _emit_nudge(text)

@@ -435,6 +435,11 @@ def format_outline(
 # of run: the study transcripts showed the advisory hint ignored on most full
 # reads of files this large.
 FULL_READ_ANSWER = 32 * 1024
+# The same for a source file whose symbols give an outline, from a smaller
+# size: over the pinned bench repos, the outline and one symbol weigh a tenth
+# of a file of 12 to 32 KB (bench/read_metric.py). A file without an outline
+# keeps the limit above, its plan being too thin to stand in for the text.
+OUTLINED_READ_ANSWER = 12 * 1024
 _SNIFF = 8192
 _TEXT_OUTLINE_MAX = 4 * 1024 * 1024
 _HEADINGS_MAX = 20

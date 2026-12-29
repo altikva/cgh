@@ -8,6 +8,15 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 
 ## [Unreleased]
 
+### Changed
+- **With hook answers on, a source file over 12 KB is answered with its
+  outline.** A full Read of a source file of 12 to 32 KB used to get the outline
+  beside the whole file, so the agent paid for both. It is now denied with the
+  outline, as past 32 KB, when cgh has one; repeating the same Read lets it
+  through. Over the pinned bench repos, the outline and one symbol weigh a
+  tenth of such a file. Files without an outline keep the 32 KB limit, and
+  nothing changes with answers off, the default (#478).
+
 ### Fixed
 - **A `cgh init` that cannot write a file now says what it left behind.** It
   ended on a Python traceback with part of the setup written and nothing to say

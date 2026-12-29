@@ -77,5 +77,37 @@ the harness only clones, checks out, and parses them through cgh's indexer.
 
 Tiers 1 and 2 run over the full multi-language repo set (Python, JavaScript,
 TypeScript, Go, Rust); `repos.yaml` names them and their language. Results are
-published by language in `BENCHMARK.md`, weak languages included. Tier 3 (a live
-two-arm LLM comparison) is a separate task and is not implemented here.
+published by language in `BENCHMARK.md`, weak languages included. Neither tier
+starts an agent; the live comparison is the separate script below.
+
+## Live agent tasks (costs money)
+
+`agent_tasks.py` runs real Claude Code sessions, so it is not part of
+`bench.run`. It takes the four tasks published by
+[claude-code-routing](https://github.com/ToolMonsters/claude-code-routing) on
+`psf/requests`, word for word, and runs each one with Claude Code alone and
+with cgh as `cgh init` installs it. `--arms control,cgh,routing` adds that
+project's own setup.
+
+```bash
+python -m bench.agent_tasks                  # print the cost, run nothing
+python -m bench.agent_tasks --yes            # one run per task and setup
+python -m bench.agent_tasks --runs 3 --yes   # enough to see the noise
+```
+
+It needs Python 3.11, `claude` (signed in), `cgh`, `uv` and `git`. Finished
+sessions are kept in `~/.cache/cgh-bench/agent-tasks`, so a stopped run
+resumes. Each session loads only the settings of its own copy of the repo:
+your CLAUDE.md, hooks and MCP servers stay out of every setup. The time to
+index the repo is not counted.
+
+Answers are graded by script against the source:
+
+| Task | Graded on |
+|---|---|
+| s1, inventory of 3 files | the 110 classes, functions and methods, by name |
+| s2, raised and caught exceptions | the 24 functions that raise or catch, by name |
+| s3, write tests | tests that pass, out of those written |
+| s4, write a type stub | the 46 public classes, functions and methods |
+
+s1 and s2 check that a name is there. They do not check what is said about it.

@@ -87,16 +87,28 @@ def test_only_an_empty_duckdb_graph_is_staged(repo, monkeypatch):
         assert not staged
 
 
-def test_an_interrupted_build_keeps_what_it_indexed(repo):
+@pytest.mark.parametrize("last", ["lib.py", "api.py"])
+def test_an_interrupted_build_keeps_what_it_indexed(repo, monkeypatch, last):
+    # The walk order differs between file systems: cover the importer coming
+    # before the file it imports, and after it.
+    parseable = indexer._filter_parseable
+    monkeypatch.setattr(
+        indexer,
+        "_filter_parseable",
+        lambda *a: sorted(parseable(*a), key=lambda p: (p.name == last, p.name)),
+    )
+
     def stop(path, status, stats):
         if stats["indexed"] == 2:
             raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
         indexer.index_repo(repo, on_file=stop)
-    assert len(_dump(repo)["file"]) == 2
+    # Stamps, not File nodes: an import also adds a bare node for a target
+    # that the walk has not reached yet.
+    assert len(_dump(repo)["file_stamp"]) == 2
     indexer.index_repo(repo)
-    assert len(_dump(repo)["file"]) == 4
+    assert len(_dump(repo)["file_stamp"]) == 4
 
 
 def test_a_failed_copy_leaves_the_graph_empty(repo):

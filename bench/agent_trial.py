@@ -178,6 +178,9 @@ def read_transcript(text: str) -> dict[str, Any]:
                 denied += 1
     if result is None:
         raise BenchError("the agent run gave no result line")
+    if result.get("is_error") and not result.get("total_cost_usd"):
+        # Signed out, offline, unknown model: not a ticket left unsolved.
+        raise BenchError(f"the agent did not start: {result.get('result')}")
     usage = result.get("usage") or {}
     return {
         "cost_usd": float(result.get("total_cost_usd") or 0),
@@ -272,6 +275,7 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         help="spending limit of the trial; without it, no model is called",
     )
+    ap.add_argument("--out", default="agent_trial.jsonl", help="file in results/")
     args = ap.parse_args(argv)
     rows: list[dict[str, Any]] = []
     try:
@@ -312,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     spent += row["cost_usd"]
                     rows.append(row)
-                    write_jsonl(RESULTS_DIR / "agent_trial.jsonl", rows)
+                    write_jsonl(RESULTS_DIR / args.out, rows)
                     print(f"[trial] {json.dumps(row)}", flush=True)
         report(rows)
     except (BenchError, subprocess.TimeoutExpired) as exc:

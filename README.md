@@ -1,8 +1,4 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/altikva/cgh/main/assets/img/cgh-cli.svg" alt="The cgh CLI landing screen: banner, command list, and examples" width="820">
-</p>
-
-<p align="center">
   <a href="https://pypi.org/project/cgh/"><img src="https://img.shields.io/pypi/v/cgh?color=3775A9&label=PyPI" alt="PyPI version"></a>
   <a href="https://pypi.org/project/cgh/"><img src="https://img.shields.io/pypi/pyversions/cgh" alt="Python versions"></a>
   <a href="https://www.npmjs.com/package/@altikva/cgh"><img src="https://img.shields.io/npm/v/%40altikva%2Fcgh?color=CB3837&label=npx" alt="npx"></a>
@@ -12,18 +8,48 @@
 
 **cgh, the context graph hub: the project memory of your coding agents.**
 
-cgh is not a coding agent. It is an MCP server and a CLI that the agent you already use plugs into: Claude Code, Codex, Cursor, Gemini or IBM Bob. It keeps what those agents learn about a project, and it answers their questions about the code from a graph, so they find the code in fewer turns and pick up where the last session stopped.
+<p align="center">
+  <img src="https://raw.githubusercontent.com/altikva/cgh/develop/assets/img/cgh-graph.png" alt="cgh graph in the browser: the files of the cgh repo as colored dots, linked by their imports, with panels to group, filter and search" width="880">
+</p>
+<p align="center"><sub>The cgh repo drawn by <code>cgh graph</code>, tests hidden. Each dot is a file, each line an import.</sub></p>
 
-- **Shared project memory.** Knowledge, decisions, gotchas and session digests are stored per repo, with where each one came from (session, branch, commit, PR, files). Every connected agent reads the same store, it survives a `/clear` or a compaction, and it can be exported to another repo.
-- **A code and document graph.** Files, functions, classes, calls, imports, Terraform resources and Markdown sections are indexed locally. Lookups return an exact `file:line`, so the agent reads those lines instead of whole files. Sibling repos can be federated into one view.
-- **Faster navigation and continuity.** Fewer turns and fewer tokens per code question, measured below, and a resume bundle that hands the next session the standing instructions, recent digests and open plans.
-- **Gates on what leaves the machine.** Scanner findings (PII, secrets, confidentiality labels) are recorded in the graph, and plugins check them before a file goes to a cloud model.
+A coding agent finds its way through a project by opening files, one after the other. When the session ends, most of what it learned goes with it, and the next one starts over.
 
-**Result:** code questions answered in fewer turns and fewer tokens, learnings that survive context clears, and nothing leaving the machine without a gate. On a whole ticket the bill stays the same: both figures are below.
+cgh gives the agent a map and a logbook. The map is a graph of your code and docs: the agent asks where something is or who calls it, and gets the exact `file:line`. The logbook keeps decisions, gotchas and session digests, so the next session picks up where the last one stopped.
 
 ```bash
-pip install cgh && cgh init && cgh serve
+pip install cgh && cgh init   # index the repo and wire your agent
+cgh graph                     # open the graph in your browser
 ```
+
+cgh is not a coding agent. It is an MCP server and a CLI that the agent you already use plugs into: Claude Code, Codex, Cursor, Gemini or IBM Bob.
+
+- **A code and document graph.** Files, functions, classes, calls, imports, Terraform resources and Markdown sections are indexed locally. The agent reads the lines it needs instead of whole files. Sibling repos can be federated into one view.
+- **Shared project memory.** Each entry records where it came from: session, branch, commit, PR, files. Every connected agent reads the same store. It survives a `/clear` or a compaction, and it can be exported to another repo.
+- **Gates on what leaves the machine.** Scanner findings (PII, secrets, confidentiality labels) are recorded in the graph, and plugins check them before a file goes to a cloud model.
+
+On code questions, agents take 18 to 40% fewer turns. On a whole ticket the bill stays the same. Both are [measured below](#why-cgh-the-measured-gains).
+
+---
+
+## See your code as a graph
+
+`cgh graph` opens the whole repo in your browser, as files and imports, functions and calls, or docs and sections. Color it by folder, language or role, hide what you don't need, and search for a name. The page is a single HTML file with no network call, so it works offline.
+
+Double-click a node to keep only its neighborhood. Here is one function, with the 14 that call it and the 3 it calls. Those 14 are where to look before you change it:
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/altikva/cgh/develop/assets/img/cgh-graph-function.png" alt="The neighborhood of is_owner_alive in cgh graph: fourteen callers and three callees around it, listed with their files in a side panel" width="880">
+</p>
+
+| Command | What you get |
+|---|---|
+| `cgh graph` | the whole repo, interactive |
+| `cgh graph --html graph.html` | the same page, saved to share |
+| `cgh callers is_owner_alive` | the callers as a tree in the terminal, with `file:line` |
+| `cgh export --out graph.graphml` | the graph for Gephi, yEd or Cytoscape |
+
+The function view keeps the 400 most connected functions by default, so a large repo can hide some callers. Raise it with `--max-symbols` (the image above shows them all). `cgh callers` and your agent always query the full graph.
 
 ---
 
@@ -144,9 +170,18 @@ cgh index
 # 3. Check what was indexed
 cgh stats
 
-# 4. Start the MCP server for your AI tool
+# 4. Look at the graph
+cgh graph
+
+# 5. Start the MCP server for your AI tool
 cgh serve --watch --reindex
 ```
+
+Run `cgh` alone to see every command:
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/altikva/cgh/main/assets/img/cgh-cli.svg" alt="The cgh CLI landing screen: banner, command list, and examples" width="820">
+</p>
 
 `cgh status` tells you what the graph holds and whether it still matches the working tree:
 

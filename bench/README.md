@@ -96,10 +96,12 @@ python -m bench.agent_tasks --runs 3 --yes   # enough to see the noise
 ```
 
 It needs Python 3.11, `claude` (signed in), `cgh`, `uv` and `git`. Finished
-sessions are kept in `~/.cache/cgh-bench/agent-tasks`, so a stopped run
-resumes. Each session loads only the settings of its own copy of the repo:
-your CLAUDE.md, hooks and MCP servers stay out of every setup. The time to
-index the repo is not counted.
+sessions are kept in `cgh-bench-agent-tasks` under the system temporary folder,
+so a stopped run resumes. Keep `--work` out of your home folder: Claude Code
+reads the instructions of every parent folder, so your own `~/.claude` rules
+would reach each setup. The script refuses to start in that case. Each setup
+first gets one short session that is not counted, because the first session of
+a setup pays for its prompt cache. The time to index the repo is not counted.
 
 Answers are graded by script against the source:
 

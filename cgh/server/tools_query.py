@@ -1034,13 +1034,15 @@ def register(mcp) -> None:
     def _definitions_query(name: str, role: str = "", layer: str = ""):
         """The graph query symbol_lookup runs for one name: functions,
         classes, Terraform blocks and Markdown sections, with the
-        rationale attached and the role / layer filters applied."""
+        rationale attached and the role / layer filters applied. A dotted
+        name is also read as `Class.method`, the form file_summary gives."""
+        method = name.rpartition(".")[2] or name
 
         def query(conn):
             out = []
             for row in conn.find_nodes(
                 "Function",
-                where={"name": name},
+                where={"name": method},
                 return_fields=[
                     "name",
                     "file_path",
@@ -1050,6 +1052,8 @@ def register(mcp) -> None:
                     "id",
                 ],
             ):
+                if method != name and not row["id"].endswith(f"::{name}"):
+                    continue
                 out.append(
                     {
                         "kind": "function",
@@ -1150,7 +1154,8 @@ def register(mcp) -> None:
         name: str, role: str = "", layer: str = "", format: str = ""
     ) -> str:
         """
-        Find where a symbol (function, class, TF resource) is defined.
+        Find where a symbol (function, class, TF resource) is defined. A
+        method is found by its bare name, or by `Class.method` for that one.
         Returns file path, line range, type, and docstring snippet, plus
         a `scope` tag (parent / <subrepo-name>) when federation is on.
         Use this instead of grepping files.

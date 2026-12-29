@@ -190,9 +190,18 @@ class ToolCap:
 
 # A summary by nature, or a tool already cut tighter in its own body.
 CONTEXT_MAX_BYTES = 4_000
-# file_summary is the cheap step before a Read, so it must weigh less than
-# one: a token study measured Reads at 3.5 KB on average.
-FILE_SUMMARY_MAX_BYTES = 2_048
+# file_summary is the cheap step before a Read, so it must weigh much less
+# than reading that file: an eighth of its size, between these two bounds. A
+# flat 2 KB cut half the symbols of a 40 KB module, and an agent asked for an
+# inventory then read the module anyway.
+FILE_SUMMARY_MIN_BYTES = 2_048
+FILE_SUMMARY_MAX_BYTES = 6_144
+
+
+def file_summary_budget(file_bytes: int) -> int:
+    """Ceiling of a file_summary answer for a file of ``file_bytes``."""
+    return max(FILE_SUMMARY_MIN_BYTES, min(file_bytes // 8, FILE_SUMMARY_MAX_BYTES))
+
 
 _GENERIC_HINT = "Narrow the query: a path, a filter or a smaller limit."
 

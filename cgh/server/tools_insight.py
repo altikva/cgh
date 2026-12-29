@@ -45,6 +45,14 @@ _SUMMARY_EDGES_KEPT = 3
 _SUMMARY_HINT_ROOM = 300
 
 
+def _qualified_name(row: dict) -> str:
+    """`Class.method` for a method, from the node id
+    ("<file_path>::<qualified_name>"); the bare name when the id has none."""
+    name = row["name"]
+    qualified = str(row.get("id") or "").rpartition("::")[2]
+    return qualified if qualified.endswith(f".{name}") else name
+
+
 def _first_line(row: dict) -> int:
     """Start line of a symbol row, from its "start-end" range."""
     try:
@@ -55,10 +63,10 @@ def _first_line(row: dict) -> int:
 
 def _fit_summary(payload: dict, max_bytes: int) -> None:
     """Bring a file_summary answer under ``max_bytes``, keeping each symbol's
-    name and line range. Docstring heads go first (clipped, then dropped from
-    the last symbol up), then the module doc is clipped and the import lists
-    shortened to a few rows, then to their totals, and only then the symbol list
-    loses its tail, with `symbols_total`, `dropped` and a hint saying where
+    name and line range. Docstring heads are clipped first and the import lists
+    shortened to a few rows, then the heads are dropped from the last symbol up,
+    the module doc is clipped, the import lists shrink to their totals, and only
+    then the symbol list loses its tail, with `symbols_total`, `dropped` and a hint saying where
     the rest starts."""
     from cgh.server._budget import answer_bytes
 
@@ -72,14 +80,8 @@ def _fit_summary(payload: dict, max_bytes: int) -> None:
     for row in symbols:
         if len(row.get("doc", "")) > _SUMMARY_DOC_CLIP:
             row["doc"] = row["doc"][:_SUMMARY_DOC_CLIP]
-    for row in reversed(symbols):
-        if answer_bytes(payload) <= budget:
-            return
-        row.pop("doc", None)
-    payload["module_doc"] = payload["module_doc"][:_SUMMARY_MODULE_DOC_CLIP]
-    # The symbols matter more here than the import edges imports_of lists:
-    # the edges shrink to a few rows, then to their totals alone.
-    for kept in (_SUMMARY_EDGES_KEPT, 0):
+
+    def cut_edges(kept: int) -> None:
         for key in ("imported_by", "imports"):
             rows = payload[key]
             if len(rows) > kept and answer_bytes(payload) > budget:
@@ -87,6 +89,17 @@ def _fit_summary(payload: dict, max_bytes: int) -> None:
                 del rows[kept:]
                 payload["truncated"] = True
                 payload["hint"] = "Import lists cut to fit: imports_of for every edge."
+
+    # The symbols, and what they do, matter more here than the import edges
+    # imports_of lists: the edges shrink to a few rows before any docstring
+    # head is dropped, and to their totals before any symbol is.
+    cut_edges(_SUMMARY_EDGES_KEPT)
+    for row in reversed(symbols):
+        if answer_bytes(payload) <= budget:
+            return
+        row.pop("doc", None)
+    payload["module_doc"] = payload["module_doc"][:_SUMMARY_MODULE_DOC_CLIP]
+    cut_edges(0)
     if answer_bytes(payload) <= budget:
         return
     total = len(symbols)
@@ -149,8 +162,8 @@ def register(mcp) -> None:
     def file_summary(file_path: str) -> str:
         """
         One-shot orientation for a single file. Returns its role / layer /
-        lang / module_doc, the functions and classes it defines (name, line
-        range, docstring head), the modules it imports, and the files that
+        lang / module_doc, the functions and classes it defines (name, as
+        `Class.method` for a method, line range, docstring head), the modules it imports, and the files that
         import it. Use this BEFORE reading a file to decide which line
         ranges actually matter.
 
@@ -160,10 +173,10 @@ def register(mcp) -> None:
         Federated: the file may live in the parent or in any subrepo, so we
         query all scopes and aggregate. Each symbol / import row carries a
         `scope` tag when some come from a federated child. Symbols are
-        capped at 200 with a truncation note, and the answer at about
-        2 KB: past that, docstring heads are clipped then dropped, the
-        import lists keep a few rows (`imports_total`, `imported_by_total`),
-        and last the symbol list loses its tail, with `truncated`,
+        capped at 200 with a truncation note, and the answer at an eighth
+        of the file's size, between 2 and 6 KB: past that, docstring heads
+        are clipped, the import lists keep a few rows (`imports_total`,
+        `imported_by_total`), the heads are dropped, and last the symbol list loses its tail, with `truncated`,
         `symbols_total`, `dropped` and a `hint` naming the line the rest
         starts at. Each symbol keeps its name and line range.
 
@@ -174,9 +187,9 @@ def register(mcp) -> None:
         """
         from cgh.analysis import on_demand
         from cgh.server._budget import (
-            FILE_SUMMARY_MAX_BYTES,
             drop_parent_scope,
             dumps_answer,
+            file_summary_budget,
         )
 
         target = _abs(file_path)
@@ -210,7 +223,7 @@ def register(mcp) -> None:
                 for s in conn.find_nodes(
                     label,
                     where={"file_path": target},
-                    return_fields=["name", "start_line", "end_line", "docstring"],
+                    return_fields=["id", "name", "start_line", "end_line", "docstring"],
                     order_by=["start_line"],
                     limit=_SYMBOL_CAP + 1,
                 ):
@@ -218,7 +231,7 @@ def register(mcp) -> None:
                         {
                             "_kind": "symbol",
                             "symbol_kind": kind,
-                            "name": s["name"],
+                            "name": _qualified_name(s),
                             "lines": f"{s['start_line']}-{s['end_line']}",
                             "doc": (s.get("docstring") or "")[:100],
                         }
@@ -298,7 +311,11 @@ def register(mcp) -> None:
             payload["partial"] = True
             payload["warnings"] = warnings
         drop_parent_scope(functions + classes + imports + imported_by)
-        _fit_summary(payload, FILE_SUMMARY_MAX_BYTES)
+        try:
+            size = os.path.getsize(target)
+        except OSError:
+            size = 0
+        _fit_summary(payload, file_summary_budget(size))
         return dumps_answer(payload)
 
     @mcp.tool()

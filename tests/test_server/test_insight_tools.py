@@ -18,7 +18,11 @@ import pytest
 import cgh.server as _srv
 from cgh.core.db import reset_connection
 from cgh.indexer import index_file
-from cgh.server._budget import FILE_SUMMARY_MAX_BYTES
+from cgh.server._budget import (
+    FILE_SUMMARY_MAX_BYTES,
+    FILE_SUMMARY_MIN_BYTES,
+    file_summary_budget,
+)
 from cgh.server.tools_insight import register as register_insight
 from cgh.server.tools_query import register as register_query
 
@@ -196,7 +200,7 @@ def test_search_symbols_role_filter(insight_tools):
 
 
 def test_file_summary_of_a_huge_file_stays_under_the_cap(insight_tools):
-    """Hundreds of documented functions: the answer is cut to about 2 KB,
+    """Hundreds of documented functions: the answer is cut to its ceiling,
     stays valid JSON, and says it was cut, how many symbols there are and
     where the ones left out start."""
     root = insight_tools
@@ -290,3 +294,55 @@ def test_file_summary_without_docstrings_carries_no_doc_key(insight_tools):
 
     out = json.loads(_register("insight")["file_summary"](str(src)))
     assert out["functions"] == [{"name": "bare", "lines": "1-2"}]
+
+
+def test_file_summary_budget_follows_the_file_size():
+    assert file_summary_budget(0) == FILE_SUMMARY_MIN_BYTES
+    assert file_summary_budget(32_000) == 4_000
+    assert file_summary_budget(10_000_000) == FILE_SUMMARY_MAX_BYTES
+
+
+def test_file_summary_of_a_40_kb_module_lists_every_method(insight_tools):
+    """The flat 2 KB ceiling cut half the symbols of such a file, and gave
+    methods of the same name with nothing to tell their classes apart."""
+    root = insight_tools
+    body = "        # filler line to give the method a body\n" * 15
+    src = root / "module.py"
+    src.write_text(
+        "".join(
+            f"class Handler{c}:\n"
+            + "".join(
+                f'    def step_{m}(self):\n        """Runs step {m}."""\n{body}'
+                "        return 1\n\n"
+                for m in range(10)
+            )
+            for c in range(5)
+        ),
+        encoding="utf-8",
+    )
+    index_file(src, root)
+
+    raw = _register("insight")["file_summary"](str(src))
+    assert len(raw.encode()) <= file_summary_budget(src.stat().st_size)
+    out = json.loads(raw)
+    assert "dropped" not in out
+    names = [f["name"] for f in out["functions"]]
+    assert names == [f"Handler{c}.step_{m}" for c in range(5) for m in range(10)]
+
+
+def test_symbol_lookup_takes_the_names_file_summary_gives(insight_tools):
+    root = insight_tools
+    src = root / "pair.py"
+    src.write_text(
+        "class A:\n    def run(self):\n        return 1\n\n\n"
+        "class B:\n    def run(self):\n        return 2\n",
+        encoding="utf-8",
+    )
+    index_file(src, root)
+
+    lookup = _register("query")["symbol_lookup"]
+    out = json.loads(lookup("B.run"))
+    assert out["confidence"] == "high"
+    assert [d["lines"] for d in out["definitions"]] == ["7-8"]
+    assert len(json.loads(lookup("run"))["definitions"]) == 2
+    assert json.loads(lookup("C.run"))["found"] is False

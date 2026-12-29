@@ -17,6 +17,10 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   fixed. The exit code stays non-zero, and any error other than a file system
   one still shows its traceback. A parent's summary of a failed subrepo quotes
   that cause.
+- **`cgh graph imports --file` and `cgh graph docs --file` work without a
+  running owner.** Given a path relative to the repo, both ended on a
+  `TypeError` when the CLI opened the graph itself. The graph page suggests the
+  first one under "From the terminal".
 
 ## [0.21.1] - 2026-12-19
 

@@ -382,3 +382,31 @@ class TestDocsViewDiscriminant:
         labels = {k: v["label"] for k, v in payload["views"].items()}
         assert labels["symbols"] == "Functions · calls"
         assert labels["infra"] == "Terraform · resources"
+
+
+@pytest.mark.parametrize(
+    ("scope", "file", "shown", "left_out"),
+    [
+        ("imports", "pkg/core.py", "app.py", "test_app.py"),
+        ("docs", "README.md", "Usage", "core.py"),
+    ],
+)
+def test_cli_file_filter_takes_a_repo_relative_path(
+    indexed_repo, capsys, scope, file, shown, left_out
+):
+    # The CLI passes the root as a string, the MCP tool as a Path. Joining it
+    # with `/` crashed `cgh graph imports --file` when no owner was running.
+    cmd_graph(
+        argparse.Namespace(
+            root=str(indexed_repo),
+            scope=scope,
+            symbol="",
+            file=file,
+            max_nodes=40,
+            mermaid=True,
+            html=None,
+        )
+    )
+    out = capsys.readouterr().out
+    assert shown in out
+    assert left_out not in out

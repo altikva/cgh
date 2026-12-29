@@ -27,7 +27,7 @@ def _short(root, path: str) -> str:
 def viz_file_imports(conn, root, file_path: str, max_nodes: int, fmt: str) -> str:
     if file_path:
         if not os.path.isabs(file_path) and root:
-            file_path = str(root / file_path)
+            file_path = os.path.join(str(root), file_path)
         # Outgoing imports (file imports X) + incoming imports (X imports file)
         outgoing = conn.find_neighbors(
             "IMPORTS",
@@ -214,7 +214,7 @@ def viz_file_symbols(conn, root, file_path: str, fmt: str) -> str:
         return "graph TD\n  ERR[file_path required for file_symbols scope]"
 
     if not os.path.isabs(file_path) and root:
-        file_path = str(root / file_path)
+        file_path = os.path.join(str(root), file_path)
 
     short = _short(root, file_path)
     file_id = _safe_id(short)
@@ -282,7 +282,7 @@ def viz_doc_structure(conn, root, file_path: str, max_nodes: int, fmt: str) -> s
     common_fields = ["id", "title", "level", "start_line", "file_path"]
     if file_path:
         if not os.path.isabs(file_path) and root:
-            file_path = str(root / file_path)
+            file_path = os.path.join(str(root), file_path)
         rows = conn.find_nodes(
             "MdSection",
             where={"file_path": file_path},

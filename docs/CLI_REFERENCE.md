@@ -739,22 +739,24 @@ Generate and display interactive Mermaid graph visualizations in the browser.
 
 ```
 cgh graph [scope] [--symbol NAME | -s NAME] [--file PATH | -f PATH]
-          [--max-nodes N | -n N] [--mermaid] [--html FILE] [--root DIR]
+          [--max-nodes N | -n N] [--max-symbols N] [--mermaid] [--html FILE] [--root DIR]
 ```
 
 | Argument/Flag | Default | Description |
 |---------------|---------|-------------|
-| `scope` | `overview` | What to visualize: `overview`, `imports`, `calls`, `classes`, `docs` |
+| `scope` | `explore` | What to visualize: `explore` (the interactive whole graph), `overview`, `imports`, `calls`, `classes`, `docs`, `layers` |
 | `--symbol`, `-s` | | Filter to a symbol (for `calls`, `classes`) |
 | `--file`, `-f` | | Filter to a file (for `imports`, `docs`) |
 | `--max-nodes`, `-n` | 40 | Maximum nodes in the diagram |
+| `--max-symbols` | 400 | Functions carried into the `explore` view, most connected first |
 | `--mermaid` | | Output raw Mermaid to stdout instead of opening browser |
 | `--html FILE` | | Write HTML to a file instead of opening browser |
 
 **Examples:**
 
 ```bash
-cgh graph                           # overview
+cgh graph                           # explore the whole graph
+cgh graph overview                  # overview diagram
 cgh graph imports                   # all file imports
 cgh graph imports -f auth.py        # imports of auth.py only
 cgh graph calls -s verify_token     # call graph around verify_token

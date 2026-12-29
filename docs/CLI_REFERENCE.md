@@ -735,7 +735,7 @@ cgh report --limit 5
 
 ### `graph`
 
-Generate and display interactive Mermaid graph visualizations in the browser.
+Open the code graph in the browser: an interactive view by default, a Mermaid diagram for the other scopes.
 
 ```
 cgh graph [scope] [--symbol NAME | -s NAME] [--file PATH | -f PATH]

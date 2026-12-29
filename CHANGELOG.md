@@ -9,6 +9,14 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 ## [Unreleased]
 
 ### Fixed
+- **`file_summary` fits a large module in its 2 KB, and says whose method is
+  whose.** On a 40 KB module it gave 26 of 48 symbols, with four `__init__` and
+  nothing to tell them apart, so an agent went back to the file. When one
+  object per symbol does not fit, the symbols are now folded into an `outline`
+  by class (`"Session 395-905": "get 655-671, send 752-829"`), and all 48 fit
+  under the same ceiling. A smaller file keeps `functions` and `classes`, with
+  methods as `Class.method`, and `symbol_lookup` takes that form too. The import
+  lists are shortened before docstring heads are dropped.
 - **A `cgh init` that cannot write a file now says what it left behind.** It
   ended on a Python traceback with part of the setup written and nothing to say
   which part. It now stops with the path and the system's reason, lists the

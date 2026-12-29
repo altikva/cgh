@@ -45,6 +45,14 @@ _SUMMARY_EDGES_KEPT = 3
 _SUMMARY_HINT_ROOM = 300
 
 
+def _qualified_name(row: dict) -> str:
+    """`Class.method` for a method, from the node id
+    ("<file_path>::<qualified_name>"); the bare name when the id has none."""
+    name = row["name"]
+    qualified = str(row.get("id") or "").rpartition("::")[2]
+    return qualified if qualified.endswith(f".{name}") else name
+
+
 def _first_line(row: dict) -> int:
     """Start line of a symbol row, from its "start-end" range."""
     try:
@@ -53,13 +61,32 @@ def _first_line(row: dict) -> int:
         return 0
 
 
+def _outline(symbols: list[dict]) -> dict[str, str]:
+    """The symbols folded by class: ``{"Session 395-905": "get 655-671, ..."}``,
+    with the module's own functions under "". A row costs its name and line
+    range, about a third of what it takes as an object of its own."""
+    ordered = sorted(symbols, key=_first_line)
+    spans = {row["name"]: row["lines"] for row in ordered if row.get("_class")}
+    folded: dict[str, list[str]] = {}
+    for row in ordered:
+        if row.get("_class"):
+            folded.setdefault(f"{row['name']} {row['lines']}", [])
+            continue
+        owner, _, name = row["name"].rpartition(".")
+        folded.setdefault(f"{owner} {spans.get(owner, '')}".strip(), []).append(
+            f"{name} {row['lines']}"
+        )
+    return {owner: ", ".join(rows) for owner, rows in folded.items()}
+
+
 def _fit_summary(payload: dict, max_bytes: int) -> None:
     """Bring a file_summary answer under ``max_bytes``, keeping each symbol's
-    name and line range. Docstring heads go first (clipped, then dropped from
-    the last symbol up), then the module doc is clipped and the import lists
-    shortened to a few rows, then to their totals, and only then the symbol list
-    loses its tail, with `symbols_total`, `dropped` and a hint saying where
-    the rest starts."""
+    name and line range. Docstring heads are clipped and the import lists
+    shortened to a few rows, then the heads are dropped from the last symbol
+    up. Past that the symbols are folded into an `outline` by class, the module
+    doc is clipped and the import lists shrink to their totals. Only then does
+    the outline lose its tail, with `symbols_total`, `dropped` and a hint
+    saying where the rest starts."""
     from cgh.server._budget import answer_bytes
 
     symbols = payload["functions"] + payload["classes"]
@@ -72,14 +99,8 @@ def _fit_summary(payload: dict, max_bytes: int) -> None:
     for row in symbols:
         if len(row.get("doc", "")) > _SUMMARY_DOC_CLIP:
             row["doc"] = row["doc"][:_SUMMARY_DOC_CLIP]
-    for row in reversed(symbols):
-        if answer_bytes(payload) <= budget:
-            return
-        row.pop("doc", None)
-    payload["module_doc"] = payload["module_doc"][:_SUMMARY_MODULE_DOC_CLIP]
-    # The symbols matter more here than the import edges imports_of lists:
-    # the edges shrink to a few rows, then to their totals alone.
-    for kept in (_SUMMARY_EDGES_KEPT, 0):
+
+    def cut_edges(kept: int) -> None:
         for key in ("imported_by", "imports"):
             rows = payload[key]
             if len(rows) > kept and answer_bytes(payload) > budget:
@@ -87,24 +108,36 @@ def _fit_summary(payload: dict, max_bytes: int) -> None:
                 del rows[kept:]
                 payload["truncated"] = True
                 payload["hint"] = "Import lists cut to fit: imports_of for every edge."
+
+    # The symbols matter more here than the import edges imports_of lists.
+    cut_edges(_SUMMARY_EDGES_KEPT)
+    for row in reversed(symbols):
+        if answer_bytes(payload) <= budget:
+            return
+        row.pop("doc", None)
     if answer_bytes(payload) <= budget:
         return
-    total = len(symbols)
-    functions, classes = payload["functions"], payload["classes"]
-    cut: list[dict] = []
-    while answer_bytes(payload) > budget and len(functions) + len(classes) > 1:
-        longest = functions if len(functions) >= len(classes) else classes
-        cut.append(longest.pop())
-    if not cut:
+    symbols = [
+        *payload.pop("functions"),
+        *({**row, "_class": True} for row in payload.pop("classes")),
+    ]
+    symbols.sort(key=_first_line)
+    payload["outline"] = _outline(symbols)
+    payload["module_doc"] = payload["module_doc"][:_SUMMARY_MODULE_DOC_CLIP]
+    cut_edges(0)
+    kept = len(symbols)
+    while answer_bytes(payload) > budget and kept > 1:
+        kept -= 1
+        payload["outline"] = _outline(symbols[:kept])
+    if kept == len(symbols):
         return
-    start = min(_first_line(r) for r in cut)
     payload["truncated"] = True
-    payload["symbols_total"] = total
-    payload["dropped"] = (payload.get("dropped") or 0) + len(cut)
+    payload["symbols_total"] = len(symbols)
+    payload["dropped"] = (payload.get("dropped") or 0) + len(symbols) - kept
     payload["hint"] = (
-        f"Symbol list cut to fit: {total - len(cut)} of {total} shown, the "
-        f"others start at line {start} or later. symbol_lookup(name) for one "
-        "symbol, imports_of for the import edges, or Read a line range."
+        f"Symbol list cut to fit: {kept} of {len(symbols)} shown, the others "
+        f"start at line {_first_line(symbols[kept])} or later. symbol_lookup(name) "
+        "for one symbol, imports_of for the import edges, or Read a line range."
     )
 
 
@@ -149,8 +182,8 @@ def register(mcp) -> None:
     def file_summary(file_path: str) -> str:
         """
         One-shot orientation for a single file. Returns its role / layer /
-        lang / module_doc, the functions and classes it defines (name, line
-        range, docstring head), the modules it imports, and the files that
+        lang / module_doc, the functions and classes it defines (name, as
+        `Class.method` for a method, line range, docstring head), the modules it imports, and the files that
         import it. Use this BEFORE reading a file to decide which line
         ranges actually matter.
 
@@ -161,11 +194,14 @@ def register(mcp) -> None:
         query all scopes and aggregate. Each symbol / import row carries a
         `scope` tag when some come from a federated child. Symbols are
         capped at 200 with a truncation note, and the answer at about
-        2 KB: past that, docstring heads are clipped then dropped, the
-        import lists keep a few rows (`imports_total`, `imported_by_total`),
-        and last the symbol list loses its tail, with `truncated`,
-        `symbols_total`, `dropped` and a `hint` naming the line the rest
-        starts at. Each symbol keeps its name and line range.
+        2 KB: past that, docstring heads are clipped then dropped and the
+        import lists keep a few rows (`imports_total`,
+        `imported_by_total`); a file with many symbols gets `outline` in
+        place of `functions` and `classes`, one entry per class
+        ({"Session 395-905": "get 655-671, send 752-829"}, "" for the
+        module's own functions). Last, the outline loses its tail, with
+        `truncated`, `symbols_total`, `dropped` and a `hint` naming the
+        line the rest starts at. Each symbol keeps its name and line range.
 
         A repo file the graph does not hold yet (new, or changed since its
         last index) is indexed first: the answer then carries
@@ -210,7 +246,7 @@ def register(mcp) -> None:
                 for s in conn.find_nodes(
                     label,
                     where={"file_path": target},
-                    return_fields=["name", "start_line", "end_line", "docstring"],
+                    return_fields=["id", "name", "start_line", "end_line", "docstring"],
                     order_by=["start_line"],
                     limit=_SYMBOL_CAP + 1,
                 ):
@@ -218,7 +254,7 @@ def register(mcp) -> None:
                         {
                             "_kind": "symbol",
                             "symbol_kind": kind,
-                            "name": s["name"],
+                            "name": _qualified_name(s),
                             "lines": f"{s['start_line']}-{s['end_line']}",
                             "doc": (s.get("docstring") or "")[:100],
                         }

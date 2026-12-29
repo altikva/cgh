@@ -41,9 +41,29 @@ per-question / per-PR rows in `bench/results/*.jsonl` (committed).
 | `index.py` | Build the cgh graph for each pinned checkout. |
 | `context_metric.py` | Tier 1: cgh answer tokens vs grep corpus (naive + tight). |
 | `impact_metric.py` | Tier 2: `build_impact_report` prediction vs PR co-change; also `--select`. |
+| `speed_metric.py` | Cold and no-op index time, peak memory, lookup and Read hook latency, per backend. |
+| `read_metric.py` | Tokens of a whole-file read vs the outline plus one symbol, by file size. |
 | `report.py` | Aggregate `results/*.jsonl` into tables and rewrite `BENCHMARK.md`. |
 | `run.py` | Orchestrator. |
 | `_util.py` | Shared helpers (paths, tokenizer, git-grep corpus, percentiles). |
+
+## Speed and whole-file reads
+
+Two standalone measures, not part of `bench.run` or `BENCHMARK.md`:
+
+```bash
+python -m bench.speed_metric     # three repos, both backends, about 80 s here
+python -m bench.read_metric      # every indexed repo, a few seconds
+```
+
+`speed_metric` depends on the machine: compare rows from one run only, and run
+nothing else beside it. It deletes the checkout's `.cgh/` first, because
+`cgh index --force` skips unchanged files and so does not time a cold index.
+The lookup and hook figures include starting Python, which an agent pays on
+every hook.
+
+`read_metric` counts each file once and assumes the agent needs one symbol of
+median size. That makes its saving a ceiling, not what a session will show.
 
 ## Re-selecting the tier-2 PRs
 

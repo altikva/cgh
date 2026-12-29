@@ -8,6 +8,14 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 
 ## [Unreleased]
 
+### Changed
+- **The first index is 4 to 7 times faster on DuckDB.** Indexing issues dozens
+  of small statements per file, and DuckDB spends about a millisecond planning
+  each one. A first index now builds the graph in a temporary SQLite database
+  and copies it over in one transaction, with the same rows. Later indexes
+  write to DuckDB directly, as before. Stopping a first index with Ctrl-C keeps
+  what it indexed; a killed process now starts over.
+
 ### Fixed
 - **A `cgh init` that cannot write a file now says what it left behind.** It
   ended on a Python traceback with part of the setup written and nothing to say

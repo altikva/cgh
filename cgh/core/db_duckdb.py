@@ -17,6 +17,7 @@ from __future__ import annotations
 import functools
 import importlib.util
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -72,6 +73,10 @@ def _connect_with_retry(
                 raise
             _sleep(delay)
             delay = min(delay * 2, 1.0)
+
+
+# Bound values per statement in load_from.
+_LOAD_VALUES = 2000
 
 
 class DuckDBQueryResult:
@@ -272,6 +277,54 @@ class DuckDBGraphDB:
                 f"VALUES {values} ON CONFLICT DO NOTHING",
                 [v for row in chunk for v in row],
             )
+
+    # --- First build ----------------------------------------------------
+
+    def _tables(self) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'main' ORDER BY table_name"
+        ).fetchall()
+        return [name for (name,) in rows]
+
+    def is_empty(self) -> bool:
+        """True when no table holds a row."""
+        return not any(
+            self._conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+            for table in self._tables()
+        )
+
+    def load_from(self, source: sqlite3.Connection) -> None:
+        """Copy every table of a SQLite graph into this empty graph, in one
+        transaction: all of it lands, or none."""
+        self._conn.execute("BEGIN")
+        try:
+            for table in self._tables():
+                cols = [
+                    row[0]
+                    for row in self._conn.execute(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_schema = 'main' AND table_name = ? "
+                        "ORDER BY ordinal_position",
+                        [table],
+                    ).fetchall()
+                ]
+                col_list = ", ".join(cols)
+                row_ph = "(" + ", ".join("?" for _ in cols) + ")"
+                rows = source.execute(f"SELECT {col_list} FROM {table} ORDER BY rowid")
+                while chunk := rows.fetchmany(_LOAD_VALUES // len(cols)):
+                    self._conn.execute(
+                        f"INSERT INTO {table} ({col_list}) VALUES "
+                        + ", ".join(row_ph for _ in chunk),
+                        [value for row in chunk for value in row],
+                    )
+            self._conn.execute("COMMIT")
+        except BaseException:
+            try:
+                self._conn.execute("ROLLBACK")
+            except duckdb.Error:
+                pass  # a fatal error already ended the transaction
+            raise
 
     def purge_file_data(self, file_path: str) -> None:
         """Delete all data tied to file_path. Edges first, then nodes."""

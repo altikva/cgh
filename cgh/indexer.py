@@ -2436,7 +2436,7 @@ def _index_repo(
         if method == "git_diff":
             method = "auto"
 
-    from cgh.core.db import invalidation_count
+    from cgh.core.db import first_build, invalidation_count
 
     invalidations_before = invalidation_count(repo_root)
     stats = {"indexed": 0, "skipped": 0, "errors": 0}
@@ -2488,46 +2488,49 @@ def _index_repo(
     # ------------------------------------------------------------------
     # Index loop (shared across all methods)
     # ------------------------------------------------------------------
-    for full_path in parseable:
-        try:
-            rel = str(full_path.relative_to(repo_root))
-        except ValueError:
-            rel = str(full_path)
-        sha = blob_shas.get(rel) or unstaged_shas.get(str(full_path))
-        if sha is None:
-            sha = _git_hash(repo_root, full_path)
-        ok = index_file(
-            full_path,
-            repo_root,
-            git_blob_sha=sha,
-            cfg=scan_cfg,
-            reparse=reparse or (tf_reparse and _is_terraform(full_path)),
-        )
-        status = "indexed" if ok else "error"
-        if ok:
-            stats["indexed"] += 1
-        else:
-            stats["errors"] += 1
-
-        if not ok or stats["indexed"] % 25 == 0:
-            _activity_log(
+    with first_build(repo_root):
+        for full_path in parseable:
+            try:
+                rel = str(full_path.relative_to(repo_root))
+            except ValueError:
+                rel = str(full_path)
+            sha = blob_shas.get(rel) or unstaged_shas.get(str(full_path))
+            if sha is None:
+                sha = _git_hash(repo_root, full_path)
+            ok = index_file(
+                full_path,
                 repo_root,
-                "scan_progress" if ok else "scan_error",
-                f"{stats['indexed']}/{len(parseable)} {rel}",
+                git_blob_sha=sha,
+                cfg=scan_cfg,
+                reparse=reparse or (tf_reparse and _is_terraform(full_path)),
             )
+            status = "indexed" if ok else "error"
+            if ok:
+                stats["indexed"] += 1
+            else:
+                stats["errors"] += 1
 
-        if on_file:
-            on_file(full_path, status, stats)
-        elif verbose:
-            print(f"  + {rel}")
+            if not ok or stats["indexed"] % 25 == 0:
+                _activity_log(
+                    repo_root,
+                    "scan_progress" if ok else "scan_error",
+                    f"{stats['indexed']}/{len(parseable)} {rel}",
+                )
 
-    extra_dirs = _index_extra_dirs(repo_root, stats, _activity_log, reparse, tf_reparse)
-    repaired = _reparse_unstamped(repo_root, _activity_log)
-    if repaired:
-        stats["older_writer_reparsed"] = len(repaired)
-    purged = _purge_fts_orphans(repo_root, _activity_log)
-    if purged:
-        stats["fts_orphans_purged"] = purged
+            if on_file:
+                on_file(full_path, status, stats)
+            elif verbose:
+                print(f"  + {rel}")
+
+        extra_dirs = _index_extra_dirs(
+            repo_root, stats, _activity_log, reparse, tf_reparse
+        )
+        repaired = _reparse_unstamped(repo_root, _activity_log)
+        if repaired:
+            stats["older_writer_reparsed"] = len(repaired)
+        purged = _purge_fts_orphans(repo_root, _activity_log)
+        if purged:
+            stats["fts_orphans_purged"] = purged
 
     stats["elapsed_s"] = round(time.time() - t0, 2)
     stats["imports"] = take_import_coverage(

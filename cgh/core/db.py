@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import atexit
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from cgh.core.protocol import GraphDB
@@ -273,6 +275,48 @@ def get_readonly_connection(repo_root: str | Path | None = None) -> GraphDB | No
         # what's wrong (locked, corrupt, version mismatch). Treat all
         # as "fall through to None" so callers degrade gracefully.
         return None
+
+
+@contextmanager
+def first_build(repo_root: str | Path | None = None) -> Iterator[bool]:
+    """Run the first index of a DuckDB graph on a private SQLite one, then
+    copy the result over. Yields whether it does.
+
+    Indexing issues dozens of small statements per file, and DuckDB spends
+    around a millisecond planning each one: that was 80% of a first index.
+    Both backends implement the same protocol, so get_connection hands out the
+    SQLite graph inside the block. Only for an empty DuckDB graph: a later
+    index touches few files and writes to it directly.
+
+    The SQLite graph is a nameless temporary database, which SQLite keeps in
+    memory, spills to disk when large and removes on close. A build stopped by
+    an exception still copies what it indexed; a killed process loses it.
+    """
+    key = _cache_key(repo_root)
+    target = get_connection(repo_root)
+    if not hasattr(target, "load_from") or not target.is_empty():
+        yield False
+        return
+
+    from cgh.core.db_sqlite import SQLiteGraphDB
+
+    staging = SQLiteGraphDB("")
+    _conns[key] = staging
+    try:
+        yield True
+    finally:
+        if _conns.get(key) is staging:
+            _conns[key] = target
+            try:
+                target.load_from(staging.raw)
+            finally:
+                staging.close()
+        else:
+            # Something reset the connection during the build and closed the
+            # staging graph, rows included. Count it like a fatal error: the
+            # indexer's write check then rebuilds instead of reporting success.
+            _invalidations[key] = _invalidations.get(key, 0) + 1
+            target.close()
 
 
 def reset_connection(repo_root: str | Path | None = None) -> None:

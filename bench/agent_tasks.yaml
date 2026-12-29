@@ -1,0 +1,53 @@
+# Tickets of the two-arm agent trial (agent_trial.py): merged pull requests of
+# the pinned repos, picked because their own tests fail before the change and
+# pass after it. The prompt says what to change, never where.
+tasks:
+  - id: flask-5736
+    repo: flask
+    parent: 85c5d93cbd049c4bd0679c36fd1ddcae8c37b642
+    merge: ed1c9e953e2d67c0994e32e6c8d878291e36d4f7
+    tests: [tests/test_blueprints.py, tests/test_templating.py]
+    prompt: >
+      The template_filter, template_test and template_global decorators of the
+      app, and app_template_filter, app_template_test and app_template_global of
+      blueprints, must be called with parentheses today. Make them work without
+      parentheses too (@app.template_filter), keeping every current use working.
+  - id: flask-5917
+    repo: flask
+    parent: d3b78fd18a8d9e224cb9ef58a23cec9b1ffc9ce9
+    merge: 12e95c93b488725f80753f34b2e0d24838ca4646
+    tests: [tests/test_basic.py, tests/test_blueprints.py, tests/test_views.py]
+    prompt: >
+      When the config PROVIDE_AUTOMATIC_OPTIONS is False, passing
+      provide_automatic_options=True to a route, or setting it on the view, does
+      not turn automatic OPTIONS handling back on for that view. Only disabling
+      works. Fix it so the per-view value wins over the config both ways.
+  - id: flask-6096
+    repo: flask
+    parent: 514fc6b3e8402e4c646d5284e97a4f0ab50a7c4b
+    merge: 05e9c6bd630ecf4ec0ec884b1fc7901663737bc7
+    tests: [tests/test_basic.py, tests/test_testing.py]
+    prompt: >
+      IPv6 hosts are split on the wrong colon. app.run() with a SERVER_NAME such
+      as "[::1]:8000" gets a wrong host and port, and session_transaction() of
+      the test client uses a wrong cookie domain when the host is an IPv6
+      address. Fix both.
+  - id: requests-7315
+    repo: requests
+    parent: e8d2c015eecda8273612dd4562425e00cd164ba5
+    merge: fd628095d7b9ddbf3e987d8a4bf0e6062768916f
+    tests: [tests/test_adapters.py]
+    prompt: >
+      The adapter collapses leading slashes of the request path: a URL whose
+      path starts with "//" is sent with a single slash. Preserve the leading
+      slashes of the path as given.
+  - id: requests-7427
+    repo: requests
+    parent: 3816cfa1abd42dca21b9e837f26c59b246016aaf
+    merge: a4f9a5999bdb9bf2d6e7c8aa973b28cacb17134f
+    tests: [tests/test_utils.py]
+    prompt: >
+      no_proxy matching is a plain suffix test, so no_proxy=example.com also
+      bypasses the proxy for notexample.com. Match the exact host, or a
+      subdomain of it, with or without a leading dot in the entry, and with or
+      without a port.

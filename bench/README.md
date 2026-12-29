@@ -65,6 +65,19 @@ every hook.
 `read_metric` counts each file once and assumes the agent needs one symbol of
 median size. That makes its saving a ceiling, not what a session will show.
 
+## Agent trial (costs money)
+
+```bash
+python -m bench.agent_trial                       # check the tickets, no model
+python -m bench.agent_trial --max-total-usd 10    # run, up to that amount
+```
+
+Claude Code solves the tickets of `agent_tasks.yaml` with cgh installed, hook
+answers off then on, and the merged pull request's own tests say whether it
+did. `--max-run-usd` (1 by default) caps each run through Claude Code's own
+budget option. The repos are public, so the model may know the fix: compare the
+two arms, not the solve rate alone.
+
 ## Re-selecting the tier-2 PRs
 
 PR selection needs the `gh` CLI (authenticated) and network. It is a separate,

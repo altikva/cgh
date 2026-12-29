@@ -497,7 +497,54 @@ def test_ranged_read_is_not_denied(monkeypatch, capsys, repo):
     assert not _denied(_read(monkeypatch, capsys, repo, path, limit=50))
 
 
-def test_file_under_32_kb_is_not_denied(monkeypatch, capsys, repo):
+def _mid_py(repo, size=20 * 1024):
+    """app/billing.py, which the fixture indexes with an outline, at ``size``."""
+    src = repo / "app" / "billing.py"
+    line = "value = 1  # padding\n"
+    src.write_text(line * (size // len(line)))
+    _index_saw(repo, src)
+    return src
+
+
+def test_mid_size_file_with_an_outline_is_denied_once(monkeypatch, capsys, repo):
+    src = _mid_py(repo)
+    out = _read(monkeypatch, capsys, repo, src)
+    assert _denied(out)
+    assert "10-30  function  charge_card" in out["permissionDecisionReason"]
+    # The denied Read put nothing in the conversation: the repeat goes
+    # through without a note that says the file is already there.
+    assert _read(monkeypatch, capsys, repo, src) == {}
+    note = _read(monkeypatch, capsys, repo, src).get("additionalContext", "")
+    assert "still in the conversation" in note
+
+
+def test_mid_size_file_read_by_a_second_agent_is_denied_once(monkeypatch, capsys, repo):
+    src = _mid_py(repo)
+    assert _denied(_read(monkeypatch, capsys, repo, src))
+    assert _read(monkeypatch, capsys, repo, src) == {}
+    payload = {
+        "tool_input": {"file_path": str(src)},
+        "cwd": str(repo),
+        "session_id": "sess-1",
+        "agent_id": "a2",
+    }
+    outs = []
+    for _ in range(2):
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+        with pytest.raises(SystemExit):
+            h.cmd_hook_precheck_read(argparse.Namespace())
+        outs.append(capsys.readouterr().out)
+    assert '"deny"' in outs[0]
+    assert outs[1] == ""
+
+
+def test_outlined_file_under_12_kb_is_not_denied(monkeypatch, capsys, repo):
+    out = _read(monkeypatch, capsys, repo, _mid_py(repo, size=11 * 1024))
+    assert not _denied(out)
+    assert "Outline of app/billing.py" in out["additionalContext"]
+
+
+def test_file_without_an_outline_under_32_kb_is_not_denied(monkeypatch, capsys, repo):
     out = _read(monkeypatch, capsys, repo, _big_txt(repo, size=20 * 1024))
     assert not _denied(out)
 

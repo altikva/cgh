@@ -182,7 +182,7 @@ def text_reread_hint(
     was already read in full in this session, return (text, deny): the same
     agent is told it still has it; another agent gets the outline, as a note,
     or with ``answers`` as a deny carrying the plan (its repeat goes
-    through, and a denied Read is not recorded). None for an image, a file
+    through with an empty text, and a denied Read is not recorded). None for an image, a file
     outside TEXT_REREAD_MIN..FULL_READ_ANSWER, a binary, a first or changed
     read, no session_id, or any error."""
     from cgh.cli import hook_answers
@@ -225,7 +225,7 @@ def text_reread_hint(
                 # agent reading the same file is answered again.
                 denied = f"{key}#agent={agent}"
                 if hook_answers.retry_after_deny(root, session_id, denied):
-                    return None
+                    return "", False
                 if hook_answers.remember_deny(root, session_id, denied):
                     plan = outline or hook_answers.text_outline(target, size)
                     return deny_text(target.name, size, at, plan), True
@@ -236,3 +236,21 @@ def text_reread_hint(
     except Exception:
         return None
     return None
+
+
+def forget_text_read(payload: dict, target: Path) -> None:
+    """Drop the record of a full Read that was denied after text_reread_hint
+    noted it, so its repeat is not told the file is already in the
+    conversation. Any failure is ignored: the hook is advisory."""
+    try:
+        session_id = payload.get("session_id")
+        cwd = payload.get("cwd")
+        root = _root_for(target, cwd if isinstance(cwd, str) else None)
+        if not isinstance(session_id, str) or not session_id or root is None:
+            return
+        path = _record_path(root, session_id, "reads")
+        records = _load(path)
+        if records.pop(str(target.resolve()), None) is not None:
+            _save(path, records)
+    except Exception:
+        return

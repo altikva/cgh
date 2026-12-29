@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from bench import agent_tasks as at
 
 SOURCE = """
@@ -94,3 +96,21 @@ def test_nothing_runs_without_yes(monkeypatch, capsys, tmp_path):
     assert at.main(["--work", str(tmp_path / "w")]) == 0
     assert "Nothing was run" in capsys.readouterr().out
     assert not (tmp_path / "w").exists()
+
+
+def test_rules_above_the_work_folder_are_found(tmp_path):
+    work = tmp_path / "home" / ".cache" / "work"
+    before = at.personal_rules_above(work)
+    rules = tmp_path / "home" / ".claude" / "rules"
+    rules.mkdir(parents=True)
+    assert set(at.personal_rules_above(work)) - set(before) == {rules}
+
+
+def test_a_work_folder_under_personal_rules_stops_before_any_session(
+    monkeypatch, capsys, tmp_path
+):
+    (tmp_path / "CLAUDE.md").write_text("mine", encoding="utf-8")
+    monkeypatch.setattr(at.shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(at, "_checkout", lambda *a: pytest.fail("went on"))
+    assert at.main(["--work", str(tmp_path / "w"), "--yes"]) == 1
+    assert "would reach every session" in capsys.readouterr().out

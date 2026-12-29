@@ -25,6 +25,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
@@ -46,9 +47,9 @@ PROMPTS = {
     "s4": "Create src/requests/models.pyi: a type stub with every public class and every public method and function signature from src/requests/models.py, in source order, with type hints where obvious. Write it to disk, then run: python3 -m py_compile src/requests/models.pyi",
 }
 
-# What the published control runs cost on average, in dollars. Only used to
-# announce an order of magnitude before spending.
-_USD_PER_SESSION = 0.85
+# What a session cost on average in a first series on Opus 5.6, in dollars.
+# Only used to announce an order of magnitude before spending.
+_USD_PER_SESSION = 0.5
 
 
 class TaskBenchError(RuntimeError):
@@ -260,6 +261,18 @@ def _checkout(url: str, sha: str, dest: Path) -> Path:
     return dest
 
 
+def personal_rules_above(work: Path) -> list[Path]:
+    """Instruction files a session run in ``work`` would pick up.
+
+    Claude Code reads project instructions from the working directory and all
+    its parents. A work folder under the home folder therefore loads the
+    user's own ~/.claude rules as if they were the project's, whatever
+    --setting-sources says, and every setup inherits them.
+    """
+    names = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules")
+    return [p / n for p in (work, *work.parents) for n in names if (p / n).exists()]
+
+
 def _prepare(arm: str, root: Path, work: Path) -> None:
     """Install one arm's setup in a fresh copy of the repo."""
     if arm == "cgh":
@@ -283,12 +296,13 @@ def _prepare(arm: str, root: Path, work: Path) -> None:
         )
 
 
-def claude_command(claude: str, arm: str, task: str, model: str, cap: float):
+def claude_command(claude: str, arm: str, prompt: str, model: str, cap: float):
     """The headless call. Only the project's own settings are loaded, so the
-    user's CLAUDE.md, hooks and MCP servers cannot leak into any arm."""
+    user's hooks, permissions and MCP servers stay out of every arm. Rules are
+    another matter: personal_rules_above guards those."""
     mcp = ".mcp.json" if arm == "cgh" else '{"mcpServers":{}}'
     return [
-        claude, "-p", PROMPTS[task], "--model", model,
+        claude, "-p", prompt, "--model", model,
         "--output-format", "stream-json", "--verbose",
         "--setting-sources", "project,local",
         "--strict-mcp-config", "--mcp-config", mcp,
@@ -297,15 +311,10 @@ def claude_command(claude: str, arm: str, task: str, model: str, cap: float):
     ]  # fmt: skip
 
 
-def run_one(
-    arm: str, task: str, n: int, base: Path, work: Path, opts: argparse.Namespace
+def _session(
+    name: str, arm: str, prompt: str, base: Path, work: Path, opts: argparse.Namespace
 ) -> dict[str, Any]:
-    """Run and grade one session, or reuse it when it already succeeded."""
-    name = f"{task}_{arm}_{n}"
-    saved = work / f"{name}.json"
-    if saved.is_file():
-        print(f"  {name}: already done")
-        return json.loads(saved.read_text(encoding="utf-8"))
+    """Run one headless session in a fresh copy of the repo, read its log."""
     root, log = work / name, work / f"{name}.jsonl"
     shutil.rmtree(root, ignore_errors=True)
     shutil.copytree(base, root, symlinks=True)
@@ -319,7 +328,7 @@ def run_one(
     try:
         with open(log, "w", encoding="utf-8") as out:
             subprocess.run(
-                claude_command(opts.claude, arm, task, opts.model, opts.cap),
+                claude_command(opts.claude, arm, prompt, opts.model, opts.cap),
                 cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=out,
                 stderr=subprocess.DEVNULL, timeout=opts.timeout, check=False,
             )  # fmt: skip
@@ -334,7 +343,20 @@ def run_one(
     # A server that never came up would make this arm a second control.
     if arm == "cgh" and row["mcp"].get("cgh") in (None, "failed", "needs-auth"):
         raise TaskBenchError(f"{name}: the cgh server did not start ({row['mcp']})")
-    row["found"], row["expected"] = grade(task, root, base, row.pop("answer"))
+    return row
+
+
+def run_one(
+    arm: str, task: str, n: int, base: Path, work: Path, opts: argparse.Namespace
+) -> dict[str, Any]:
+    """Run and grade one session, or reuse it when it already succeeded."""
+    name = f"{task}_{arm}_{n}"
+    saved = work / f"{name}.json"
+    if saved.is_file():
+        print(f"  {name}: already done")
+        return json.loads(saved.read_text(encoding="utf-8"))
+    row = _session(name, arm, PROMPTS[task], base, work, opts)
+    row["found"], row["expected"] = grade(task, work / name, base, row.pop("answer"))
     row.update(task=task, arm=arm, run=n)
     saved.write_text(json.dumps(row, indent=2), encoding="utf-8")
     print(
@@ -342,6 +364,18 @@ def run_one(
         f"{row['found']}/{row['expected']}"
     )
     return row
+
+
+def warm_up(arms: list[str], base: Path, work: Path, opts: argparse.Namespace) -> float:
+    """One short session per setup, left out of the results: the first
+    session of a setup pays to put its instructions in the prompt cache, and
+    whichever task came first would carry that cost. Returns what it cost."""
+    return sum(
+        _session(f"warmup_{arm}", arm, "Reply with the word ok.", base, work, opts)[
+            "usd"
+        ]
+        for arm in arms
+    )
 
 
 def report(rows: list[dict[str, Any]]) -> str:
@@ -382,8 +416,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--work",
         type=Path,
-        # Outside this repo, so no parent CLAUDE.md or index reaches a run.
-        default=Path.home() / ".cache" / "cgh-bench" / "agent-tasks",
+        # Not under the home folder: see personal_rules_above.
+        default=Path(tempfile.gettempdir()) / "cgh-bench-agent-tasks",
     )
     ap.add_argument("--yes", action="store_true", help="spend the money")
     opts = ap.parse_args(argv)
@@ -393,9 +427,9 @@ def main(argv: list[str] | None = None) -> int:
 
     total = len(arms) * len(tasks) * opts.runs
     print(
-        f"{total} Claude Code sessions with {opts.model}, about "
+        f"{total} graded Claude Code sessions with {opts.model}, about "
         f"${total * _USD_PER_SESSION:.0f}, never more than ${total * opts.cap:.0f} "
-        "without the routing setup's own calls."
+        f"without the routing setup's own calls, plus {len(arms)} short warm-ups."
     )
     if not opts.yes:
         print("Nothing was run. Add --yes to start.")
@@ -409,8 +443,14 @@ def main(argv: list[str] | None = None) -> int:
             if not shutil.which(tool):
                 raise TaskBenchError(f"{tool} is not on the PATH")
         work = opts.work.expanduser().resolve()
+        if leaks := personal_rules_above(work):
+            raise TaskBenchError(
+                f"{leaks[0]} would reach every session. Pass a --work folder "
+                "with no CLAUDE.md or .claude rules above it"
+            )
         work.mkdir(parents=True, exist_ok=True)
         base = _checkout(REQUESTS_URL, REQUESTS_SHA, work / "base")
+        warm_usd = warm_up(arms, base, work, opts)
         rows = []
         for n in range(1, opts.runs + 1):
             for task in tasks:
@@ -426,11 +466,15 @@ def main(argv: list[str] | None = None) -> int:
         "requests_sha": REQUESTS_SHA,
         "claude": _run([opts.claude, "--version"], work).stdout.strip(),
         "cgh": _run(["cgh", "--version"], work).stdout.strip() if "cgh" in arms else "",
+        "warm_up_usd": warm_usd,
         "sessions": rows,
     }
     out = work / "summary.json"
     out.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print(f"\n{report(rows)}\n\nTotal: ${sum(r['usd'] for r in rows):.2f}. Data: {out}")
+    print(
+        f"\n{report(rows)}\n\nTotal: ${sum(r['usd'] for r in rows):.2f}, and "
+        f"${warm_usd:.2f} of warm-up. Data: {out}"
+    )
     return 0
 
 

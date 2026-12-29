@@ -215,15 +215,13 @@ def test_file_summary_of_a_huge_file_stays_under_the_cap(insight_tools):
     out = json.loads(raw)
     assert out["truncated"] is True and out["dropped"] > 0
     assert out["symbols_total"] == 180
-    assert out["dropped"] == 180 - len(out["functions"])
-    first_cut = 4 * len(out["functions"]) + 1
-    assert f"start at line {first_cut} or later" in out["hint"]
+    shown = out["outline"][""].split(", ")
+    assert out["dropped"] == 180 - len(shown)
+    assert f"start at line {4 * len(shown) + 1} or later" in out["hint"]
     assert "symbol_lookup" in out["hint"]
     # Docstrings go before any symbol: the ones shown keep no doc.
-    assert all("doc" not in f for f in out["functions"])
-    assert out["functions"][0]["name"] == "function_number_0"
-    # No federated child: rows carry no scope tag.
-    assert "scope" not in out["functions"][0]
+    assert shown[0] == "function_number_0 1-3"
+    assert "functions" not in out and "classes" not in out
 
 
 def test_search_symbols_limit_counts_all_kinds(insight_tools):
@@ -290,3 +288,62 @@ def test_file_summary_without_docstrings_carries_no_doc_key(insight_tools):
 
     out = json.loads(_register("insight")["file_summary"](str(src)))
     assert out["functions"] == [{"name": "bare", "lines": "1-2"}]
+
+
+def test_file_summary_of_a_40_kb_module_lists_every_method(insight_tools):
+    """One object per symbol cut half of such a file at 2 KB, and gave methods
+    of the same name with nothing to tell their classes apart."""
+    root = insight_tools
+    body = "        # filler line to give the method a body\n" * 15
+    src = root / "module.py"
+    src.write_text(
+        "".join(
+            f"class Handler{c}:\n"
+            + "".join(
+                f'    def step_{m}(self):\n        """Runs step {m}."""\n{body}'
+                "        return 1\n\n"
+                for m in range(10)
+            )
+            for c in range(5)
+        ),
+        encoding="utf-8",
+    )
+    index_file(src, root)
+
+    raw = _register("insight")["file_summary"](str(src))
+    assert len(raw.encode()) <= FILE_SUMMARY_MAX_BYTES
+    out = json.loads(raw)
+    assert "dropped" not in out
+    assert [owner.split()[0] for owner in out["outline"]] == [
+        f"Handler{c}" for c in range(5)
+    ]
+    for methods in out["outline"].values():
+        names = [m.split()[0] for m in methods.split(", ")]
+        assert names == [f"step_{m}" for m in range(10)]
+
+
+def test_file_summary_of_a_small_file_names_the_class_of_a_method(insight_tools):
+    root = insight_tools
+    src = root / "small.py"
+    src.write_text("class Box:\n    def open(self):\n        return 1\n", "utf-8")
+    index_file(src, root)
+    out = json.loads(_register("insight")["file_summary"](str(src)))
+    assert out["functions"] == [{"name": "Box.open", "lines": "2-3"}]
+
+
+def test_symbol_lookup_takes_the_names_file_summary_gives(insight_tools):
+    root = insight_tools
+    src = root / "pair.py"
+    src.write_text(
+        "class A:\n    def run(self):\n        return 1\n\n\n"
+        "class B:\n    def run(self):\n        return 2\n",
+        encoding="utf-8",
+    )
+    index_file(src, root)
+
+    lookup = _register("query")["symbol_lookup"]
+    out = json.loads(lookup("B.run"))
+    assert out["confidence"] == "high"
+    assert [d["lines"] for d in out["definitions"]] == ["7-8"]
+    assert len(json.loads(lookup("run"))["definitions"]) == 2
+    assert json.loads(lookup("C.run"))["found"] is False

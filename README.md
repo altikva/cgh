@@ -11,7 +11,7 @@
 <p align="center">
   <img src="https://raw.githubusercontent.com/altikva/cgh/develop/assets/img/cgh-graph.png" alt="cgh graph in the browser: the files of the cgh repo as colored dots, linked by their imports, with panels to group, filter and search" width="880">
 </p>
-<p align="center"><sub>The cgh repo drawn by <code>cgh graph</code>, tests hidden. Each dot is a file, each line an import.</sub></p>
+<p align="center"><sub>The cgh repo drawn by <code>cgh graph</code>, tests and files without imports hidden. Each dot is a file, each line an import.</sub></p>
 
 A coding agent finds its way through a project by opening files, one after the other. When the session ends, most of what it learned goes with it, and the next one starts over.
 
@@ -25,7 +25,7 @@ cgh graph                     # open the graph in your browser
 cgh is not a coding agent. It is an MCP server and a CLI that the agent you already use plugs into: Claude Code, Codex, Cursor, Gemini or IBM Bob.
 
 - **A code and document graph.** Files, functions, classes, calls, imports, Terraform resources and Markdown sections are indexed locally. The agent reads the lines it needs instead of whole files. Sibling repos can be federated into one view.
-- **Shared project memory.** Each entry records where it came from: session, branch, commit, PR, files. Every connected agent reads the same store. It survives a `/clear` or a compaction, and it can be exported to another repo.
+- **Shared project memory.** Each entry can say where it came from: the session, the files, the ticket. One promoted to another repo also carries its branch, commit and PR. Every connected agent reads the same store. It survives a `/clear` or a compaction, and it can be exported to another repo.
 - **Gates on what leaves the machine.** Scanner findings (PII, secrets, confidentiality labels) are recorded in the graph, and plugins check them before a file goes to a cloud model.
 
 On code questions, agents take 18 to 40% fewer turns. On a whole ticket the bill stays the same. Both are [measured below](#why-cgh-the-measured-gains).
@@ -47,7 +47,7 @@ Double-click a node to keep only its neighborhood. Here is one function, with th
 | `cgh graph` | the whole repo, interactive |
 | `cgh graph --html graph.html` | the same page, saved to share |
 | `cgh callers is_owner_alive` | the callers as a tree in the terminal, with `file:line` |
-| `cgh export --out graph.graphml` | the graph for Gephi, yEd or Cytoscape |
+| `cgh export --out graph.graphml` | the graph for Gephi, yEd or Cytoscape (run `cgh stop` first if an agent is connected) |
 
 The function view keeps the 400 most connected functions by default, so a large repo can hide some callers. Raise it with `--max-symbols` (the image above shows them all). `cgh callers` and your agent always query the full graph.
 

@@ -120,7 +120,8 @@ reindex_on_start = true
 
 [tools]
 # Which MCP tools tools/list shows: "all" (default) or "core".
-# Hidden tools stay callable by name.
+# A hidden tool still answers a direct call, but Claude Code only calls
+# the tools it was shown.
 # expose = "all"
 # extra = ["find_callees", "impact_report"]
 
@@ -312,6 +313,21 @@ Ten tools only serve `cgh` commands and `"auto"` leaves them out:
 `"auto"` knows Claude Code by the name it gives when it connects, exactly
 `claude-code` in any case. Every other name, or none, gets the core set. If your
 client has a tool search of its own, set `expose = "all"` to show it every tool.
+
+What each client sends, seen on 2026-12-30:
+
+| Client | Version | Name |
+|---|---|---|
+| Claude Code, command line | 2.1.358 | `claude-code` |
+| Claude Agent SDK for Python | 0.2.205 | `claude-code` |
+| Claude Code started as its VS Code extension starts it | 2.1.358 | `claude-code` |
+
+The last one was the command line with the extension's
+`CLAUDE_CODE_ENTRYPOINT=claude-vscode`, not the extension in an editor.
+
+Claude Code refuses a tool missing from its list without asking the server. A
+hidden tool therefore stays callable for scripts and `cgh` commands, but not for
+Claude Code: name it in `extra` first.
 
 Some MCP clients load the schema of every listed tool into the model's
 context, and so does Claude Code when its tool search is off. `expose = "core"`

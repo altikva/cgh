@@ -42,7 +42,7 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   the command line or a person more than an agent (`architecture_report`,
   `communities`, `impact_report`, `indexed_files`, `live_graph_stats`,
   `packages`, `pr_overlap`, `rationale`, `shared_types`, `visualize_graph`).
-  They are left out of the list an agent gets and still answer when called.
+  They are left out of the list an agent gets and still answer a script or a `cgh` command.
   Name one in `[tools] extra`, or set `expose = "all"`, to list it.
 - **Claude Code loads 19 tools upfront.** `semantic_search`, `find_callees`,
   `domain_map` and `tests_for` are found through tool search when needed.
@@ -151,6 +151,11 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 - **An owner whose background index fails says so.** Only some errors were
   logged: a DuckDB one ended the thread in silence, with an empty graph and
   nothing to explain it. The log now gives the reason (#673).
+- **A client that connects without `initialize` keeps its name.** Since MCP
+  2026-07-28 the name comes with each message, and Claude Code already sends
+  such a message first. cgh only read `initialize`, so `expose = "auto"` would
+  have shown it the core set once the server library answers that message
+  (#685).
 
 ## [0.21.1] - 2026-12-19
 

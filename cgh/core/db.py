@@ -291,6 +291,9 @@ def first_build(repo_root: str | Path | None = None) -> Iterator[bool]:
     The SQLite graph is a nameless temporary database, which SQLite keeps in
     memory, spills to disk when large and removes on close. A build stopped by
     an exception still copies what it indexed; a killed process loses it.
+
+    The caller holds index_lock: it keeps the watcher's writes out until the
+    copy is done.
     """
     key = _cache_key(repo_root)
     target = get_connection(repo_root)

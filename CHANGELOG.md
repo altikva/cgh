@@ -51,7 +51,7 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   carries `hidden`, the count, and names `session_reset`. After a compaction,
   the SessionStart hook resets the session by itself: the agent no longer has
   that content, so it must be able to get it again.
-- **The first index is 4 to 7 times faster on DuckDB.** Indexing issues dozens
+- **The first index is 5 to 7 times faster on DuckDB.** Indexing issues dozens
   of small statements per file, and DuckDB spends about a millisecond planning
   each one. A first index now builds the graph in a temporary SQLite database
   and copies it over in one transaction, with the same rows. Later indexes
@@ -129,6 +129,9 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   running owner.** Given a path relative to the repo, both ended on a
   `TypeError` when the CLI opened the graph itself. The graph page suggests the
   first one under "From the terminal".
+- **An owner whose background index fails says so.** Only some errors were
+  logged: a DuckDB one ended the thread in silence, with an empty graph and
+  nothing to explain it. The log now gives the reason (#673).
 
 ## [0.21.1] - 2026-12-19
 

@@ -477,6 +477,31 @@ def main() -> None:
     sys.exit(proxy_main(root=args.root, watch=args.watch, reindex=args.reindex))
 
 
+def _startup_reindex(root: Path) -> None:
+    """The owner's background index. It ends with a log line whatever happens:
+    in a thread, an exception would otherwise vanish and leave an owner that
+    answers from an empty graph with nothing to say why.
+
+    Incremental, not a full index: a store that is already indexed only needs
+    the files that changed while no owner was watching. incremental_reindex
+    falls back to a full index by itself when there is nothing to compare
+    against (no index yet, a moved root). Every owner start used to re-parse the
+    whole repo, which with a dozen worktrees owners running at once saturated
+    the machine. When another index of this repo is already running (init, a CLI
+    index), the lock raises IndexBusy and this one is skipped.
+    """
+    from cgh.indexer import incremental_reindex
+
+    _log.info("indexing %s ...", root)
+    try:
+        stats = incremental_reindex(root)
+        _log.info("done: %s", stats)
+    except RuntimeError as exc:
+        _log.warning("reindex skipped: %s", exc)
+    except Exception as exc:
+        _log.error("reindex failed, the graph may be empty or stale: %s", exc)
+
+
 def _startup_index_needed(root, reindex: bool) -> bool:
     """Whether the owner indexes on start: on --reindex, whenever the store
     records no completed scan, and when that scan used an older graph format.
@@ -607,30 +632,12 @@ def owner_main(
     if _startup_index_needed(_root, reindex):
         import threading as _th_startup
 
-        from cgh.indexer import incremental_reindex
-
-        def _bg_reindex() -> None:
-            # Incremental, not a full index: a store that is already indexed
-            # only needs the files that changed while no owner was watching.
-            # incremental_reindex falls back to a full index by itself when
-            # there is nothing to compare against (no index yet, a moved root).
-            # Every owner start used to re-parse the whole repo, which with a
-            # dozen worktrees owners running at once saturated the machine.
-            # When another index of this repo is already running (init, a
-            # CLI index), the lock raises IndexBusy and this one is skipped.
-            _log.info("indexing %s ...", _root)
-            try:
-                stats = incremental_reindex(_root)
-                _log.info("done: %s", stats)
-            except RuntimeError as exc:
-                _log.warning("reindex skipped: %s", exc)
-
         # Run in the background so the owner publishes its port and answers
         # the MCP initialize handshake immediately. A large repo's reindex
         # would otherwise block startup past the client's ~30s timeout
         # (the reported "failed to restart cgh mcp"). Queries hit the
         # existing graph until the reindex catches up, same as the watcher.
-        _th_startup.Thread(target=_bg_reindex, daemon=True).start()
+        _th_startup.Thread(target=_startup_reindex, args=(_root,), daemon=True).start()
 
     if watch:
         from cgh.state.watcher import start_watcher

@@ -218,7 +218,8 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
     not written again.
 
   A file cgh cannot add to is left alone and named: UTF-16 for the first two,
-  and for `config.toml` anything but UTF-8 without a byte order mark.
+  and for `config.toml` anything but UTF-8 without a byte order mark, or a
+  file that is not valid TOML, which used to end `cgh init` on a traceback.
   `cgh ensurepath` then exits 1 and gives the line to add.
 
 ## [0.21.1] - 2026-12-19

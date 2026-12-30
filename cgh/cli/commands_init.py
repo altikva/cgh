@@ -2520,7 +2520,9 @@ def _setup_refresh(root: Path, dry_run: bool = False) -> None:
     ):
         if number:
             totals.append(f"{number} {label}")
-    summary = ", ".join(totals) if changed or len(totals) > 1 else "All up to date"
+    summary = ", ".join(totals)
+    if not changed and len(totals) == 1:
+        summary = "Installed texts are up to date"
     show(summary + (". Nothing was written." if dry_run else "."))
     if changed and in_git_worktree(root):
         show("In this worktree, git does not show changes to files `cgh init` hid.")

@@ -114,6 +114,22 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   Off, answers are unchanged. See "Search by meaning" in docs/MEMORY.md.
 
 ### Fixed
+- **Go calls follow a type that another file declares.** The type of a receiver
+  was known only when the same file declared it. cgh now follows the result of a
+  function, a struct field, an embedded type or a package variable through the
+  other files of the repo, and changing a declaration updates the calls that
+  depend on it. Against the Go compiler on hugo, 97% of the call edges are right,
+  up from 90%, and 98% of the real calls are found, up from 94%. Calls through an
+  interface are not in that count: cgh links them to the methods of that name
+  when there are at most three.
+- **A JavaScript module that is a function links its callers to it.** With
+  `module.exports = createApplication`, a call to `express()` links to
+  `createApplication`, whatever name the caller gives it and through the modules
+  that only pass it on.
+- **More JavaScript imports resolve.** `require('..')` follows the `main` of
+  `package.json`, `./app` is `app.js` and no longer the `app.d.ts` beside it, and
+  `./a.helper` no longer reads `a.js`. On fastify, 68% of the calls are found, up
+  from 41%. Existing indexes are parsed again once.
 - **The JavaScript and TypeScript graph matches the compiler's far more often.**
   Four causes: `require()` was ignored, so a CommonJS repo had no import edge at
   all; `res.send = function () {}` was not a function, so a lookup of `send`

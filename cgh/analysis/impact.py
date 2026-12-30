@@ -345,7 +345,8 @@ def reverse_calls_bfs(
             )
             if len(rows) >= _FANOUT_CAP:
                 truncated = True
-            for row in rows:
+            # DuckDB returns rows in no fixed order.
+            for row in sorted(rows, key=lambda r: str(r.get("src_id") or "")):
                 caller = row.get("src_id") or ""
                 if not caller or caller in seen:
                     continue

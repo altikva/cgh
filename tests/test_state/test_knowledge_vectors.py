@@ -204,8 +204,8 @@ def test_no_cached_model_loads_nothing(store, monkeypatch):
 
 
 def test_without_a_model_the_answers_are_the_frozen_ones(store, monkeypatch):
-    """knowledge_eval_baseline.json was written by the code that had no meaning
-    search, on the same notes."""
+    """knowledge_eval_baseline.json holds the answers of word search alone, on
+    the same notes."""
     monkeypatch.setenv(kv.ENV_VAR, "0.5")
     monkeypatch.syspath_prepend(str(HERE))
     from knowledge_eval_set import NOTES

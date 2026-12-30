@@ -558,8 +558,9 @@ over MCP. Tool calls run server-side; only their capped answer costs tokens.
 - Tooling fails (a wedged process, a held lock, a stale token): first
   `knowledge_search("papercut <symptom>")`; once fixed, record it with
   `knowledge_record(kind="gotcha", tags="papercut, <tool>")`.
-- After a compaction or at session start: `resume()` reloads the last
-  session's decisions and knowledge.
+- After a compaction, or at session start unless the cgh header there says it
+  is not needed: `resume()` reloads the last session's decisions and
+  knowledge.
 
 Details, loaded when the situation arises: the `cgh-use-cgh`
 (navigation, federation), `cgh-use-memory` (preferences, plans, knowledge),

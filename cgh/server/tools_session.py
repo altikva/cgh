@@ -591,7 +591,8 @@ def register(mcp) -> None:
         section: str = "",
     ) -> str:
         """
-        Call once at session start or after a context clear. Returns the standing
+        Call after a context clear, and once at session start unless the cgh
+        header there says it is not needed. Returns the standing
         instructions (follow them; read in full any marked clipped before
         acting), the last session's goal and next step (continue from it only
         when `own` is true), and known dead ends (do not retry them). Pass

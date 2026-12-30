@@ -262,6 +262,18 @@ class TestLifecycleHooks:
         assert kinds == ["standing instruction"] * 6 + ["decision"] * 3 + ["gotcha"]
         assert lines[-1].endswith("Close the pool")
 
+    def test_the_header_asks_for_resume_only_when_needed(
+        self, repo, monkeypatch, capsys
+    ):
+        from cgh.cli.commands_session import print_resume_header
+
+        knowledge_record("Use argon2", "x", kind="decision", repo_root=repo)
+        print_resume_header(repo, {})
+        assert "only to continue earlier work" in capsys.readouterr().out
+        knowledge_record("Rule", "x", kind="standing_instruction", repo_root=repo)
+        print_resume_header(repo, {})
+        assert "before re-deriving anything" in capsys.readouterr().out
+
     def test_hook_resume_header_nudges_after_compact(self, repo, monkeypatch, capsys):
         from cgh.cli.commands_session import cmd_hook_resume_header
 

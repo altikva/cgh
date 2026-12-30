@@ -30,6 +30,48 @@ that connects:
 - What Claude learns in the morning, Gemini knows in the afternoon:
   writes go through cgh, agent-native memories are indexed read-only.
 
+## Search by meaning
+
+`knowledge_search` matches words. It can also compare meanings, with the neural
+embedder of `cgh semantic`, and merge both rankings. This is **off by default**:
+no similarity threshold has been measured on the model yet.
+
+To try it, install the `neural` extra, have the model cached on the machine
+(cgh never downloads it for a knowledge search), and give the server a
+threshold: `CGH_KNOWLEDGE_SEMANTIC=0.7`. `CGH_KNOWLEDGE_SEMANTIC=off` turns it
+off, whatever the default becomes. With it off, or without a cached model, the
+answers are exactly those of the word search.
+
+When it is on:
+
+- Only this repo's notes, only in the `knowledge_search` tool. Shared and
+  federated stores, `resume`, `decide`, `check_action` and the `cgh` commands
+  keep matching words.
+- Both rankings are merged by reciprocal rank, then outcomes and age apply on
+  top. A dead end or a corrected entry is never brought or lifted by its
+  meaning, and a superseded entry never comes back.
+- A hit that is there, or graded higher, because of its meaning carries
+  `match: "meaning"`; the three closest count as `medium` confidence.
+- Vectors are computed at search time and kept in the `knowledge_vec` table of
+  `.cgh/call_log.db`, redone when a note's text or the model changes.
+- A search waits two seconds for the model at most, then answers by words.
+  Notes are encoded in small batches and each batch is kept, so a large store
+  catches up over a few searches. Meaning is used only once every note searched
+  has a vector: a half-encoded store would favour the notes already done.
+- The model is `bge-small-en-v1.5`, trained on English: expect little from it on
+  French.
+
+The model cache is `FASTEMBED_CACHE_PATH`, by default a folder in the system's
+temporary directory, which the system may empty. The search then goes back to
+words.
+
+To measure it on the invented question set, from a checkout:
+`HF_HUB_OFFLINE=1 uv run --extra neural python tests/test_state/measure_knowledge_recall.py`.
+It chooses a threshold on one half of the set and judges it on the other: more
+English questions found than by words, not one French question fewer in total,
+and at most 2 of the 20 off-topic questions answered by meaning. It prints the
+counts per family and names every question lost, even when the totals pass.
+
 ## Shared knowledge across the fleet
 
 Each repo's knowledge store is its own, but a repo also reads the shared stores

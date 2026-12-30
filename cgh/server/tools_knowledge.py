@@ -595,6 +595,7 @@ def register(mcp) -> None:
         knowledge_list(entry_id=<id>).
         """
         from cgh.state import knowledge_recall as _kr
+        from cgh.state import knowledge_vectors as _kv
         from cgh.state.call_log import is_shared_namespace, record_recall_outcome
         from cgh.state.call_log import knowledge_search as _search
 
@@ -682,6 +683,15 @@ def register(mcp) -> None:
                         row["scope"] = child.name
                         hits.append(_grade(row))
             hits = _dedup_by_origin(hits)
+        if not (ns and is_shared_namespace(ns)):
+            hits += _kv.extra_hits(
+                query,
+                hits,
+                limit,
+                repo_root=root,
+                kind=kind or None,
+                namespace=ns or None,
+            )
         grades = [h.get("confidence") for h in hits]
         best = next((g for g in _kr.CONFIDENCE_ORDER if g in grades), None)
         payload: dict = {

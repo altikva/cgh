@@ -343,6 +343,8 @@ def shape_hits(hits: list[dict]) -> bool:
             brief["scope"] = h["scope"]
         if "namespace" in h:
             brief["namespace"] = h["namespace"]
+        if h.get("match"):
+            brief["match"] = h["match"]
         if h.get("local_copy"):
             brief["local_copy"] = True
         if h.get("untrusted"):

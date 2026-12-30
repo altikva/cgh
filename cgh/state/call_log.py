@@ -1382,6 +1382,35 @@ def knowledge_search(
     return _cap_weak(hits, limit, recall)
 
 
+def knowledge_db_path(repo_root: str | Path | None = None) -> Path:
+    """The file of the repo's knowledge store, its schema in place."""
+    _get_conn(repo_root)
+    return Path(_cache_key(repo_root)) / _DB_DIR / _LOG_FILE
+
+
+@_locked
+def knowledge_live_entries(
+    ids: list[int], repo_root: str | Path | None = None
+) -> list[dict]:
+    """These entries in the given order, without the ones superseded, or rated
+    a dead end or corrected, a verdict that has faded included."""
+    conn = _get_conn(repo_root)
+    scores, _files = _outcome_scores(conn, time.time(), _half_life_days(repo_root))
+    out = []
+    for entry_id in ids:
+        score = scores.get(entry_id)
+        if score and (score.status in ("dead_end", "corrected") or score.score < 0):
+            continue
+        row = conn.execute(
+            f"SELECT {_k_cols()} FROM knowledge WHERE id = ? AND superseded_by IS NULL",
+            (entry_id,),
+        ).fetchone()
+        if row:
+            out.append(_knowledge_row_to_dict(row))
+    _attach_outcomes(out, scores)
+    return out
+
+
 # Most weak (low confidence) hits a recall search returns when it found
 # nothing better: enough to show what is close, few enough to stay cheap.
 _WEAK_HITS = 3
@@ -2138,6 +2167,10 @@ def knowledge_forget(
     conn.execute("DELETE FROM knowledge WHERE id = ?", (entry_id,))
     conn.execute("DELETE FROM knowledge_outcome WHERE entry_id = ?", (entry_id,))
     conn.execute("DELETE FROM knowledge_usage WHERE entry_id = ?", (entry_id,))
+    try:
+        conn.execute("DELETE FROM knowledge_vec WHERE entry_id = ?", (entry_id,))
+    except sqlite3.OperationalError:
+        pass  # no vector was ever written in this store
     conn.commit()
     return True
 

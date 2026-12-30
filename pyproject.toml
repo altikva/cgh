@@ -164,6 +164,8 @@ cgh = [
     "viz/*.js",
     "skills/*/SKILL.md",
     "skills/*/*.md",
+    # The hashes `cgh setup refresh` recognises cgh's own older texts by.
+    "integrations/released_texts.json",
     # Bundled examples, shipped in the wheel so `cgh examples install` works
     # with no git checkout and no network.
     "examples/**/*",

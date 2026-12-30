@@ -113,8 +113,8 @@ def _splice(
     ending of the block, that of ``data`` when None."""
     if b"\0" in data or data.startswith(_WIDE_BOMS):
         raise _Skip("it is not in an encoding cgh can add text to (UTF-16?)")
-    starts, ends = _marks(data, start), _marks(data, end)
-    if not starts and not ends:
+    span = _span(data, start, end)
+    if span is None:
         if block is None or header is None:
             return None
         newline = newline or _newline(data)
@@ -123,12 +123,42 @@ def _splice(
         tail = data.removeprefix(_BOM).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
         missing = 0 if not tail or tail.endswith(b"\n\n") else 2 - tail.endswith(b"\n")
         return data + newline * missing + block.encode().replace(b"\n", newline)
-    if len(starts) != 1 or len(ends) != 1 or starts[0].start() > ends[0].start():
-        raise _Skip(f"it does not hold exactly one pair of {start} and {end}")
-    before, after = data[: starts[0].start()], data[ends[0].end() :]
+    before, after = data[: span[0]], data[span[1] :]
     around = before + after
     newline = newline or _newline(around if re.search(rb"[\r\n]", around) else data)
     return before + (block or "").encode().replace(b"\n", newline) + after
+
+
+def read_block(data: bytes, start: str, end: str) -> bytes | None:
+    """The block ``edit_block`` would replace in ``data``, marks included, or
+    None without one. ValueError when the marks are not exactly one pair."""
+    try:
+        span = _span(data, start, end)
+    except _Skip as why:
+        raise ValueError(str(why)) from None
+    return None if span is None else data[span[0] : span[1]]
+
+
+def _span(data: bytes, start: str, end: str) -> tuple[int, int] | None:
+    """Where the block of ``data`` begins and ends, None without any mark."""
+    starts, ends = _marks(data, start), _marks(data, end)
+    if not starts and not ends:
+        return None
+    if len(starts) != 1 or len(ends) != 1 or starts[0].start() > ends[0].start():
+        raise _Skip(f"it does not hold exactly one pair of {start} and {end}")
+    return starts[0].start(), ends[0].end()
+
+
+def replace_file(target: Path, old: bytes, new: bytes) -> bool:
+    """Swap ``target`` for a file holding ``new`` in the line endings of
+    ``old``, with the same mode. False, and nothing written, when it no longer
+    holds ``old``."""
+    try:
+        with naming_path(target):
+            _replace(target, old, new.replace(b"\n", _newline(old)))
+    except _Skip:
+        return False
+    return True
 
 
 def _marks(data: bytes, mark: str) -> list[re.Match[bytes]]:

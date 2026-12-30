@@ -97,6 +97,16 @@ STOPWORDS: frozenset[str] = _wordset(
     "faire alors encore deja meme qu c n s j m t ca rien jamais toujours",
 )
 
+# The article and the question words STOPWORDS does not hold, folded. They are
+# dropped too, unless the query holds nothing else: "the" alone is still looked
+# up. "comment" stays out: in English it can be what a note is about.
+QUESTION_WORDS: frozenset[str] = _wordset(
+    # English
+    "the many much whom whose",
+    # French
+    "quel quelle quels quelles lequel laquelle lesquels lesquelles combien pourquoi",
+)
+
 # Words that say what kind of note is wanted rather than what it is about.
 # They stay in the FTS expression but only count toward confidence when the
 # query holds nothing else. "codegraph" is the former name of cgh, still found
@@ -134,8 +144,9 @@ def fold(text: str) -> str:
 
 def words(text: str) -> list[str]:
     """The folded words of ``text``, in order, stopwords and one-letter
-    words dropped."""
-    return [w for w in _WORD.findall(fold(text)) if len(w) > 1 and w not in STOPWORDS]
+    words dropped. QUESTION_WORDS are kept only when nothing else is left."""
+    kept = [w for w in _WORD.findall(fold(text)) if len(w) > 1 and w not in STOPWORDS]
+    return [w for w in kept if w not in QUESTION_WORDS] or kept
 
 
 def stem(word: str) -> str:

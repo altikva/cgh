@@ -153,6 +153,11 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   before the rename carry that name, so a question with it brought them back even
   when they shared no other word with it. Like "cgh", it only counts when the
   question holds nothing else.
+- **`knowledge_search` no longer counts "the" or "quel" as words to find.** A
+  note gained a point for holding "the", and a right one without it lost one.
+  "many", "much", "whose", "whom", "combien", "pourquoi" and the forms of "quel"
+  and "lequel" are left out too, unless the question holds nothing else. `decide`
+  grades notes the same way (#680).
 - **`knowledge_search` without a question no longer says that nothing is
   recorded.** It points to `knowledge_list` (#683).
 - **Claude Code sees every cgh tool again.** `[tools] expose = "auto"` lists the

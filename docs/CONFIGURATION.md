@@ -301,11 +301,12 @@ module_sources = { "git::https://github.com/altikva/gcp-modules" = "../gcp-modul
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `expose` | `str` | `"all"` | `"all"` lists every MCP tool in `tools/list`. `"core"` lists the core set, the names in `extra`, and every plugin tool. |
-| `extra` | `list[str]` | `[]` | Tool names added to the listed set when `expose = "core"`. |
+| `expose` | `str` | `"auto"` | `"auto"` lists every tool to Claude Code, which loads the core set and finds the rest through tool search, and only the core set to any other client. `"all"` lists every MCP tool in `tools/list`. `"core"` lists the core set, the names in `extra`, and every plugin tool. |
+| `extra` | `list[str]` | `[]` | Tool names added to the listed set when only the core set is. |
 
 Some MCP clients load the schema of every listed tool into the model's
-context. `expose = "core"` keeps that list short:
+context, and so does Claude Code when its tool search is off. `expose = "core"`
+keeps that list short:
 
 ```toml
 [tools]
@@ -314,9 +315,11 @@ extra = ["find_callees", "impact_of"]
 ```
 
 The core set is `pattern_search`, `symbol_lookup`, `search_symbols`,
-`file_summary`, `tests_for`, `find_callers`, `endpoints`,
-`context_for_task`, `knowledge_record`, `knowledge_search`, `checkpoint`,
-`compact_session`, `resume`, `scan_status` and `file_at_ref`.
+`semantic_search`, `fts_search`, `file_summary`, `find_callers`,
+`find_callees`, `endpoints`, `domain_map`, `search_docs`, `doc_outline`,
+`context_for_task`, `knowledge_record`, `knowledge_search`, `knowledge_list`,
+`check_action`, `checkpoint`, `compact_session`, `resume`, `scan_status`,
+`file_at_ref`, `read_lines` and `tests_for`.
 
 - Only `tools/list` is narrowed. A hidden tool still answers `tools/call`
   by name, so hooks (which call `incremental_reindex` and others over

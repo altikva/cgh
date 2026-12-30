@@ -9,6 +9,13 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 ## [Unreleased]
 
 ### Fixed
+- **Claude Code sees every cgh tool again.** `[tools] expose = "auto"` lists the
+  core set to most clients and everything to Claude Code, which finds the rest
+  through tool search. The owner could not tell which client was asking: the name
+  comes with `initialize` and its HTTP keeps no session. So Claude Code got the
+  24 core tools only, while the guide sent it to `impact_report`,
+  `memory_search` or `incremental_reindex`. The proxy now repeats the client's
+  name on each request.
 - **`file_summary` fits a large module in its 2 KB, and says whose method is
   whose.** On a 40 KB module it gave 26 of 48 symbols, with four `__init__` and
   nothing to tell them apart, so an agent went back to the file. When one

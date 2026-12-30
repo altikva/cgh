@@ -59,12 +59,14 @@ class _HeaderOwner(http.server.ThreadingHTTPServer):
 
     def __init__(self) -> None:
         self.origins: list[str | None] = []
+        self.clients: list[str | None] = []
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
                 owner.origins.append(self.headers.get(call_log.ORIGIN_HEADER))
+                owner.clients.append(self.headers.get(ipc.CLIENT_HEADER))
                 body = json.dumps(
                     {
                         "jsonrpc": "2.0",
@@ -104,6 +106,26 @@ def test_stdio_proxy_announces_agent(monkeypatch, header_owner):
     monkeypatch.setenv(call_log.ORIGIN_ENV, "hook")
     assert ipc.proxy_stdio_to_http(header_owner.server_address[1]) == 0
     assert header_owner.origins == ["agent"]
+
+
+def test_stdio_proxy_repeats_the_client_name(monkeypatch, header_owner):
+    # The owner is stateless: after initialize, only the proxy still knows it.
+    def initialize(name):
+        params = {"clientInfo": {"name": name, "version": "1"}}
+        return {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": params}
+
+    sent = [_TOOL_CALL, initialize("claude-code\r\nX-Evil: é"), _TOOL_CALL]
+    lines = "".join(json.dumps(m) + "\n" for m in sent)
+    monkeypatch.setattr("sys.stdin", io.StringIO(lines))
+    monkeypatch.setattr("sys.stdout", io.StringIO())
+    assert ipc.proxy_stdio_to_http(header_owner.server_address[1]) == 0
+    assert header_owner.clients == [None, "claude-codeX-Evil:", "claude-codeX-Evil:"]
+
+
+@pytest.mark.parametrize("params", [None, [], {}, {"clientInfo": {"name": 3}}])
+def test_a_client_without_a_usable_name_is_not_announced(params):
+    line = json.dumps({"method": "initialize", "params": params})
+    assert ipc._client_name_of(line) is None
 
 
 def test_cli_client_announces_cli(tmp_path, header_owner):

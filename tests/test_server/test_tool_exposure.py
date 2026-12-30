@@ -171,6 +171,30 @@ def test_default_auto_lists_every_real_tool_for_claude(tmp_path, monkeypatch):
     assert names >= CORE_TOOLS  # every core name is a real tool
 
 
+@pytest.mark.parametrize(
+    ("client_name", "sees_the_tail"),
+    [("claude-code", True), ("cursor", False), (None, False)],
+)
+def test_auto_reads_the_client_from_the_proxy_header(
+    tmp_path, monkeypatch, client_name, sees_the_tail
+):
+    """Through the owner's stateless HTTP the session never saw initialize, so
+    the name comes from the header the proxy adds."""
+    import fastmcp.server.dependencies as deps
+    from starlette.requests import Request
+
+    from cgh.state.ipc import CLIENT_HEADER
+
+    name = (
+        [(CLIENT_HEADER.lower().encode(), client_name.encode())] if client_name else []
+    )
+    request = Request({"type": "http", "headers": name})
+    monkeypatch.setattr(deps, "get_http_request", lambda: request)
+    server, _ = _server(tmp_path)
+    listed = asyncio.run(_list(server))
+    assert ("incremental_reindex" in listed) is sees_the_tail
+
+
 def test_core_lists_core_extra_and_plugin(tmp_path):
     # pattern_search, symbol_lookup and find_callees are core; incremental_reindex
     # is not, so it only shows up because it is named in extra; codegen_pick is a

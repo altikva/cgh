@@ -14,7 +14,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import time
 from argparse import Namespace
 from pathlib import Path
 
@@ -405,20 +404,34 @@ class TestTellingThePerson:
         monkeypatch.setattr(text_refresh, "RELEASED", tmp_path / "gone.json")
         assert header() == ""
 
-    def test_the_time_it_adds(self, tmp_path):
+    def test_a_session_start_reads_each_text_once(self, tmp_path, monkeypatch):
         from cgh.integrations.text_refresh import session_line
 
+        root, read, reads = tmp_path.resolve(), Path.read_bytes, []
+
+        def counted(path):
+            if path.is_relative_to(root):
+                reads.append(path.relative_to(root).as_posix())
+            return read(path)
+
+        put(tmp_path, "src/app.py", "x = 1\n")
+        put(tmp_path, ".claude/skills/mine/SKILL.md", "mine")
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_bytes", counted)
+            assert session_line(tmp_path) == ""
+        assert reads == []
+
+        others = snapshot(tmp_path).keys()
         for tool in ("codex", "gemini", "cursor", "bob"):
             installer.install_usage_guidelines(tmp_path, tool)
         installer.install_for_tools(
             tmp_path, ["claude", "cursor", "codex", "gemini", "bob"]
         )
-        times = []
-        for _ in range(10):
-            start = time.perf_counter()
+        texts = snapshot(tmp_path).keys() - others
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_bytes", counted)
             assert session_line(tmp_path) == ""
-            times.append(time.perf_counter() - start)
-        assert min(times) < 0.020
+        assert sorted(reads) == sorted(texts)
 
     def test_doctor_names_the_old_texts_of_every_client(self, tmp_path, capsys):
         from cgh.cli.commands_monitor import cmd_doctor

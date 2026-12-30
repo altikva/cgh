@@ -149,6 +149,10 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   `cgh setup migrate` and `cgh doctor`, and the 0.19 upgrade guide with its
   script, said "cgh to cgh" instead of "codegraph to cgh". The rename itself was
   not affected.
+- **`knowledge_search` no longer takes "codegraph" for a subject.** Notes from
+  before the rename carry that name, so a question with it brought them back even
+  when they shared no other word with it. Like "cgh", it only counts when the
+  question holds nothing else.
 - **`knowledge_search` without a question no longer says that nothing is
   recorded.** It points to `knowledge_list` (#683).
 - **Claude Code sees every cgh tool again.** `[tools] expose = "auto"` lists the

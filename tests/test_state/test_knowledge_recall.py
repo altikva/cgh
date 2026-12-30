@@ -153,6 +153,15 @@ def test_generic_words_do_not_count(store):
     assert kr.coverage(items, "papercut lock") == (0, 1)
 
 
+@pytest.mark.parametrize("name", ["cgh", "codegraph"])
+def test_the_name_of_the_tool_is_not_a_subject(name):
+    # Notes from before the rename say codegraph where newer ones say cgh.
+    items = kr.concepts(f"{name} zebra")
+    assert kr.coverage(items, f"{name} lock") == (0, 1)
+    # Alone in the query, it still finds them.
+    assert kr.coverage(kr.concepts(name), f"{name} lock") == (1, 1)
+
+
 def test_body_only_words_weigh_less():
     items = kr.concepts("stale lock")
     assert kr.coverage(items, "stale lock") == (2, 2)

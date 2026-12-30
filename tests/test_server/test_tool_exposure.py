@@ -11,7 +11,7 @@ from fastmcp import Client, FastMCP
 
 from cgh.core import config as config_mod
 from cgh.core.config import load_config
-from cgh.core.tool_exposure import CORE_TOOLS, compute_exposure
+from cgh.core.tool_exposure import CLI_TOOLS, CORE_TOOLS, compute_exposure
 from cgh.server.tool_exposure import (
     ToolExposureMiddleware,
     registered_tool_names,
@@ -159,7 +159,7 @@ def test_default_auto_lists_core_for_other_clients(tmp_path):
 @_needs_client_name
 def test_default_auto_lists_every_real_tool_for_claude(tmp_path, monkeypatch):
     """The real server, with the owner's snapshot taken and no [tools]
-    table: a Claude client sees exactly what is registered."""
+    table: a Claude client sees all but the tools kept for the command line."""
     import cgh.server as srv
 
     monkeypatch.setattr(srv, "_root", tmp_path)
@@ -167,7 +167,8 @@ def test_default_auto_lists_every_real_tool_for_claude(tmp_path, monkeypatch):
     monkeypatch.setattr(srv.tool_exposure, "builtin_names", names)
     monkeypatch.setattr(srv.tool_exposure, "registered_names", names)
     listed = asyncio.run(_list(srv.mcp, client_name="claude-code"))
-    assert listed == names
+    assert names >= CLI_TOOLS
+    assert listed == names - CLI_TOOLS
     assert names >= CORE_TOOLS  # every core name is a real tool
 
 
@@ -193,6 +194,18 @@ def test_auto_reads_the_client_from_the_proxy_header(
     server, _ = _server(tmp_path)
     listed = asyncio.run(_list(server))
     assert ("incremental_reindex" in listed) is sees_the_tail
+
+
+def test_cli_tools_are_listed_only_when_named():
+    names = CORE_TOOLS | CLI_TOOLS | {"incremental_reindex"}
+
+    def listed(expose: str, extra: tuple[str, ...] = ()) -> frozenset[str]:
+        out = compute_exposure(names, names, expose, extra, "claude-code")
+        return frozenset(out.listed)
+
+    assert listed("auto") == names - CLI_TOOLS
+    assert listed("auto", ("communities",)) == (names - CLI_TOOLS) | {"communities"}
+    assert listed("all") == names
 
 
 def test_core_lists_core_extra_and_plugin(tmp_path):

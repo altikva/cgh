@@ -10,7 +10,7 @@ from __future__ import annotations
 
 
 def test_digest_tags_always_carries_the_marker():
-    from cgh.server.tools_knowledge import _digest_tags
+    from cgh.server.tools_session import _digest_tags
 
     assert _digest_tags("") == "compaction,session-digest"
     assert _digest_tags("cards,ondonne") == "cards,ondonne,session-digest"

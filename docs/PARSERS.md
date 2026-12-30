@@ -490,8 +490,8 @@ refs each link to their own version. Within one process a copy is read
 again only when the ref resolves to another commit. A ref the checkout lacks falls back to the
 working tree, logs a warning and shows in `cgh status` and `cgh doctor`.
 `module.m.<address>` (`module.kms.google_kms_key_ring.r`) finds the block
-inside module `m` for `cgh lookup`, `symbol_lookup`, `find_callers` and
-`impact_of`. Nothing is fetched over the network.
+inside module `m` for `cgh lookup`, `symbol_lookup` and
+`find_callers`. Nothing is fetched over the network.
 
 Each module input is also an entry of its own, `module.<m>.<argument>`
 (kind `tf_module_arg`), on the argument's lines and pointing at the
@@ -508,7 +508,7 @@ A `.tfvars` file yields one entry per assignment, linked to `var.<key>` in
 the same directory. The edges are `TF_DEPENDS`, `TF_REFS_VAR`,
 `TF_VAR_DEPENDS` and `TF_VAR_REFS` (variables, outputs and tfvars entries
 are `TFVar` nodes, every other block a `TFResource`), and `find_callers`,
-`find_callees`, `impact_of` and `cgh impact` read them. Impact is per
+`find_callees` and `cgh impact` read them. Impact is per
 block: `cgh impact` maps the changed lines of a `.tf` diff to the blocks
 they touch and reports only the files holding blocks that reference those,
 transitively (across module inputs and outputs), plus the non-Terraform

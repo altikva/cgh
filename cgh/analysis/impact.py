@@ -5,7 +5,7 @@
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
 # Description: Pure GraphDB-protocol helpers shared by the test-mapping MCP
-#              tools (tests_for / untested) and the `cgh impact` CI command.
+#              tools (tests_for) and the `cgh impact` CI command.
 #              Computes test-to-code mapping on the fly from IMPORTS + CALLS
 #              edges, the imports made inside function bodies and File.role,
 #              with no new edge type, plus bounded reverse walks over imports
@@ -117,7 +117,7 @@ def _split_importers(
     only recorded with the call sites (the file's "calls_import"
     references, which list module-level imports too)."""
     kinds = import_edges_into(conn, target_file)
-    module = list(kinds)
+    module = sorted(kinds)  # DuckDB returns rows in no fixed order
     names = sorted({target_file, os.path.realpath(target_file)})
     known = set(module)
     local = sorted(
@@ -134,7 +134,7 @@ def _split_importers(
 
 def importers_of(conn: Any, target_file: str) -> list[str]:
     """Files that import ``target_file``, at module level (IMPORTS) or
-    inside a function body. Order-preserving, capped at _FANOUT_CAP."""
+    inside a function body. Sorted in each group, capped at _FANOUT_CAP."""
     module, local, _kinds = _split_importers(conn, target_file)
     return (module + local)[:_FANOUT_CAP]
 
@@ -226,51 +226,6 @@ def tests_for(conn: Any, target: str) -> dict[str, Any]:
         "tests": tests,
         "count": len(tests),
     }
-
-
-def untested_files(
-    conn: Any,
-    role: str = "",
-    layer: str = "",
-    cap: int = 200,
-) -> tuple[list[dict[str, str]], bool]:
-    """Non-test source files that no test file imports.
-
-    Walks every File node, skips test / doc files, applies the optional
-    role / layer filter, and keeps those with no `test`-role importer.
-    Returns ``(rows, truncated)`` where each row is ``{file, role, layer}``.
-    """
-    where: dict[str, Any] = {}
-    if role:
-        where["role"] = role
-    if layer:
-        where["layer"] = layer
-
-    files = conn.find_nodes(
-        "File",
-        where=where or None,
-        return_fields=["path", "role", "layer"],
-        order_by=["path"],
-    )
-
-    out: list[dict[str, str]] = []
-    truncated = False
-    for f in files:
-        path = f.get("path")
-        frole = f.get("role") or ""
-        flayer = f.get("layer") or ""
-        if not path:
-            continue
-        # Never report test or doc files as "untested".
-        if frole in (TEST_ROLE, "doc"):
-            continue
-        if tests_for_file(conn, path):
-            continue
-        out.append({"file": path, "role": frole, "layer": flayer})
-        if len(out) >= cap:
-            truncated = True
-            break
-    return out, truncated
 
 
 def reverse_import_bfs(

@@ -154,65 +154,6 @@ def test_callees_stop_at_several_implementations(repo):
     assert put["implementations"] == 2
 
 
-def test_path_between_crosses_a_single_implementation(repo):
-    out = json.loads(_tools()["path_between"]("go", "serialize"))
-    assert out["found"] is True
-    assert [_label(n) for n in out["path"]] == [
-        "Job.go",
-        "Sink.push",
-        "DiskSink.push",
-        "serialize",
-    ]
-    assert [h["resolution"] for h in out["hops"]][1] == "interface"
-    assert json.loads(_tools()["path_between"]("save", "put"))["found"] is True
-    # Two implementations of Store.put: no path into either one's body.
-    rows = json.loads(_tools()["find_callees"]("Job.save"))["callees"]
-    assert {c["callee"] for c in rows} == {"put"}
-
-
-def test_impact_reaches_interface_callers_of_a_single_implementation(repo):
-    out = json.loads(_tools()["impact_of"]("serialize"))
-    by_node = {_label(r["node"]): r["resolution"] for r in out["impacted"]}
-    assert by_node["DiskSink.push"] == "resolved"
-    assert by_node["Job.go"] == "interface"
-
-
-# --- token budget -----------------------------------------------------------
-
-
-def test_impact_budget_trims_the_farthest(repo):
-    tools = _tools()
-    full = json.loads(tools["impact_of"]("serialize"))
-    assert "dropped" not in full
-    small = json.loads(tools["impact_of"]("serialize", max_tokens=150))
-    assert small["truncated"] is True
-    assert small["dropped"] >= 1
-    assert small["count"] == len(small["impacted"])
-    kept = [r["node"] for r in small["impacted"]]
-    assert kept == [r["node"] for r in full["impacted"]][: len(kept)]
-
-
-def test_subgraph_budget(repo):
-    tools = _tools()
-    target = str(repo / "app/ports.py")
-    full = json.loads(tools["subgraph"](target))
-    assert "truncated" not in full and len(full["depended_by"]) >= 2
-    small = json.loads(tools["subgraph"](target, max_tokens=60))
-    assert small["truncated"] is True
-    assert small["dropped"] >= 1
-    assert len(json.dumps(small, indent=2)) <= 60 * 4 + 200
-    deep = json.loads(tools["subgraph"](str(repo / "app/job.py"), 2, max_tokens=10))
-    assert deep["truncated"] is True and deep["reachable"] == []
-
-
-def test_fit_tokens_without_budget_is_a_no_op():
-    from cgh.server._budget import fit_tokens
-
-    payload = {"rows": list(range(100))}
-    assert fit_tokens(payload, ["rows"], 0) == 0
-    assert payload == {"rows": list(range(100))}
-
-
 # --- CLI exit codes ---------------------------------------------------------
 
 
@@ -273,15 +214,3 @@ def test_exact_mention_parsing():
     assert _exact_mention("ab") == ""
     assert _exact_mention("FileStore.put(x)") == ""
     assert _exact_mention("x = 1") == ""
-
-
-def test_doc_refs_mark_exact_and_heuristic(repo):
-    tools = _tools()
-    refs = json.loads(tools["doc_refs"]("serialize"))["doc_references"]
-    linked = [r for r in refs if r["ref_type"] == "function"]
-    assert [(r["match"], r["context"]) for r in linked] == [("exact", "inline")]
-    refs = json.loads(tools["doc_refs"]("MemStore"))["doc_references"]
-    assert [r["match"] for r in refs if r["ref_type"] == "class"] == ["exact"]
-    refs = json.loads(tools["doc_refs"]("nonexistent_thing"))["doc_references"]
-    assert all(r["ref_type"] == "text_mention" for r in refs)
-    assert all(r["match"] == "heuristic" for r in refs)

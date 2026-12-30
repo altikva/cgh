@@ -8,7 +8,7 @@
 # __email__ = "joy.ndjama@altikva.com"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
 # Description: Fetch a URL, reduce it to searchable text, chunk it, and
-#              index it into the FTS db for later `search_fetched`. A
+#              index it into the FTS db for later `cgh fetch --search`. A
 #              fetch is network egress, so it is gated: http/https only,
 #              private/loopback/link-local hosts refused (SSRF), refused
 #              outright unless [cgh] allow_fetch = true, and

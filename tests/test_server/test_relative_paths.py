@@ -227,7 +227,6 @@ _CALLS = [
     ("pattern_search", {"pattern": "target_fn"}),
     ("file_summary", {"file_path": "pkg/core.py"}),
     ("tests_for", {"symbol_or_file": "pkg/core.py"}),
-    ("impact_of", {"symbol_or_file": "target_fn"}),
 ]
 
 

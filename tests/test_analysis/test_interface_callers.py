@@ -191,13 +191,8 @@ def _tools() -> dict:
     return m.tools
 
 
-def test_tools_find_callers_and_impact_of(repo):
+def test_find_callers_tool_names_the_interface(repo):
     tools = _tools()
     out = json.loads(tools["find_callers"]("GoogleKmsClient.destroy_crypto_key"))
     vias = {c["caller"]: c.get("via") for c in out["callers"]}
     assert vias["destroy_org_kek"] == "KmsClient.destroy_crypto_key"
-
-    by_path = json.loads(tools["impact_of"](str(repo / "app/impl.py")))
-    assert "app/service.py" in json.dumps(by_path)
-    by_symbol = json.loads(tools["impact_of"]("GoogleKmsClient.destroy_crypto_key"))
-    assert "destroy_org_kek" in json.dumps(by_symbol)

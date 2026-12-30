@@ -223,33 +223,3 @@ class InterfaceResolver:
                 if wanted and wanted <= defined:
                     out.append(pid)
         return out
-
-
-def interface_methods_in(conn: Any, file_path: str) -> list[str]:
-    """Ids of the interface methods implemented by the methods ``file_path``
-    defines, outside the file's own functions."""
-    own = sorted(
-        str(r["id"])
-        for r in conn.find_nodes(
-            "Function", where={"file_path": file_path}, return_fields=["id"]
-        )
-        if r.get("id")
-    )
-    resolver = InterfaceResolver(conn)
-    found = {i for fid in own for i in resolver.interfaces_of(fid)}
-    return sorted(found - set(own))
-
-
-def interface_caller_files(conn: Any, file_path: str, limit: int = 500) -> list[str]:
-    """Files holding a function that calls, through an interface, a method
-    ``file_path`` implements: the callers of the interface methods it
-    implements. ``file_path`` itself is left out."""
-    out: set[str] = set()
-    for iface in interface_methods_in(conn, file_path):
-        for r in conn.find_neighbors(
-            "CALLS", dst_key=iface, return_src=["file_path"], limit=limit
-        ):
-            path = r.get("src_file_path") or ""
-            if path and path != file_path:
-                out.add(path)
-    return sorted(out)

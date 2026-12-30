@@ -7,8 +7,7 @@
 # Description: Tests for analysis.churn. Builds a tiny real git repo in
 #              tmp_path with deterministic author identities (passed via
 #              `git -c`, never the global config) and asserts file_churn
-#              reports the right per-file commit counts and authors and that
-#              file_ownership returns the committing author. Also checks the
+#              reports the right per-file commit counts and authors. Also checks the
 #              graceful empty result on a non-git directory.
 
 from __future__ import annotations
@@ -96,31 +95,9 @@ def test_file_churn_lines_and_recency(git_repo):
     assert data["a.py"]["last_modified"] >= data["b.py"]["last_modified"]
 
 
-def test_file_ownership_returns_authors(git_repo):
-    owners = churn.file_ownership(git_repo, "a.py")
-    names = {o["name"] for o in owners}
-    assert names == {"Alice", "Bob"}
-    for o in owners:
-        assert o["commits"] >= 1
-        assert o["last_commit"] > 0
-
-
-def test_file_ownership_single_author(git_repo):
-    owners = churn.file_ownership(git_repo, "b.py")
-    assert len(owners) == 1
-    assert owners[0]["name"] == "Alice"
-    assert owners[0]["commits"] == 1
-
-
-def test_file_ownership_accepts_absolute_path(git_repo):
-    owners = churn.file_ownership(git_repo, str(git_repo / "b.py"))
-    assert [o["name"] for o in owners] == ["Alice"]
-
-
 def test_non_git_dir_returns_empty(tmp_path):
     churn.clear_cache()
     assert churn.file_churn(tmp_path) == {}
-    assert churn.file_ownership(tmp_path, "whatever.py") == []
 
 
 def test_churn_cache_is_used(git_repo, monkeypatch):

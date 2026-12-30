@@ -23,14 +23,13 @@ cheaper than reading. Default bias: call the tool, don't hesitate.
 | "What calls `fn`?" / "Who uses `fn`?" | `mcp__cgh__find_callers(fn_name="fn")` |
 | "What does `fn` call?" | `mcp__cgh__find_callees(fn_name="fn")` |
 | "Trace the flow from `fn`" (multi-hop) | `mcp__cgh__find_callees(fn_name="fn", max_depth=N)`: one call returns the ordered chain, don't chain single hops |
-| "What breaks if I change `X`?" | `mcp__cgh__impact_of(symbol_or_file="X", max_depth=N)` |
+| "What breaks if I change `X`?" | `mcp__cgh__find_callers(fn_name="X")`, then `mcp__cgh__tests_for(symbol_or_file="X")` |
 | Fuzzy / partial name | `mcp__cgh__search_symbols(query="...")` |
 | Full-text (docstrings, names) | `mcp__cgh__fts_search(query="...")` |
 | **Regex / substring over files** | `mcp__cgh__pattern_search(pattern, glob?)`: INSTEAD of Grep |
 | "How does [feature] work?": starting a non-trivial task | `mcp__cgh__context_for_task(task="...")` |
-| "What docs mention `X`?" | `mcp__cgh__search_docs` / `doc_refs` |
-| "Blast radius of `file.py`" | `mcp__cgh__subgraph(file_path="...")` |
-| "Is `fn` dead / unused?" | `mcp__cgh__find_dead_code` |
+| "What docs mention `X`?" | `mcp__cgh__search_docs` |
+| "Who imports `file.py`, what does it import?" | `mcp__cgh__file_summary(file_path="...")` |
 
 ## Workflow
 
@@ -65,9 +64,7 @@ read tools fan out to each subrepo and tag every result with `scope`:
 `parent` or the subrepo's name. Read a child's files under the child's path.
 
 - Cross-repo calls and imports are not inferred: run a trace once per scope.
-- `find_dead_code` is per scope. A symbol dead in one scope may be called
-  from another, so never delete on a single-scope verdict.
 - `partial: true` with `warnings` means a child was locked or out of date:
   the results are incomplete for that scope, so query again in a moment.
-- `knowledge_*`, `memory_*` and `plan_*` are not federated: each repo keeps
+- `knowledge_*` and `memory_*` are not federated: each repo keeps
   its own.

@@ -4,21 +4,19 @@
 # __copyright__ = "Copyright 2026 ALTIKVA."
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
-# Description: MCP query tools: symbol_lookup, callers, callees, imports_of,
-#              indexed_files, search_symbols, subgraph, rationale.
+# Description: MCP query tools: symbol_lookup, callers, callees,
+#              indexed_files, search_symbols, rationale.
 
 from __future__ import annotations
 
 import os
 import re
-from pathlib import Path
 
 from cgh.core.utils import short_path as _short_path
 from cgh.server._budget import dumps_answer
 
 # Forward call-chain traversal bounds for find_callees(max_depth>1): the
 # hop ceiling, the per-node edge fan-out, and the total callees returned.
-# Mirror the reverse-reach caps impact_of already uses.
 _CALLEE_DEPTH_CAP = 5
 _CALLEE_FANOUT_CAP = 500
 _CALLEE_TOTAL_CAP = 300
@@ -375,7 +373,7 @@ def register(mcp) -> None:
         return _fit_pattern_answer(build)
 
     def _central() -> dict[str, int]:
-        """Import in-degree per file of the parent graph (hotspots' term)."""
+        """Import in-degree per file of the parent graph (a term of the report's ranking)."""
         from cgh.analysis.query_intent import importers
 
         try:
@@ -1432,48 +1430,6 @@ def register(mcp) -> None:
 
     @mcp.tool()
     @_logged_tool
-    def imports_of(file_path: str) -> str:
-        """
-        Return all modules imported by `file_path`. Federated: the file may
-        live in the parent or in any subrepo, we query all and aggregate.
-        Pass a path relative to the parent's repo root or absolute. Each
-        row's `kind` is "" for a plain import, "reexport" (JS / TS
-        `export ... from`) or "dynamic" (`import('./x')`).
-        """
-        from cgh.analysis import on_demand
-
-        if not os.path.isabs(file_path) and _srv._root:
-            file_path = str(_srv._root / file_path)
-        status = (
-            on_demand.ensure_indexed(_srv._root, Path(file_path))
-            if _srv._root
-            else "fresh"
-        )
-
-        def query(conn):
-            return [
-                {
-                    "module": row["dst_path"],
-                    "symbol": row.get("edge_symbol", ""),
-                    "kind": row.get("edge_kind") or "",
-                }
-                for row in conn.find_neighbors(
-                    "IMPORTS",
-                    src_key=file_path,
-                    return_dst=["path"],
-                    return_edge=["symbol", "kind"],
-                )
-            ]
-
-        imports, warnings = _federate(query)
-        out = {"file": file_path, "imports": imports, **on_demand.answer_fields(status)}
-        if warnings:
-            out["partial"] = True
-            out["warnings"] = warnings
-        return dumps_answer(out)
-
-    @mcp.tool()
-    @_logged_tool
     def indexed_files(pattern: str = "", limit: int = 200, path: str = "") -> str:
         """
         List the files in this repo's graph index, or check one file.
@@ -1795,125 +1751,4 @@ def register(mcp) -> None:
             "Answer cut to fit: use a longer query, `kinds` or `name_only` "
             "to narrow it.",
         )
-        return dumps_answer(payload)
-
-    @mcp.tool()
-    @_logged_tool
-    def subgraph(file_path: str, depth: int = 1, max_tokens: int = 0) -> str:
-        """
-        Return files related to `file_path` within `depth` import hops.
-        Federated. Inter-repo edges are not modeled, each subrepo's IMPORTS
-        graph is canonical for its own files. Useful for blast radius
-        within a single scope; results are concatenated across scopes.
-
-        `max_tokens` (0 = no budget) caps the answer's approximate size
-        (about 4 characters per token of JSON): the farthest files go
-        first (with depth 1, from the longer of the two lists), and the
-        answer gets `truncated: true` and `dropped` (how many).
-
-        A repo file the graph does not hold yet is indexed first
-        (`indexed_now: true`).
-        """
-        from cgh.analysis import on_demand
-
-        if not os.path.isabs(file_path) and _srv._root:
-            file_path = str(_srv._root / file_path)
-        fresh = on_demand.answer_fields(
-            on_demand.ensure_indexed(_srv._root, Path(file_path))
-            if _srv._root
-            else "fresh"
-        )
-
-        if depth == 1:
-
-            def run_deps(conn):
-                return [
-                    {
-                        "kind": "depends_on",
-                        "file": row["dst_path"],
-                        "lang": row["dst_lang"],
-                    }
-                    for row in conn.find_neighbors(
-                        "IMPORTS", src_key=file_path, return_dst=["path", "lang"]
-                    )
-                ]
-
-            def run_rdeps(conn):
-                return [
-                    {
-                        "kind": "depended_by",
-                        "file": row["src_path"],
-                        "lang": row["src_lang"],
-                    }
-                    for row in conn.find_neighbors(
-                        "IMPORTS", dst_key=file_path, return_src=["path", "lang"]
-                    )
-                ]
-
-            deps_all, w1 = _federate(run_deps)
-            rdeps_all, w2 = _federate(run_rdeps)
-            depends_on = [{k: v for k, v in d.items() if k != "kind"} for d in deps_all]
-            depended_by = [
-                {k: v for k, v in d.items() if k != "kind"} for d in rdeps_all
-            ]
-            payload = {
-                "file": file_path,
-                "depth": depth,
-                "depends_on": depends_on,
-                "depended_by": depended_by,
-                **fresh,
-            }
-            warnings = w1 + w2
-            if warnings:
-                payload["partial"] = True
-                payload["warnings"] = warnings
-            return _within_budget(payload, ["depends_on", "depended_by"], max_tokens)
-
-        # depth >= 2, recursive traversal via the GraphDB helper
-        def run_reach(conn):
-            rows = [
-                {"file": row["path"], "lang": row["lang"]}
-                for row in conn.reach_via_edge(
-                    "IMPORTS",
-                    file_path,
-                    max_depth=int(depth),
-                    return_fields=["path", "lang"],
-                )
-            ]
-            if max_tokens > 0:
-                # Nearest first, so a budget trims the farthest files.
-                hops = _import_hops(conn, file_path, int(depth))
-                rows.sort(key=lambda r: (hops.get(r["file"], depth + 1), r["file"]))
-            return rows
-
-        deps, warnings = _federate(run_reach)
-        payload = {"file": file_path, "depth": depth, "reachable": deps, **fresh}
-        if warnings:
-            payload["partial"] = True
-            payload["warnings"] = warnings
-        return _within_budget(payload, ["reachable"], max_tokens)
-
-    def _import_hops(conn, start: str, depth: int) -> dict[str, int]:
-        """{file: import hops from ``start``} within ``depth`` hops."""
-        hops: dict[str, int] = {}
-        frontier = [start]
-        for level in range(1, depth + 1):
-            nxt: list[str] = []
-            for key in frontier:
-                for row in conn.find_neighbors(
-                    "IMPORTS", src_key=key, return_dst=["path"]
-                ):
-                    path = row["dst_path"]
-                    if path not in hops and path != start:
-                        hops[path] = level
-                        nxt.append(path)
-            frontier = nxt
-        return hops
-
-    def _within_budget(payload: dict, keys: list[str], max_tokens: int) -> str:
-        """The payload as JSON, trimmed to ``max_tokens`` when one is set."""
-        if max_tokens > 0:
-            from cgh.server._budget import fit_tokens
-
-            fit_tokens(payload, keys, max_tokens)
         return dumps_answer(payload)

@@ -449,7 +449,7 @@ def is_definition(text: str) -> bool:
     return bool(DEFINITION_LINE.match(text or ""))
 
 
-# Import in-degree per file, the centrality term the hotspots tool uses,
+# Import in-degree per file, the centrality term the hotspots of `cgh report` use,
 # cached per repo for a short while: it is one scan of the IMPORTS edges.
 _CENTRALITY_TTL = 120.0
 _CENTRALITY_SCAN_CAP = 200_000

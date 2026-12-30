@@ -683,7 +683,7 @@ def render_context_markdown(ctx: TaskContext) -> str:
         ]
     )
     if pointers:
-        lines.append("## See also (memory_search, plan_search, knowledge_search)")
+        lines.append("## See also (memory_search, knowledge_search, or Read a plan)")
         lines.extend(pointers)
 
     # The files, their tiers and the next step are top-level keys of the

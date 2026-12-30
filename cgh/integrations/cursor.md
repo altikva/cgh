@@ -29,8 +29,8 @@ When navigating code or answering questions about this codebase:
 6. Only read the specific lines returned by cgh, not entire files
 
 Available cgh tools: symbol_lookup, search_symbols, search_docs, find_callers,
-find_callees, context_for_task, doc_outline, doc_refs, fts_search, visualize_graph,
-scan_repo, index_changed_files, graph_stats
+find_callees, context_for_task, doc_outline, fts_search, file_summary,
+pattern_search, tests_for
 ```
 
 ## Environment variable

@@ -4,7 +4,7 @@
 # __copyright__ = "Copyright 2026 ALTIKVA."
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
-# Description: MCP tools for Claude Code memory: memory_search + memory_list.
+# Description: MCP tool for Claude Code memory: memory_search.
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ def register(mcp) -> None:
 
     @mcp.tool()
     @_logged_tool
-    def memory_search(query: str, kind: str = "", limit: int = 10) -> str:
+    def memory_search(query: str = "", kind: str = "", limit: int = 10) -> str:
         """
         Search the user's agent memory files (Claude Code auto-memory at
         ~/.claude/projects/<slug>/memory/): preferences, feedback, past
@@ -29,14 +29,34 @@ def register(mcp) -> None:
         needed, but the snippet is usually enough.
 
         Args:
-            query:  keywords or natural language
+            query:  keywords or natural language; empty lists the entries,
+                    newest first
             kind:   optional filter, user / feedback / project / reference
             limit:  max hits (default 10)
         """
-        from cgh.core.fts import get_fts_conn
+        from cgh.core.fts import get_fts_conn, list_memory_entries
         from cgh.core.fts import memory_search as _search
 
         conn = get_fts_conn(_srv._root)
+        if not query.strip():
+            entries = list_memory_entries(conn, kind=kind or None)
+            return dumps_answer(
+                {
+                    "query": "",
+                    "kind": kind or None,
+                    "total": len(entries),
+                    "hits": [
+                        {
+                            "path": e.path,
+                            "kind": e.kind,
+                            "title": e.title,
+                            "mtime": e.score,  # packed there by the listing
+                            "snippet": e.snippet[:160],
+                        }
+                        for e in entries[:limit]
+                    ],
+                }
+            )
         hits = _search(conn, query, kind=kind or None, limit=limit)
         return dumps_answer(
             {
@@ -55,48 +75,3 @@ def register(mcp) -> None:
                 ],
             }
         )
-
-    @mcp.tool()
-    @_logged_tool
-    def memory_list(kind: str = "") -> str:
-        """
-        List every memory entry known to cgh, newest first.
-        Cheap browse, doesn't touch FTS. Useful to see what's been
-        recorded about the user / project.
-
-        Args:
-            kind: optional filter (user / feedback / project / reference)
-        """
-        from cgh.core.fts import get_fts_conn, list_memory_entries
-
-        conn = get_fts_conn(_srv._root)
-        hits = list_memory_entries(conn, kind=kind or None)
-        return dumps_answer(
-            {
-                "kind": kind or None,
-                "total": len(hits),
-                "entries": [
-                    {
-                        "path": h.path,
-                        "kind": h.kind,
-                        "title": h.title,
-                        "mtime": h.score,  # list_memory_entries packs mtime into score
-                        "snippet": h.snippet[:160],
-                    }
-                    for h in hits
-                ],
-            }
-        )
-
-    @mcp.tool()
-    @_logged_tool
-    def memory_rescan() -> str:
-        """
-        Re-scan the memory directory and refresh the FTS index. Call this
-        after adding / editing memory files if the watcher hasn't caught
-        them yet.
-        """
-        from cgh.claude_state.memory import scan_memory_dir
-
-        stats = scan_memory_dir(_srv._root, verbose=False)
-        return dumps_answer(stats)

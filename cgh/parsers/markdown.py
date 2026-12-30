@@ -41,7 +41,7 @@ _SYMBOL_RE = re.compile(
 # An inline code span holding exactly one identifier, optionally called.
 _IDENT_SPAN_RE = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*)(?:\(\))?\s*")
 # The mention context of an exact inline mention (CodeRef.context), as the
-# MD_REFS_* edges and doc_refs read it.
+# MD_REFS_* edges read it.
 EXACT_CONTEXT = "inline_exact"
 _MIN_EXACT_LEN = 3
 

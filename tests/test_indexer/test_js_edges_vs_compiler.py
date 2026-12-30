@@ -536,3 +536,15 @@ def test_a_common_method_of_what_a_module_returns_is_not_guessed(tmp_path):
     }
     _index(tmp_path, files)
     assert _callers(tmp_path, "reply.js::get") == set()
+
+
+def test_methods_written_as_fields_and_private_ones_are_functions(tmp_path):
+    text = (
+        "class A {\n  #check() {}\n  #send = () => { this.#check(); };\n"
+        "  request = (x) => { this.#send(); };\n}\n"
+        "const a = new A();\nfunction run() { a.request(1); }\n"
+    )
+    _index(tmp_path, {"a.ts": text})
+    assert _callers(tmp_path, "a.ts::A.#check") == {"a.ts::A.#send"}
+    assert _callers(tmp_path, "a.ts::A.#send") == {"a.ts::A.request"}
+    assert _callers(tmp_path, "a.ts::A.request") == {"a.ts::run"}

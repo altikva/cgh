@@ -255,3 +255,57 @@ class TestResolveJsTsWithWorkspace:
         result = resolve_js_ts("@wb/shared/auth", importer, tmp_path)
         assert result is not None
         assert result.name == "auth.ts"
+
+
+def _package(folder, data, *sources):
+    import json
+
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "package.json").write_text(json.dumps(data))
+    for name in sources:
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("export const a = 1;\n")
+
+
+@pytest.mark.parametrize(
+    ("raw", "found"),
+    [
+        ("@x/server", "src/index.ts"),
+        ("@x/server/adapters/express", "src/adapters/express.ts"),
+        ("@x/server/plugins/log", "src/plugins/log/index.ts"),
+        ("@x/server/raw", "raw.ts"),
+        ("@x/server/rpc", "src/rpc.ts"),
+        ("@x/server/nothing", None),
+        ("@x/serverless", None),
+    ],
+)
+def test_exports_lead_to_the_sources_they_are_built_from(tmp_path, raw, found):
+    from cgh.imports.resolver import resolve_js_ts
+
+    built = {"types": "./dist/{}.d.mts", "default": "./dist/{}.mjs"}
+
+    def entry(name):
+        return {"import": {k: v.format(name) for k, v in built.items()}}
+
+    exports = {
+        ".": entry("index"),
+        "./adapters/express": entry("adapters/express"),
+        "./plugins/*": {"import": "./dist/esm/plugins/*/index.js"},
+    }
+    server = tmp_path / "packages" / "server"
+    _package(tmp_path, {"workspaces": ["packages/*", "examples/*"]})
+    _package(
+        server,
+        {"name": "@x/server", "exports": exports},
+        "src/index.ts",
+        "src/adapters/express.ts",
+        "src/plugins/log/index.ts",
+        "src/rpc.ts",
+        "raw.ts",
+    )
+    # An example with workspaces of its own still sees the packages around it.
+    app = tmp_path / "examples" / "app"
+    _package(app, {"name": "app", "workspaces": ["web"]}, "web/a.ts")
+    hit = resolve_js_ts(raw, app / "web" / "a.ts", tmp_path)
+    assert hit == (server / found if found else None)

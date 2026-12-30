@@ -246,8 +246,9 @@ def _called(call: Node, src: bytes) -> tuple[str, str] | None:
     if fn is None:
         return None
     name = _ident(fn, src).rsplit(".", 1)[-1]
-    # Allow $ (JS identifier char) plus Unicode word chars.
-    if not re.match(r"^[\w$]+$", name, re.UNICODE):
+    # Allow $ (JS identifier char) plus Unicode word chars, and `#` for a
+    # private method.
+    if not re.match(r"^#?[\w$]+$", name, re.UNICODE):
         return None
     if fn.type == "identifier":
         return name, ""
@@ -623,6 +624,11 @@ def _fn_name(node: Node, src: bytes) -> str:
         id_node = node.parent.child_by_field_name("name")
         if id_node:
             return _ident(id_node, src)
+    # class A { foo = () => ... }
+    if node.parent and node.parent.type == "public_field_definition":
+        field = node.parent.child_by_field_name("name")
+        if field is not None and field.type != "computed_property_name":
+            return _ident(field, src)
     # exports.foo = () => ... / res.foo = function () ...
     if node.parent and node.parent.type == "assignment_expression":
         left = node.parent.child_by_field_name("left")

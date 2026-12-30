@@ -16,6 +16,7 @@ from pathlib import Path
 # Cache the package-name → directory map per workspace root so we don't
 # re-walk the workspace globs on every TS file in the same repo.
 _WORKSPACE_CACHE: dict[str, dict[str, Path]] = {}
+_ROOTS_CACHE: dict[Path, tuple[Path, ...]] = {}
 
 
 def _read_json(path: Path) -> dict:
@@ -187,6 +188,19 @@ def load_packages(start_dir: Path) -> dict[str, Path]:
     return _WORKSPACE_CACHE[key]
 
 
+def _workspace_roots(start_dir: Path) -> tuple[Path, ...]:
+    """The workspaces ``start_dir`` is in, the nearest first: an example app
+    with workspaces of its own still sees the packages of the repo around it."""
+    if start_dir not in _ROOTS_CACHE:
+        roots: list[Path] = []
+        root = _find_workspace_root(start_dir)
+        while root is not None:
+            roots.append(root)
+            root = _find_workspace_root(root.parent) if root != root.parent else None
+        _ROOTS_CACHE[start_dir] = tuple(roots)
+    return _ROOTS_CACHE[start_dir]
+
+
 def resolve_workspace_import(raw_import: str, importer_dir: Path) -> list[Path]:
     """
     If `raw_import` starts with a known workspace package name, return
@@ -196,72 +210,101 @@ def resolve_workspace_import(raw_import: str, importer_dir: Path) -> list[Path]:
     Empty list when no workspace exists or the import doesn't match a
     known package name.
     """
-    packages = load_packages(importer_dir)
-    if not packages:
-        return []
-
-    # Try exact match first, then prefix-with-slash for subpath imports.
-    if raw_import in packages:
-        return _entry_candidates(packages[raw_import], "")
-
-    for name, pkg_dir in packages.items():
-        prefix = name + "/"
-        if raw_import.startswith(prefix):
-            sub = raw_import[len(prefix) :]
-            return _entry_candidates(pkg_dir, sub)
+    parts = raw_import.split("/")
+    size = 2 if raw_import.startswith("@") else 1
+    name, subpath = "/".join(parts[:size]), "/".join(parts[size:])
+    for root in _workspace_roots(importer_dir):
+        if name in (packages := load_packages(root)):
+            return _entry_candidates(packages[name], subpath)
     return []
+
+
+def _export_targets(value: object) -> list[str]:
+    """The files one entry of package.json's "exports" names, whatever the
+    conditions around them, those meant for code before the types."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [t for item in value for t in _export_targets(item)]
+    if not isinstance(value, dict):
+        return []
+    keys = sorted(value, key=lambda key: (key == "types", key != "default"))
+    return [t for key in keys for t in _export_targets(value[key])]
+
+
+def _exported(exports: object, subpath: str) -> list[str]:
+    """The files "exports" gives for ``subpath`` ("" is the package itself)."""
+    if not isinstance(exports, dict) or not any(k.startswith(".") for k in exports):
+        return [] if subpath else _export_targets(exports)
+    wanted = f"./{subpath}" if subpath else "."
+    if wanted in exports:
+        return _export_targets(exports[wanted])
+    best: tuple[int, list[str]] = (-1, [])
+    for pattern, value in exports.items():
+        prefix, star, suffix = pattern.partition("*")
+        if (
+            star
+            and len(prefix) > best[0]
+            and len(wanted) >= len(prefix) + len(suffix)
+            and wanted.startswith(prefix)
+            and wanted.endswith(suffix)
+        ):
+            middle = wanted[len(prefix) : len(wanted) - len(suffix)]
+            targets = [t.replace("*", middle) for t in _export_targets(value)]
+            best = (len(prefix), targets)
+    return best[1]
+
+
+# Where packages put what they compile; the sources sit in src/ beside it.
+_OUTPUT_DIRS = frozenset({"dist", "lib", "build", "out", "es", "esm", "cjs"})
+
+
+def _sources_of(pkg_dir: Path, target: str) -> list[Path]:
+    """A file package.json names, then the source it is compiled from:
+    ``dist/adapters/express.mjs`` comes from ``src/adapters/express``."""
+    found = [pkg_dir / target]
+    parts = [p for p in target.split("/") if p not in ("", ".")]
+    if len(parts) > 1 and parts[0] in _OUTPUT_DIRS and ".." not in parts:
+        inside = parts[1:]
+        while len(inside) > 1 and inside[0] in _OUTPUT_DIRS:  # dist/esm/index.js
+            inside = inside[1:]
+        name = inside[-1]
+        for ending in (".d.ts", ".d.mts", ".d.cts", ".mjs", ".cjs", ".js"):
+            if name.endswith(ending):
+                name = name[: -len(ending)]
+                break
+        found.append(pkg_dir.joinpath("src", *inside[:-1], name))
+    return found
 
 
 def _entry_candidates(pkg_dir: Path, subpath: str) -> list[Path]:
     """Compute candidate file paths for `pkg_dir/subpath`.
 
-    For a bare package import (subpath = "") this consults package.json's
-    "main" / "module" / "exports" fields (string form only, full
-    subpath-exports parsing is out of scope) and falls back to standard
-    src/index files. For a subpath import it returns the joined path as-is
-    (caller adds extensions).
+    What package.json's "exports", "module" and "main" name comes first, each
+    followed by the source it is compiled from, since a checkout seldom holds
+    the compiled files. A subpath then falls back to that path in the package
+    and in its src/, the package itself to the usual index files. The caller
+    adds extensions.
     """
+    data = _read_json(pkg_dir / "package.json")
+    targets = _exported(data.get("exports"), subpath)
+    if not subpath:
+        named = (data.get("module"), data.get("main"))
+        targets = [t for t in named if isinstance(t, str) and t] + targets
+    candidates = [path for t in targets for path in _sources_of(pkg_dir, t)]
     if subpath:
-        return [pkg_dir / subpath]
-
-    candidates: list[Path] = []
-    pkg_json = pkg_dir / "package.json"
-    if pkg_json.is_file():
-        data = _read_json(pkg_json)
-        for key in ("module", "main"):
-            entry = data.get(key)
-            if isinstance(entry, str) and entry:
-                candidates.append(pkg_dir / entry)
-        exports = data.get("exports")
-        if isinstance(exports, str):
-            candidates.append(pkg_dir / exports)
-        elif isinstance(exports, dict):
-            # exports["."] is the bare-import entry point
-            root_entry = exports.get(".")
-            if isinstance(root_entry, str):
-                candidates.append(pkg_dir / root_entry)
-            elif isinstance(root_entry, dict):
-                # Conditional exports: try "default", "import", "require"
-                for key in ("default", "import", "require"):
-                    v = root_entry.get(key)
-                    if isinstance(v, str):
-                        candidates.append(pkg_dir / v)
-                        break
-
-    # Standard fallbacks
-    candidates.extend(
-        [
-            pkg_dir / "src" / "index.ts",
-            pkg_dir / "src" / "index.tsx",
-            pkg_dir / "src" / "index.js",
-            pkg_dir / "index.ts",
-            pkg_dir / "index.tsx",
-            pkg_dir / "index.js",
-        ]
-    )
-    return candidates
+        return [*candidates, pkg_dir / subpath, pkg_dir / "src" / subpath]
+    return [
+        *candidates,
+        *(
+            pkg_dir / folder / f"index{ext}"
+            for folder in ("src", "")
+            for ext in (".ts", ".tsx", ".js")
+        ),
+    ]
 
 
 def _clear_cache() -> None:
     """Test hook, reset the per-workspace cache."""
     _WORKSPACE_CACHE.clear()
+    _ROOTS_CACHE.clear()

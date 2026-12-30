@@ -127,11 +127,17 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   only passed or returned stays part of the function around it. What a file
   calls while it loads, outside of any function, belongs to `<module>`.
   Functions reached through an exported object (`nodeOps.insert()`) and an
-  import under another name link too. Real calls found, against the TypeScript
-  compiler: vue-core 95%, up from 82%, express 91%, up from 72%, and on repos
-  never used to tune cgh, hono 84%, up from 72%, and trpc 80%, up from 66%. As
-  many of the edges are right as before, or more. Existing indexes are parsed
-  again once.
+  import under another name link too, and so do methods written as fields
+  (`request = () => {}`) and private ones (`#send()`). Real calls found, against
+  the TypeScript compiler: vue-core 95%, up from 82%, express 91%, up from 72%,
+  hono 86%, up from 72%, and trpc 83%, up from 66%. As many of the edges are
+  right as before, or more.
+  Existing indexes are parsed again once.
+- **Imports between the packages of a JavaScript monorepo reach the source
+  file.** `@scope/server/adapters/express` is read from the `exports` of
+  package.json, with its conditions and `*`, and a compiled file that is not
+  there (`dist/adapters/express.mjs`) leads to the one in `src/`. An example app
+  with workspaces of its own also sees the packages of the repo around it.
 - **Go calls follow a type that another file declares.** The type of a receiver
   was known only when the same file declared it. cgh now follows the result of a
   function, a struct field, an embedded type or a package variable through the

@@ -709,7 +709,12 @@ def register(mcp) -> None:
             "hits": hits,
             "confidence": best or "none",
         }
-        if best is None:
+        if not query.strip():
+            payload["suggestion"] = (
+                "No question was asked. Pass query or symptom, or browse every "
+                "note with knowledge_list()."
+            )
+        elif best is None:
             payload["suggestion"] = _kr.suggest_record(query, kind or None)
         if _kr.shape_hits(hits) or len(hits) > 1:
             payload["read_more"] = (

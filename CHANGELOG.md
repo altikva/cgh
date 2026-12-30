@@ -33,6 +33,10 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   `knowledge_search(symptom=)`, `memory_list` is `memory_search()` without a
   query, `imports_of` is `file_summary(imports=True)`, and `call_stats` is
   `cgh stats`.
+- **For this version, a call to a removed tool answers with what replaces it.**
+  It does nothing else, except `compact_session`, which still saves its text. No
+  list shows these names, so a client may refuse one before the call reaches
+  cgh: run `cgh init` again to update the installed rules (#683).
 
 ### Changed
 - **Agents see 35 tools instead of 68.** 45 stay registered. Ten of them serve
@@ -72,6 +76,12 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 - **`recorded` in `knowledge_list` is now the date a note was first written.**
   For a note promoted or shared from another checkout it gave the date of the
   copy, so an old note shared yesterday looked new.
+- **`[tools] expose = "auto"` shows every agent tool to `claude-code` only.** Any
+  client with "claude" in its name got them, with or without a tool search. Set
+  `expose = "all"` to show them to another client (#683).
+- **`resume` says again to continue only from your own session** (`own` is
+  true), and `last_session` lists the session's earlier digests with their id
+  and date. With `scope="all"`, notes of other repos are dated too (#683).
 
 ### Added
 - **Every `knowledge_search` hit says when it was `recorded`.** Only the first
@@ -91,6 +101,8 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   Off, answers are unchanged. See "Search by meaning" in docs/MEMORY.md.
 
 ### Fixed
+- **`knowledge_search` without a question no longer says that nothing is
+  recorded.** It points to `knowledge_list` (#683).
 - **Claude Code sees every cgh tool again.** `[tools] expose = "auto"` lists the
   core set to most clients and everything to Claude Code, which finds the rest
   through tool search. The owner could not tell which client was asking: the name

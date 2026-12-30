@@ -52,6 +52,12 @@ def test_fts_search_says_it_takes_a_sentence() -> None:
     assert "sentence" in text and "code" in text
 
 
+def test_resume_says_whose_work_to_continue() -> None:
+    """Several sessions can share a repo: one must not take over another's."""
+    text = " ".join(_tools()["resume"].split())
+    assert "continue from it only when `own` is true" in text
+
+
 def test_session_start_stays_light() -> None:
     """Every session pays for this text. Answer details belong in
     docs/MCP_TOOLS.md, not in a description."""

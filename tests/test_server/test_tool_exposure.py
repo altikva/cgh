@@ -174,7 +174,13 @@ def test_default_auto_lists_every_real_tool_for_claude(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     ("client_name", "sees_the_tail"),
-    [("claude-code", True), ("cursor", False), (None, False)],
+    [
+        ("claude-code", True),
+        ("Claude-Code", True),
+        ("claude-autre", False),
+        ("cursor", False),
+        (None, False),
+    ],
 )
 def test_auto_reads_the_client_from_the_proxy_header(
     tmp_path, monkeypatch, client_name, sees_the_tail

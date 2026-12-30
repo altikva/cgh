@@ -309,6 +309,10 @@ Ten tools only serve `cgh` commands and `"auto"` leaves them out:
 `live_graph_stats`, `packages`, `pr_overlap`, `rationale`, `shared_types` and
 `visualize_graph`. Name one in `extra` to show it to agents again.
 
+`"auto"` knows Claude Code by the name it gives when it connects, exactly
+`claude-code` in any case. Every other name, or none, gets the core set. If your
+client has a tool search of its own, set `expose = "all"` to show it every tool.
+
 Some MCP clients load the schema of every listed tool into the model's
 context, and so does Claude Code when its tool search is off. `expose = "core"`
 keeps that list short:

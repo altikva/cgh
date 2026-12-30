@@ -438,10 +438,12 @@ _register_session(mcp)  # checkpoint / resume session continuity
 # [tools] expose: narrows the tools/list response only. tools/call does not
 # pass through it, so a hidden tool still answers by name. Lists every tool
 # until owner_main records which tools are cgh's own.
+from cgh.server.retired_tools import RetiredToolsMiddleware
 from cgh.server.tool_exposure import ToolExposureMiddleware
 
 tool_exposure = ToolExposureMiddleware()
 mcp.add_middleware(tool_exposure)
+mcp.add_middleware(RetiredToolsMiddleware())
 
 
 # ---------------------------------------------------------------------------

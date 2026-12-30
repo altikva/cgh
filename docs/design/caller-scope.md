@@ -15,7 +15,7 @@ reach, and that reach goes beyond the checkout:
 | What is read outside the repo | Where it is decided today |
 |---|---|
 | Sibling repos, by `file_at_ref(repo=)` and `pattern_search(repo=)` | `sibling_repos` in `cgh/analysis/refs.py`: the user's global `[cgh] siblings`, the project's own, and the federated subrepos |
-| Shared knowledge stores under `~/.cgh/shared/` | `resolved_knowledge_namespaces` in `cgh/core/config.py`, read by `knowledge_search`, `knowledge_list`, `knowledge_diagnose` and `decide` |
+| Shared knowledge stores under `~/.cgh/shared/` | `resolved_knowledge_namespaces` in `cgh/core/config.py`, read by `knowledge_search`, `knowledge_list` and `decide` |
 | Claude Code memory of the project | `memory_dir` in `cgh/core/config.py`: `CGH_MEMORY_DIR`, then `[paths] memory_dir`, then `~/.claude/projects/<slug>/memory` |
 | Claude Code plans (one directory for every project of the profile) | `plans_dir`, same order, ending at `~/.claude/plans` |
 
@@ -27,7 +27,7 @@ useless for narrowing one session:
 1. **`CLAUDE_HOME` is the constant `~/.claude`.** `CLAUDE_CONFIG_DIR` is
    ignored. A session running under another Claude profile is served the
    memory and the plans of the default profile by `memory_search`,
-   `plan_search` and `resume`, and its own memory is never indexed.
+   `context_for_task` and `resume`, and its own memory is never indexed.
 2. **`CGH_MEMORY_DIR` and `CGH_PLANS_DIR` are read by the owner.** The owner
    is unique per checkout, shared by every session, and carries the
    environment of whichever `cgh serve` spawned it first. A second session
@@ -170,11 +170,10 @@ scope, and falling back to it would turn a typo into full access.
 | Tool | Reads outside the repo | With the scope |
 |---|---|---|
 | `file_at_ref(repo=)`, `pattern_search(repo=)` | a sibling work tree | `siblings: false`: `resolve_repo` refuses any non-empty `repo` that is not a federated subrepo. `repo=""` and `ref=` on this repo are untouched |
-| `knowledge_search`, `knowledge_list`, `knowledge_diagnose`, `decide` (default read) | the subscribed shared stores | the subscribed stores intersected with `shared` |
+| `knowledge_search` (`symptom=` included), `knowledge_list`, `decide` (default read) | the subscribed shared stores | the subscribed stores intersected with `shared` |
 | the same, with `namespace="<shared name>"` | that store | refused when the name is not in `shared` |
 | `knowledge_record(namespace="<shared name>")`, shared promotion | writes that store | refused when the name is not in `shared` |
-| `memory_search`, `memory_list`, `memory_rescan` | the memory directory | `claude_state: false`: refused. Otherwise the caller's memory source (see the index section) |
-| `plan_search`, `plan_list`, the plan rescan | the plans directory | same |
+| `memory_search` (its listing without a query included) | the memory directory | `claude_state: false`: refused. Otherwise the caller's memory source (see the index section) |
 | `resume` | open plans | `claude_state: false`: the plans section is left out and `counts.plans` is absent, not `0` |
 | `context_for_task` | memory and plan hits under "See also" | `claude_state: false`: those hits are left out; `shared` filters the knowledge hits |
 | `check_action` | nothing (repo store only) | unchanged |
@@ -438,7 +437,7 @@ does nothing.
 | File | Change |
 |---|---|
 | `cgh/state/serve.py`, `cgh/__main__.py` | the option |
-| `cgh/server/tools_memory.py`, `cgh/server/tools_plans.py` | refuse under `claude_state: false` |
+| `cgh/server/tools_memory.py` | refuse under `claude_state: false` |
 | `cgh/server/tools_session.py`, `cgh/analysis/context_builder.py` | leave the sections out, `scope_applied` |
 | `tests/test_memory_plans/test_scope_claude_state.py` | new |
 | `tests/test_contracts/snapshots/cli.json` | regenerated |
@@ -455,7 +454,7 @@ The largest step, and the only one that changes stored data.
 | `cgh/claude_state/memory.py`, `cgh/claude_state/plans.py` | scan one directory given as argument, purge within its source |
 | `cgh/state/watcher.py` | add a source on first sight, the cap of 8 |
 | `cgh/state/ipc.py`, `cgh/cli/owner_client.py` | read `CLAUDE_CONFIG_DIR`, `CGH_MEMORY_DIR`, `CGH_PLANS_DIR` into the header |
-| `cgh/server/tools_memory.py`, `tools_plans.py`, `tools_session.py`, `cgh/analysis/context_builder.py` | resolve the source from `current_scope()` |
+| `cgh/server/tools_memory.py`, `tools_session.py`, `cgh/analysis/context_builder.py` | resolve the source from `current_scope()` |
 | `tests/test_memory_plans/test_sources.py` | new: two sources in one index, the migration, the refusals below |
 | `tests/test_core/test_claude_home.py` | new |
 | `docs/CONFIGURATION.md`, `docs/MEMORY.md`, `docs/UPGRADING-*.md` | the variables are per caller; the index migration |
@@ -526,16 +525,16 @@ Shared stores (step 2):
     searches read no shared store; the repo is not subscribed by the scope.
 25. `shared: ["../x"]`: HTTP 400, and no path under or outside
     `~/.cgh/shared` was touched.
-26. `decide` and `knowledge_diagnose` under `shared: []` cite no shared
-    entry.
+26. `decide` and `knowledge_search(symptom=)` under `shared: []` cite no
+    shared entry.
 27. `check_action` answers the same under every scope.
 
 Claude state (step 3):
 
-28. `claude_state: false`: `memory_search`, `memory_list`, `plan_search`,
-    `plan_list` answer `out_of_scope`.
-29. `claude_state: false`, `memory_rescan`: refused, and the index row count
-    is unchanged.
+28. `claude_state: false`: `memory_search` answers `out_of_scope`, with a
+    query and without one.
+29. `claude_state: false`: after that refusal, the index row count is
+    unchanged.
 30. `claude_state: false`, `resume`: no plans section, no `counts.plans`,
     `scope_applied` lists `claude_state`; standing instructions and digests
     are still there.

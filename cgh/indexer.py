@@ -1488,6 +1488,35 @@ def _index_file(
     old_classes = _class_names_in(conn, str(path))
     old_go_types = _go_digest(conn, str(path))
     old_export = next((n for _, n in conn.name_refs_from(JS_EXPORT, [str(path)])), "")
+
+    # Read before anything is deleted: what the types of a Go file are comes from
+    # the same parse.
+    try:
+        idx = parser.parse(path)
+    except RecursionError:
+        # Tree-sitter walk on extremely nested ASTs can recurse past even our
+        # raised limit. Skip the file cleanly so the rest of the scan continues.
+        from cgh.state.activity import log as _act_log
+
+        msg = f"{path}: recursion_limit_exceeded (depth > {_MIN_RECURSION_DEPTH})"
+        print(f"[cgh] parse skipped: {msg}", file=sys.stderr, flush=True)
+        _act_log(root, "parse_error", msg)
+        _purge_file(conn, str(path), fts_conn)
+        _relink_calls_named(conn, str(path), old_names, root, old_classes)
+        return False
+    except Exception as exc:
+        # Catch-all: any other parse failure (decoding error, malformed source,
+        # tree-sitter binding bug, ...) skips this one file instead of taking
+        # down the whole scan.
+        from cgh.state.activity import log as _act_log
+
+        msg = f"{path}: {type(exc).__name__}: {exc}"
+        print(f"[cgh] parse error: {msg}", file=sys.stderr, flush=True)
+        _act_log(root, "parse_error", msg)
+        _purge_file(conn, str(path), fts_conn)
+        _relink_calls_named(conn, str(path), old_names, root, old_classes)
+        return False
+
     go_types = export = ""
     if suffix == ".go":
         from cgh.analysis.go_types import declarations_digest
@@ -1509,30 +1538,6 @@ def _index_file(
         for importer in importers:
             conn.stamp_file(importer, _TO_DO_AGAIN)
     _purge_file(conn, str(path), fts_conn)
-
-    try:
-        idx = parser.parse(path)
-    except RecursionError:
-        # Tree-sitter walk on extremely nested ASTs can recurse past even our
-        # raised limit. Skip the file cleanly so the rest of the scan continues.
-        from cgh.state.activity import log as _act_log
-
-        msg = f"{path}: recursion_limit_exceeded (depth > {_MIN_RECURSION_DEPTH})"
-        print(f"[cgh] parse skipped: {msg}", file=sys.stderr, flush=True)
-        _act_log(root, "parse_error", msg)
-        _relink_calls_named(conn, str(path), old_names, root, old_classes)
-        return False
-    except Exception as exc:
-        # Catch-all: any other parse failure (decoding error, malformed source,
-        # tree-sitter binding bug, ...) skips this one file instead of taking
-        # down the whole scan.
-        from cgh.state.activity import log as _act_log
-
-        msg = f"{path}: {type(exc).__name__}: {exc}"
-        print(f"[cgh] parse error: {msg}", file=sys.stderr, flush=True)
-        _act_log(root, "parse_error", msg)
-        _relink_calls_named(conn, str(path), old_names, root, old_classes)
-        return False
 
     lang = idx.lang
 

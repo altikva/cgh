@@ -94,6 +94,16 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   and date. With `scope="all"`, notes of other repos are dated too (#683).
 
 ### Added
+- **`cgh setup refresh` updates the texts cgh installed in a repo, and nothing
+  else.** The rules, skills and blocks of `AGENTS.md`, `GEMINI.md` and
+  `CLAUDE.md` stayed as they were after an upgrade, and could name tools that no
+  longer exist. `cgh setup <agent>` updates them but also writes the MCP config,
+  the hooks and the permissions, and overwrites an edited skill. The new command
+  creates no file. It replaces a text only when a released cgh wrote it, and
+  keeps and names one you edited. `--dry-run` writes nothing and exits 1 when
+  there is something to update. `cgh doctor` now checks these texts for every
+  agent, and a session start says in one line when some are old. See
+  [docs/UPGRADING-0.22.md](docs/UPGRADING-0.22.md) (#677).
 - **Every `knowledge_search` hit says when it was `recorded`.** Only the first
   one had a date, as an epoch number, so two notes that disagree could not be
   told apart by age. At the default limit the answer keeps its size: the end of

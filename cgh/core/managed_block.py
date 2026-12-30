@@ -219,8 +219,12 @@ def _replace(target: Path, old: bytes | None, new: bytes) -> None:
         # The swap only needs the directory: respect a read-only file.
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target))
     staged = target.with_name(f".{target.name}.{secrets.token_hex(4)}.tmp")
+    # A copy of a private file must not be readable by others, even while it is
+    # written: it starts with the owner's rights only. A new file gets what the
+    # umask leaves, as open() does.
+    mode = 0o666 if old is None else target.stat().st_mode & 0o600
     try:
-        with open(staged, "xb") as fh:
+        with open(staged, "xb", opener=lambda *a: os.open(*a, mode)) as fh:
             fh.write(new)
         if old is not None:
             os.chmod(staged, target.stat().st_mode & 0o7777)

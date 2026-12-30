@@ -2487,6 +2487,49 @@ def _setup_repair(root: Path, dry_run: bool = False) -> None:
     )
 
 
+def _setup_refresh(root: Path, dry_run: bool = False) -> None:
+    """`cgh setup refresh`: bring the texts cgh installed under `root` up to
+    date, and nothing else. A text a person edited is kept and named.
+
+    Exits 2 when a file could not be read or written. A dry run exits 1 when
+    there is something to update."""
+    from cgh.integrations.text_refresh import Scan
+    from cgh.integrations.worktree import in_git_worktree
+
+    def show(line: str = "") -> None:
+        console.print(line, soft_wrap=True, markup=False, highlight=False)
+
+    scan = Scan(root)
+    if not scan.texts and not scan.current:
+        show("No cgh text in this repo. `cgh init` installs them.")
+        return
+    if not dry_run:
+        scan.refresh()
+
+    show("cgh texts in this repo\n")
+    for line in scan.report():
+        show(line)
+    if scan.texts:
+        show()
+    changed, failed = scan.count("old") + scan.count("updated"), scan.count("error")
+    totals = [f"{changed} {'to update' if dry_run else 'updated'}"]
+    for number, label in (
+        (scan.count("kept"), "kept"),
+        (scan.count("retired"), "not shipped"),
+        (failed, "failed"),
+    ):
+        if number:
+            totals.append(f"{number} {label}")
+    summary = ", ".join(totals) if changed or len(totals) > 1 else "All up to date"
+    show(summary + (". Nothing was written." if dry_run else "."))
+    if changed and in_git_worktree(root):
+        show("In this worktree, git does not show changes to files `cgh init` hid.")
+    if failed:
+        raise SystemExit(2)
+    if dry_run and changed:
+        raise SystemExit(1)
+
+
 def cmd_setup(args) -> None:
     """
     Generate integration files for AI tools.
@@ -2503,7 +2546,8 @@ def cmd_setup(args) -> None:
 
     console.print(LOGO)
 
-    valid = ("claude", "cursor", "codex", "gemini", "bob", "all", "migrate", "repair")
+    valid = ("claude", "cursor", "codex", "gemini", "bob", "all")
+    valid += ("migrate", "repair", "refresh")
     if target not in valid:
         console.print(f"[dim]Unknown target: {target}[/dim]")
         console.print(f"[dim]Options: {', '.join(valid)}[/dim]")
@@ -2515,6 +2559,10 @@ def cmd_setup(args) -> None:
 
     if target == "repair":
         _setup_repair(root, dry_run=bool(getattr(args, "dry_run", False)))
+        return
+
+    if target == "refresh":
+        _setup_refresh(root, dry_run=bool(getattr(args, "dry_run", False)))
         return
 
     targets = (

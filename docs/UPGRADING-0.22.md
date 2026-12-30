@@ -24,7 +24,7 @@ Each of these is named in the output, with the reason:
 
 | Line | What it means |
 |---|---|
-| `kept` | You edited the text, it is reached through a link, or the marks around the block are damaged. cgh does not touch it. To get the new text, delete yours and run `cgh setup <agent>`. |
+| `kept` | You edited the text, it is reached through a symbolic link, or the marks around the block are damaged. cgh does not touch it. To get the new text, delete yours and run `cgh setup <agent>`. That command also overwrites every other skill you edited for that agent: save those first. |
 | `not shipped` | cgh no longer ships this text, or ships it under another name. Delete it if you do not need it. |
 | `not installed` | A skill this version adds. `cgh setup <agent>` installs it. |
 | `failed` | The file could not be read or written. The other files are still updated, and the command exits 2. |

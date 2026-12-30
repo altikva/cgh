@@ -145,6 +145,10 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   up from 12%, and 94% of the real calls are found, down from 96%. Imports
   resolve when `go.mod` sits below the repo root, and across modules joined by
   `go.work` or a local `replace`. Struct embedding is recorded as a base.
+- **The MCP server rename names the old server again.** The help and messages of
+  `cgh setup migrate` and `cgh doctor`, and the 0.19 upgrade guide with its
+  script, said "cgh to cgh" instead of "codegraph to cgh". The rename itself was
+  not affected.
 - **`knowledge_search` without a question no longer says that nothing is
   recorded.** It points to `knowledge_list` (#683).
 - **Claude Code sees every cgh tool again.** `[tools] expose = "auto"` lists the
@@ -897,14 +901,14 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   notice: uninstall it. These formats no longer count as opaque artifacts.
 
 - **The MCP server is named `cgh`.** `cgh init` and `cgh setup` register
-  it as `cgh` instead of `cgh`, so agents see `mcp__cgh__<tool>` and
+  it as `cgh` instead of `codegraph`, so agents see `mcp__cgh__<tool>` and
   the Claude allow rules are `mcp__cgh` / `mcp__cgh__*`. The product has
   one name everywhere. Migration: run `cgh setup migrate` once per repo
   (`cgh init` and `cgh setup <tool>` do it too). It moves the old entry in
   `.mcp.json`, `.cursor/mcp.json` and `.bob/mcp.json` with its settings
-  and renames the `mcp__cgh` allow rules in `.claude/settings*.json`;
+  and renames the `mcp__codegraph` allow rules in `.claude/settings*.json`;
   deny and ask rules keep the original and gain a `mcp__cgh` twin. The
-  rename is refused, and the repo stays on `cgh`, while a deny / ask
+  rename is refused, and the repo stays on `codegraph`, while a deny / ask
   rule in user or managed settings, a hook matcher, or an unreadable
   settings file would stop applying to the new names (`--force`
   overrides). `cgh doctor` flags a repo still on the old name, and fails
@@ -914,7 +918,7 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   README and package descriptions now present cgh as the project memory of
   your coding agents, plus a code and document graph. Nothing to migrate
   beyond the MCP server rename above: the command, the PyPI and npm
-  packages, the `cgh` import and the `.cgh/` directory keep
+  packages, the `codegraph` import and the `.codegraph/` directory keep
   their names.
 
 - **License: Apache-2.0.** cgh, its first-party plugins, the SDK and the

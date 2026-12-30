@@ -311,7 +311,9 @@ def test_exports_lead_to_the_sources_they_are_built_from(tmp_path, raw, found):
     assert hit == (server / found if found else None)
 
 
-@pytest.mark.parametrize("how", ["above", "exports", "linked"])
+@pytest.mark.parametrize(
+    "how", ["above", "alone", "exports", "linked", "relative", "alias", "extra"]
+)
 def test_a_package_outside_the_repo_is_not_recorded(tmp_path, how):
     from cgh.core.db import get_connection, reset_connection
     from cgh.indexer import index_repo
@@ -320,17 +322,29 @@ def test_a_package_outside_the_repo_is_not_recorded(tmp_path, how):
     _package(outside, {"name": "zz"}, "index.js")
     _package(tmp_path, {"workspaces": ["other/*"]})
     root = tmp_path / "repo"
-    _package(root, {"workspaces": ["packages/*"]}, "a.js")
-    (root / "a.js").write_text("const z = require('zz');\nfunction f() { z(); }\n")
+    _package(root, {} if how == "alone" else {"workspaces": ["packages/*"]}, "a.js")
+    name = "../other/z/index" if how in ("relative", "extra") else "zz"
+    (root / "a.js").write_text(
+        f"const z = require('{name}');\nfunction f() {{ z(); }}\n"
+    )
     if how == "exports":
         climbs = {"name": "zz", "exports": "../../../other/z/index.js"}
         _package(root / "packages" / "z", climbs)
     elif how == "linked":
         _package(root / "packages" / "z", {"name": "zz", "main": "in.js"})
         (root / "packages" / "z" / "in.js").symlink_to(outside / "index.js")
+    elif how == "alias":
+        paths = '{"compilerOptions": {"paths": {"zz": ["../other/z/index.js"]}}}'
+        (root / "tsconfig.json").write_text(paths)
     (root / ".cgh").mkdir()
+    if how == "extra":
+        (root / ".cgh" / "config.toml").write_text('[cgh]\nextra_dirs = ["../other"]\n')
     index_repo(root, verbose=False)
     conn = get_connection(root)
     paths = [row["path"] for row in conn.find_nodes("File", return_fields=["path"])]
+    links = conn.find_neighbors("IMPORTS", src_key=f"{root}/a.js", return_dst=["path"])
     reset_connection(root)
-    assert paths and not [path for path in paths if "/other/" in path]
+    found = [f"{outside}/index.js"] if how == "extra" else []
+    assert f"{root}/a.js" in paths
+    assert [path for path in paths if path.endswith("z/index.js")] == found
+    assert [row["dst_path"] for row in links] == found

@@ -16,7 +16,7 @@ from pathlib import Path
 # Cache the package-name → directory map per workspace root so we don't
 # re-walk the workspace globs on every TS file in the same repo.
 _WORKSPACE_CACHE: dict[str, dict[str, Path]] = {}
-_ROOTS_CACHE: dict[tuple[Path, Path | None], tuple[Path, ...]] = {}
+_ROOTS_CACHE: dict[tuple[Path, tuple[Path, ...]], tuple[Path, ...]] = {}
 
 
 def _read_json(path: Path) -> dict:
@@ -188,16 +188,16 @@ def load_packages(start_dir: Path) -> dict[str, Path]:
     return _WORKSPACE_CACHE[key]
 
 
-def _workspace_roots(start_dir: Path, repo_root: Path | None) -> tuple[Path, ...]:
+def _workspace_roots(start_dir: Path, folders: tuple[Path, ...]) -> tuple[Path, ...]:
     """The workspaces ``start_dir`` is in, the nearest first: an example app
     with workspaces of its own still sees the packages of the repo around it.
-    None above ``repo_root``."""
-    key = (start_dir, repo_root)
+    None outside ``folders``."""
+    key = (start_dir, folders)
     if key not in _ROOTS_CACHE:
         roots: list[Path] = []
         root = _find_workspace_root(start_dir)
         while root is not None:
-            if repo_root is not None and not root.is_relative_to(repo_root):
+            if folders and not any(root.is_relative_to(f) for f in folders):
                 break
             roots.append(root)
             root = _find_workspace_root(root.parent) if root != root.parent else None
@@ -206,7 +206,7 @@ def _workspace_roots(start_dir: Path, repo_root: Path | None) -> tuple[Path, ...
 
 
 def resolve_workspace_import(
-    raw_import: str, importer_dir: Path, repo_root: Path | None = None
+    raw_import: str, importer_dir: Path, folders: tuple[Path, ...] = ()
 ) -> list[Path]:
     """
     If `raw_import` starts with a known workspace package name, return
@@ -214,17 +214,15 @@ def resolve_workspace_import(
     extension / index-file resolution on top.
 
     Empty list when no workspace exists or the import doesn't match a
-    known package name. Nothing outside ``repo_root`` (resolved) is named.
+    known package name. A workspace outside ``folders``, when given, is not
+    looked at.
     """
     parts = raw_import.split("/")
     size = 2 if raw_import.startswith("@") else 1
     name, subpath = "/".join(parts[:size]), "/".join(parts[size:])
-    for root in _workspace_roots(importer_dir, repo_root):
+    for root in _workspace_roots(importer_dir, folders):
         if name in (packages := load_packages(root)):
-            found = _entry_candidates(packages[name], subpath)
-            if repo_root is None:
-                return found
-            return [p for p in found if p.resolve().is_relative_to(repo_root)]
+            return _entry_candidates(packages[name], subpath)
     return []
 
 

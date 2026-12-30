@@ -157,6 +157,10 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   package.json, with its conditions and `*`, and a compiled file that is not
   there (`dist/adapters/express.mjs`) leads to the one in `src/`. An example app
   with workspaces of its own also sees the packages of the repo around it.
+- **A JavaScript import that leaves the repo is no longer followed.** A relative
+  path that climbs, a tsconfig alias or a package of a folder above the repo put
+  a file from outside in the graph. Files of the configured `extra_dirs` still
+  link.
 - **Go calls follow a type that another file declares.** The type of a receiver
   was known only when the same file declared it. cgh now follows the result of a
   function, a struct field, an embedded type or a package variable through the

@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import os
 import sys
+import tomllib
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import lru_cache
 from pathlib import Path
 
 # Extensions to try when a JS/TS import has no explicit extension.
@@ -308,10 +310,39 @@ def _js_source_roots(importer_dir: Path, repo_root: Path) -> tuple[Path, ...]:
     return result
 
 
-def _resolve_target_with_exts(target: Path, root: Path) -> Path | None:
+@lru_cache(maxsize=16)
+def _repo_folders(root: Path, config: Path, _mtime_ns: int) -> tuple[Path, ...]:
+    try:
+        data = tomllib.loads(config.read_text(encoding="utf-8"))
+        extra = data.get("cgh", {}).get("extra_dirs", [])
+        return (root, *((root / str(folder)).resolve() for folder in extra))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return (root,)
+
+
+def repo_folders(repo_root: Path) -> tuple[Path, ...]:
+    """The folders cgh indexes for a repo: its root, and the extra_dirs of its
+    config."""
+    from cgh.core.config import CONFIG_FILE, state_dir_for
+
+    config = state_dir_for(repo_root) / CONFIG_FILE
+    try:
+        mtime = config.stat().st_mtime_ns
+    except OSError:
+        return (repo_root.resolve(),)
+    return _repo_folders(repo_root.resolve(), config, mtime)
+
+
+def within(path: Path, folders: tuple[Path, ...]) -> bool:
+    """Whether ``path`` is in one of ``folders``, once its links are followed."""
+    path = path.resolve()
+    return any(path.is_relative_to(folder) for folder in folders)
+
+
+def _resolve_target_with_exts(target: Path, folders: tuple[Path, ...]) -> Path | None:
     """Given a bare path, try common JS/TS extensions, then a directory's index
     file or the "main" of its package.json (``require('..')`` in the tests of a
-    package). That file is read, and followed, inside ``root`` only."""
+    package). That file is read, and followed, inside ``folders`` only."""
     if target.is_file():
         return target
     with_ext = [target.with_name(target.name + ext) for ext in _JS_TS_EXTS]
@@ -324,7 +355,7 @@ def _resolve_target_with_exts(target: Path, root: Path) -> Path | None:
         return None
     if hit := _try_paths([target / idx for idx in _JS_TS_INDEX]):
         return hit
-    if not target.resolve().is_relative_to(root):
+    if not within(target, folders):
         return None
     from cgh.imports.workspaces import _read_json
 
@@ -332,7 +363,7 @@ def _resolve_target_with_exts(target: Path, root: Path) -> Path | None:
     if not isinstance(main, str) or not main:
         return None
     entry = (target / main).resolve()
-    if not entry.is_relative_to(root):
+    if not within(entry, folders):
         return None
     return _try_paths([entry, *(Path(f"{entry}{ext}") for ext in _JS_TS_EXTS)])
 
@@ -350,11 +381,25 @@ def resolve_js_ts(
       4. the ``~/`` and ``@/`` framework convention (Nuxt, Vite)
       5. workspace packages (npm, pnpm, yarn)
 
+    A file outside of the repo and of its configured extra directories is
+    skipped, whichever layer found it.
+
     Bare specifiers (``"react"``, ``"h3"``, ``"node:crypto"``) return None:
     they are third-party deps, not user code.
     """
+    folders = repo_folders(repo_root)
+    for hit in _js_ts_files(source_module, importer_path, repo_root, folders):
+        if within(hit, folders):
+            return hit
+    return None
+
+
+def _js_ts_files(
+    source_module: str, importer_path: Path, repo_root: Path, folders: tuple[Path, ...]
+) -> Iterator[Path]:
+    """The files each layer of resolve_js_ts finds, in order."""
     if not source_module:
-        return None
+        return
 
     importer = importer_path.resolve()
     importer_dir = importer.parent
@@ -364,19 +409,23 @@ def resolve_js_ts(
     # 1. Relative, anchor at the importer's directory.
     if source_module.startswith("."):
         target = (importer_dir / source_module).resolve()
-        return _resolve_target_with_exts(target, root)
+        if hit := _resolve_target_with_exts(target, folders):
+            yield hit
+        return
 
     # 2. Absolute-from-root: '/src/utils' → repo_root + 'src/utils'
     if source_module.startswith("/"):
         target = (root / source_module.lstrip("/")).resolve()
-        return _resolve_target_with_exts(target, root)
+        if hit := _resolve_target_with_exts(target, folders):
+            yield hit
+        return
 
     # 3. tsconfig path alias
     from cgh.imports.tsconfig import resolve_alias
 
     for cand in resolve_alias(source_module, importer_dir):
-        if hit := _resolve_target_with_exts(cand, root):
-            return hit
+        if hit := _resolve_target_with_exts(cand, folders):
+            yield hit
 
     # 4. Framework convention: `~/x` and `@/x` address the app source root in
     # Nuxt and Vite. `@scope/pkg` is a package, not an alias, so the second
@@ -384,20 +433,17 @@ def resolve_js_ts(
     if source_module[:2] in ("~/", "@/"):
         rest = source_module[2:]
         for base in _js_source_roots(importer_dir, root):
-            if hit := _resolve_target_with_exts(base / rest, root):
-                return hit
+            if hit := _resolve_target_with_exts(base / rest, folders):
+                yield hit
 
     # 5. Workspace package (npm / pnpm / yarn). Imports of the form
     # `@scope/pkg` or `bare-pkg/subpath` resolve to the package's entry
     # point or the named subpath inside the workspace directory.
     from cgh.imports.workspaces import resolve_workspace_import
 
-    for cand in resolve_workspace_import(source_module, importer_dir, root):
-        hit = _resolve_target_with_exts(cand, root)
-        if hit and hit.resolve().is_relative_to(root):
-            return hit
-
-    return None
+    for cand in resolve_workspace_import(source_module, importer_dir, folders):
+        if hit := _resolve_target_with_exts(cand, folders):
+            yield hit
 
 
 # Languages with a resolver behind them. Everything else parses its imports

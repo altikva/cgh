@@ -297,11 +297,19 @@ def print_resume_header(root: Path, payload: dict) -> str:
         f"{instructions} standing instruction(s), {digests} session "
         f"digest(s), {plans} plan(s)."
     )
-    print(
-        "Call the cgh `resume` tool (optionally with your task) "
-        "to load it before re-deriving anything: a short summary, "
-        "detail on demand."
-    )
+    if instructions:
+        print(
+            "Call the cgh `resume` tool (optionally with your task) "
+            "to load it before re-deriving anything: a short summary, "
+            "detail on demand."
+        )
+    else:
+        # The titles above already say what is known. In a trial, agents paid
+        # for a resume at every start, and it told them nothing more.
+        print(
+            "Call the cgh `resume` tool only to continue earlier work; "
+            "another task does not need it."
+        )
     if payload.get("session_id"):
         print(
             f"cgh session id: {payload['session_id']} (use it as session_id "

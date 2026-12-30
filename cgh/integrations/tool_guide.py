@@ -29,5 +29,6 @@ Notes from earlier sessions, NOT code:
     result says nothing about the code.
   - memory_search(query): the user's agent memory. context_for_task also
     lists the matching plans.
-  - resume(): once at session start, reloads the last session.
+  - resume(): reloads the last session. Call it at session start, unless
+    the cgh header there says it is not needed.
 """

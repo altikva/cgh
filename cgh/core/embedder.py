@@ -16,7 +16,10 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import tempfile
+from pathlib import Path
 from typing import Protocol
 
 import numpy as np
@@ -108,6 +111,50 @@ class NeuralEmbedder:
         mat = np.vstack(list(self._emb.embed(texts))).astype(np.float32)
         norms = np.linalg.norm(mat, axis=1, keepdims=True)
         return mat / np.where(norms == 0, 1.0, norms)
+
+
+class MultilingualEmbedder:
+    """fastembed (paraphrase-multilingual-MiniLM-L12-v2), for texts in several
+    languages. It reads 128 tokens and cuts the rest. Never downloads: it raises
+    when the model is not cached."""
+
+    mode = "multilingual"
+
+    def __init__(self) -> None:
+        import fastembed
+
+        self._emb = fastembed.TextEmbedding(MULTILINGUAL_MODEL, local_files_only=True)
+        # The release is part of the name: one of them changed how the vectors
+        # of this model are pooled, and the two kinds do not compare.
+        self.model = f"{MULTILINGUAL_MODEL}@fastembed-{fastembed.__version__}"
+
+    def embed(self, texts: list[str]) -> np.ndarray:
+        mat = np.vstack(list(self._emb.embed(texts))).astype(np.float32)
+        norms = np.linalg.norm(mat, axis=1, keepdims=True)
+        return mat / np.where(norms == 0, 1.0, norms)
+
+
+MULTILINGUAL_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+_MULTILINGUAL_FOLDER = "models--qdrant--paraphrase-multilingual-minilm-l12-v2-onnx-q"
+
+
+def cached_multilingual_model() -> Path | None:
+    """The folder of the multilingual model already on this machine, or None.
+    Only looks at files: nothing is imported, created or downloaded."""
+    cache = Path(
+        os.getenv("FASTEMBED_CACHE_PATH")
+        or os.path.join(tempfile.gettempdir(), "fastembed_cache")
+    )
+    try:
+        for folder in sorted(cache.iterdir()):
+            if folder.name.lower() != _MULTILINGUAL_FOLDER:
+                continue
+            for snapshot in sorted((folder / "snapshots").iterdir()):
+                if (snapshot / "model_optimized.onnx").is_file():
+                    return snapshot
+    except OSError:
+        return None
+    return None
 
 
 class EmbedderUnavailable(RuntimeError):

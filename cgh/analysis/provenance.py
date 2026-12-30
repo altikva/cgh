@@ -34,10 +34,12 @@ from cgh.analysis.call_rules import (
     BARE,
     CLS,
     EXTERNAL,
+    INNER,
     MOD,
     SELF,
     Site,
     go_typed,
+    is_inner,
     real,
 )
 
@@ -63,12 +65,17 @@ def _file_of(fn_id: str) -> str:
 
 
 def _class_of(fn_id: str) -> str:
+    if is_inner(fn_id):
+        return ""
     qual = fn_id.rsplit("::", 1)[-1]
     return qual.rsplit(".", 1)[0] if "." in qual else ""
 
 
 def _name_of(fn_id: str) -> str:
-    return fn_id.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+    qual = fn_id.rsplit("::", 1)[-1]
+    if is_inner(fn_id):
+        return qual.rpartition("/")[2].partition("~")[0]
+    return qual.rsplit(".", 1)[-1]
 
 
 class EdgeProvenance:
@@ -155,6 +162,8 @@ class EdgeProvenance:
         """True when the shape of by-name ``site`` alone selects ``target``,
         mirroring the certain branches of call_rules.targets_for."""
         file_path, _name, _to, kind, hint, ctx = site
+        if kind == INNER:
+            return target == hint
         t_file = _file_of(target)
         t_cls = _class_of(target)
         if t_cls and kind in (CLS, ATTR) and hint.endswith(os.sep):

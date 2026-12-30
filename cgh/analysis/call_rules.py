@@ -30,6 +30,7 @@ SELF = "self"  # self.f(), cls.f(), this.f(), super().f(); ctx "Class:Base1,Base
 MOD = "mod"  # m.f() where m is an imported module; hint = its file
 CLS = "cls"  # C.f(), C().f() or self.x.f() with x typed C; ctx = "C"
 ATTR = "attr"  # obj.f() on a receiver of unknown type
+INNER = "inner"  # f() where f is written inside a function; hint = its id
 # A Go call on an interface. Never stored: go_typed tells it from CLS.
 IFACE = "iface"
 
@@ -325,8 +326,10 @@ def _shape(
             # classic script, which does see the globals of the others.
             return BARE, EXTERNAL, ""
         return BARE, "", ""
+    if ref.receiver.startswith("="):
+        return INNER, ref.receiver[1:], ""
     if ref.receiver in (SELF, "super"):
-        own = fn.class_name or ""
+        own = fn.class_name or fn.this_class
         own_bases = ",".join(bases.get(own, ()))
         return SELF, "", f"{'' if ref.receiver == 'super' else own}:{own_bases}"
     if ref.receiver == "?":
@@ -420,9 +423,10 @@ def site_rows(
                     # f() where f is the module itself, whatever the file
                     # that defines the function calls it.
                     hint, name = exported_function(hint, root) or (hint, name)
-                if kind == ATTR and fn.class_name and lang != "go":
+                own = fn.class_name or fn.this_class
+                if kind == ATTR and own and lang != "go":
                     # The caller's class and bases, see unknown_receiver.
-                    ctx = f"{fn.class_name}:{','.join(bases.get(fn.class_name, ()))}"
+                    ctx = f"{own}:{','.join(bases.get(own, ()))}"
                 row = (fn.id, name, "", kind, hint, ctx)
                 if row not in seen:
                     seen.add(row)
@@ -601,11 +605,20 @@ class _Pool:
         return self.few_roots(site.name)
 
 
+def is_inner(fn_id: str) -> bool:
+    """Whether a JS / TS function is written inside another one: its id is
+    ``<file>::<outer>/<name>``, and no other file can call it by its name."""
+    _, slash, name = fn_id.rsplit("::", 1)[-1].rpartition("/")
+    return bool(slash) and name.partition("~")[0].replace("$", "_").isidentifier()
+
+
 class Candidates:
     """Every function of one name, with the pools of each kind of caller."""
 
     def __init__(self, targets: list[Target], root: str | None) -> None:
         self.root = root
+        self.inner = {t.id: t for t in targets if is_inner(t.id)}
+        targets = [t for t in targets if t.id not in self.inner]
         self.info = [
             (t, family(t.file_path), is_test_path(t.file_path, root)) for t in targets
         ]
@@ -662,6 +675,9 @@ def targets_for(
     if not isinstance(candidates, Candidates):
         candidates = Candidates(candidates, root)
     caller = site.file_path
+    if site.kind == INNER:
+        target = candidates.inner.get(site.hint)
+        return [target] if target else []
     pool = candidates.pool(family(caller), is_test_path(caller, root))
     kind = site.kind
     if not kind:
@@ -670,6 +686,11 @@ def targets_for(
     if site.hint.endswith(os.sep):
         return _go_targets(site, pool, hierarchy or {})
     if kind == BARE:
+        if site.hint not in ("", EXTERNAL) and family(caller) == "js":
+            # `import { f as g }` next to a function f of this file.
+            found = pool.from_hint(site.hint)
+            if found:
+                return found
         local = pool.in_file(False, caller)
         if local:
             return local
@@ -681,9 +702,17 @@ def targets_for(
     if kind == MOD:
         if site.hint == EXTERNAL:
             return []
-        return (pool.from_hint(site.hint) if site.hint else None) or pool.outside_tests(
-            root
-        )
+        found = pool.from_hint(site.hint) if site.hint else None
+        if found:
+            return found
+        found = pool.outside_tests(root)
+        if family(caller) == "js" and (
+            site.name in COMMON_METHODS or len(found) > MAX_METHOD_FANOUT
+        ):
+            # `const app = require('./app')(); app.get()`: what the module
+            # returns, so a common name is a guess.
+            return []
+        return found
     if kind == SELF:
         own, _, bases = site.ctx.partition(":")
         if own:
@@ -701,6 +730,15 @@ def targets_for(
         # The receiver's class is known: its own method, else the one it
         # inherits, before any guess from the files the caller imports.
         found = pool.by_class.get(site.ctx) or pool.inherited(site.ctx, hierarchy or {})
+        if (
+            not found
+            and site.hint
+            and site.ctx[:1].islower()
+            and family(caller) == "js"
+        ):
+            # `export const nodeOps = { insert, remove }`: an object, which
+            # holds functions of the module it comes from.
+            found = pool.from_hint(site.hint)
         return found or pool.unknown_receiver(site, imported)
     return pool.unknown_receiver(site, imported)
 

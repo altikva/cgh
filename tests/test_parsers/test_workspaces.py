@@ -255,3 +255,111 @@ class TestResolveJsTsWithWorkspace:
         result = resolve_js_ts("@wb/shared/auth", importer, tmp_path)
         assert result is not None
         assert result.name == "auth.ts"
+
+
+def _package(folder, data, *sources):
+    import json
+
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "package.json").write_text(json.dumps(data))
+    for name in sources:
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("export const a = 1;\n")
+
+
+@pytest.mark.parametrize(
+    ("raw", "found"),
+    [
+        ("@x/server", "src/index.ts"),
+        ("@x/server/adapters/express", "src/adapters/express.ts"),
+        ("@x/server/plugins/log", "src/plugins/log/index.ts"),
+        ("@x/server/raw", "raw.ts"),
+        ("@x/server/rpc", "src/rpc.ts"),
+        ("@x/server/nothing", None),
+        ("@x/serverless", None),
+    ],
+)
+def test_exports_lead_to_the_sources_they_are_built_from(tmp_path, raw, found):
+    from cgh.imports.resolver import resolve_js_ts
+
+    built = {"types": "./dist/{}.d.mts", "default": "./dist/{}.mjs"}
+
+    def entry(name):
+        return {"import": {k: v.format(name) for k, v in built.items()}}
+
+    exports = {
+        ".": entry("index"),
+        "./adapters/express": entry("adapters/express"),
+        "./plugins/*": {"import": "./dist/esm/plugins/*/index.js"},
+    }
+    server = tmp_path / "packages" / "server"
+    _package(tmp_path, {"workspaces": ["packages/*", "examples/*"]})
+    _package(
+        server,
+        {"name": "@x/server", "exports": exports},
+        "src/index.ts",
+        "src/adapters/express.ts",
+        "src/plugins/log/index.ts",
+        "src/rpc.ts",
+        "raw.ts",
+    )
+    # An example with workspaces of its own still sees the packages around it.
+    app = tmp_path / "examples" / "app"
+    _package(app, {"name": "app", "workspaces": ["web"]}, "web/a.ts")
+    hit = resolve_js_ts(raw, app / "web" / "a.ts", tmp_path)
+    assert hit == (server / found if found else None)
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        "above",
+        "alone",
+        "exports",
+        "linked",
+        "relative",
+        "alias",
+        "extra",
+        "mono",
+        "include",
+    ],
+)
+def test_a_package_outside_the_repo_is_not_recorded(tmp_path, how):
+    from cgh.core.db import get_connection, reset_connection
+    from cgh.indexer import index_repo
+
+    outside = tmp_path / "other" / "z"
+    _package(outside, {"name": "zz"}, "index.js")
+    _package(tmp_path, {"workspaces": ["other/*"]})
+    root = tmp_path / "repo"
+    _package(root, {} if how == "alone" else {"workspaces": ["packages/*"]}, "a.js")
+    name = "../other/z/index" if how in ("relative", "extra", "include") else "zz"
+    (root / "a.js").write_text(
+        f"const z = require('{name}');\nfunction f() {{ z(); }}\n"
+    )
+    if how == "exports":
+        climbs = {"name": "zz", "exports": "../../../other/z/index.js"}
+        _package(root / "packages" / "z", climbs)
+    elif how == "linked":
+        _package(root / "packages" / "z", {"name": "zz", "main": "in.js"})
+        (root / "packages" / "z" / "in.js").symlink_to(outside / "index.js")
+    elif how == "alias":
+        paths = '{"compilerOptions": {"paths": {"zz": ["../other/z/index.js"]}}}'
+        (root / "tsconfig.json").write_text(paths)
+    (root / ".cgh").mkdir()
+    if how in ("extra", "mono"):
+        (root / ".cgh" / "config.toml").write_text('[cgh]\nextra_dirs = ["../other"]\n')
+    elif how == "include":
+        (root / ".cgh" / "config.toml").write_text(
+            f"[cgh]\ninclude_dirs = ['{tmp_path / 'other'}']\n"
+        )
+    index_repo(root, verbose=False)
+    conn = get_connection(root)
+    paths = [row["path"] for row in conn.find_nodes("File", return_fields=["path"])]
+    links = conn.find_neighbors("IMPORTS", src_key=f"{root}/a.js", return_dst=["path"])
+    reset_connection(root)
+    found = [f"{outside}/index.js"] if how in ("extra", "mono", "include") else []
+    assert f"{root}/a.js" in paths
+    assert [path for path in paths if path.endswith("z/index.js")] == found
+    assert [row["dst_path"] for row in links] == found

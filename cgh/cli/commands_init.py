@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from rich import box
@@ -32,7 +33,6 @@ from cgh.core.config import state_dir_for
 from cgh.core.managed_block import leave_alone, left_alone
 from cgh.core.utils import (
     ensure_dir,
-    naming_path,
     quiet_subprocess_kwargs,
     write_json_file,
 )
@@ -2102,55 +2102,61 @@ def _write_mcp_entry_toml(path: Path, entry: dict, blocked: bool) -> bool:
     untouched. False when the file is not one cgh can edit: it is left as it
     was and named."""
     import tomlkit
-    from tomlkit.exceptions import ParseError, TOMLKitError
-    from tomlkit.toml_file import TOMLFile
+    from tomlkit.exceptions import TOMLKitError
+    from tomlkit.items import InlineTable
 
+    from cgh.integrations.toml_config import (
+        NotEditable,
+        parse_config,
+        reads_back,
+        write_config,
+    )
+
+    old = path.read_bytes() if path.exists() else None
+    try:
+        doc = parse_config(old or b"")
+        before = tomlkit.dumps(doc)
+        servers = doc.get("mcp_servers")
+        if not isinstance(servers, dict):
+            servers = tomlkit.table()
+            doc["mcp_servers"] = servers
+        if isinstance(servers, InlineTable):
+            # An inline table only holds inline tables, and the text around a
+            # new one is put together by tomlkit: read it again before writing.
+            try:
+                _set_toml_server(servers, entry, blocked, tomlkit.inline_table)
+                clean = reads_back(doc)
+            except (ValueError, TOMLKitError):
+                clean = False
+            if not clean:
+                raise NotEditable("cgh cannot add to its inline mcp_servers table")
+        else:
+            _set_toml_server(servers, entry, blocked, tomlkit.table)
+        if tomlkit.dumps(doc) != before:
+            write_config(path, old, doc)
+    except NotEditable as why:
+        leave_alone(str(path), str(why))
+        return False
+    return True
+
+
+def _set_toml_server(
+    servers: dict, entry: dict, blocked: bool, new_table: Callable[[], dict]
+) -> None:
+    """Put ``entry`` in the ``mcp_servers`` table of a TOML document."""
     from cgh.integrations.mcp_name import migrate_servers, server_key_for
 
-    # Not read_text and write_text: they turn the line endings into those of
-    # the system.
-    file = TOMLFile(path)
-    old = None
-    if path.exists():
-        if path.read_bytes().startswith(b"\xef\xbb\xbf"):
-            leave_alone(str(path), "it starts with a UTF-8 byte order mark")
-            return False
-        try:
-            doc = file.read()
-        except UnicodeDecodeError:
-            leave_alone(str(path), "it is not in UTF-8, the encoding of TOML")
-            return False
-        except TOMLKitError as exc:
-            # Not the message of tomlkit: it can quote the file. Only a
-            # ParseError has a position, a key given twice in an inline table
-            # raises another error.
-            why = "it is not valid TOML"
-            if isinstance(exc, ParseError):
-                why += f" (line {exc.line}, column {exc.col})"
-            leave_alone(str(path), why)
-            return False
-        old = tomlkit.dumps(doc)
-    else:
-        doc = tomlkit.document()
-    servers = doc.get("mcp_servers")
-    if not isinstance(servers, dict):
-        servers = tomlkit.table()
-        doc["mcp_servers"] = servers
     if not blocked:
         migrate_servers(servers)
     key = server_key_for(servers, blocked)
     previous = servers.get(key)
     # Edited in place: a rebuilt table loses the comments written in it.
-    table = previous if isinstance(previous, dict) else tomlkit.table()
+    table = previous if isinstance(previous, dict) else new_table()
     for k, v in entry.items():
         if table.get(k) != v:
             table[k] = v
     if table is not previous:
         servers[key] = table
-    if tomlkit.dumps(doc) != old:
-        with naming_path(path):
-            file.write(doc)
-    return True
 
 
 def print_rename_blockers(blockers: list, forced: bool = False) -> None:

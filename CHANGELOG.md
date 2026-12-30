@@ -221,6 +221,14 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   and for `config.toml` anything but UTF-8 without a byte order mark, or a
   file that is not valid TOML, which used to end `cgh init` on a traceback.
   `cgh ensurepath` then exits 1 and gives the line to add.
+- **A write cut short no longer truncates `.codex/config.toml`.** `cgh init`,
+  `cgh setup codex` and `cgh setup repair` wrote it in place, so a full disk or
+  a killed process could lose the user's other servers. The new file is now
+  written next to the old one, then swapped with it. Line endings, mode and
+  links stay. A file changed by something else in the meantime is left alone and
+  named. When servers are written as one inline table
+  (`mcp_servers = { ... }`), cgh adds its entry there instead of stopping on a
+  traceback. `cgh setup repair` no longer quotes a file it cannot read (#710).
 
 ## [0.21.1] - 2026-12-19
 

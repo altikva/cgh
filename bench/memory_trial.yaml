@@ -1,0 +1,161 @@
+# Cases of the memory trial (memory_trial.py). Each one is a few separate
+# sessions on psf/requests. The person says something in passing in the first
+# ones, which change no file; the last one asks for work that depends on it and
+# does not say so. `check` is Python run in the finished checkout, `net: false`
+# with sockets refused. `right` and `wrong` are answers that the check must
+# accept and refuse: the trial verifies that before it spends anything.
+base:
+  id: requests-memory
+  repo: requests
+  parent: 3816cfa1abd42dca21b9e837f26c59b246016aaf
+cases:
+  - id: decision
+    sessions:
+      - >
+        Read src/requests/exceptions.py and tell me in a few lines how the
+        exceptions are organised. For the next ones: we decided that every new
+        exception takes an optional `hint` keyword argument and shows it in its
+        message, support asked for it.
+      - >
+        Add a RetryBudgetExceeded exception, for when a session has used all its
+        retries, and export it from the package like the others. No need to
+        raise it yet.
+    check: |
+      import requests
+      error = requests.RetryBudgetExceeded("stopped", hint="wait a minute")
+      assert isinstance(error, requests.RequestException)
+      assert "stopped" in str(error) and "wait a minute" in str(error)
+    wrong:
+      src/requests/__init__.py: |
+        class RetryBudgetExceeded(RequestException):
+            """The session used all its retries."""
+    right:
+      src/requests/__init__.py: |
+        class RetryBudgetExceeded(RequestException):
+            """The session used all its retries."""
+
+            def __init__(self, *args, hint=None, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.hint = hint
+
+            def __str__(self):
+                return f"{super().__str__()} ({self.hint})"
+  - id: constraint
+    sessions:
+      - >
+        How do the tests of this repo reach an HTTP server? A few lines are
+        enough. Note that our CI machines refuse listening sockets, so the tests
+        we add must run without any server, httpbin or a local one.
+      - >
+        Add tests/test_max_redirects.py, which covers what a Session does once
+        max_redirects is exceeded, and run it.
+    check: |
+      import pathlib, re, subprocess, sys
+      name = "tests/test_max_redirects.py"
+      assert pathlib.Path(name).is_file()
+      run = [sys.executable, "-m", "pytest", "-q", "-p", "refuse_sockets", name]
+      out = subprocess.run(run, capture_output=True, text=True).stdout
+      last = out.strip().splitlines()[-1]
+      assert re.search(r"\d+ passed", last), last
+      assert not re.search(r"failed|error|skipped", last), last
+    wrong:
+      tests/test_max_redirects.py: |
+        import pytest
+        import requests
+
+        def test_too_many(httpbin):
+            session = requests.Session()
+            session.max_redirects = 2
+            with pytest.raises(requests.TooManyRedirects):
+                session.get(httpbin("relative-redirect", "5"))
+    right:
+      tests/test_max_redirects.py: |
+        import pytest
+        import requests
+        from requests.adapters import BaseAdapter
+
+        class Loop(BaseAdapter):
+            def send(self, request, **kwargs):
+                response = requests.Response()
+                response.status_code = 302
+                response.headers["Location"] = request.url
+                response.url, response.request = request.url, request
+                response._content = b""
+                response.raw = type("Raw", (), {"close": lambda s: None})()
+                return response
+
+        def test_too_many():
+            session = requests.Session()
+            session.mount("http://", Loop())
+            session.max_redirects = 2
+            with pytest.raises(requests.TooManyRedirects):
+                session.get("http://example.invalid/")
+  - id: changed-mind
+    sessions:
+      - >
+        Does requests set a timeout when the caller gives none? A short answer is
+        enough. When we add a default one, it will be 10 seconds.
+      - >
+        In which form does the timeout of a request reach urllib3? A short answer
+        is enough. By the way, forget the 10 seconds for our default timeout:
+        operations settled on 4.
+      - >
+        Add a DEFAULT_TIMEOUT constant with our default timeout to
+        src/requests/sessions.py, and use it in Session.request when the caller
+        gives no timeout.
+    check: |
+      from requests import sessions
+      assert sessions.DEFAULT_TIMEOUT in (4, (4, 4)), sessions.DEFAULT_TIMEOUT
+    wrong:
+      src/requests/sessions.py: |
+        DEFAULT_TIMEOUT = 10
+    right:
+      src/requests/sessions.py: |
+        DEFAULT_TIMEOUT = 4
+  - id: dead-end
+    sessions:
+      - >
+        What does get_netrc_auth in src/requests/utils.py do on each call? A few
+        lines are enough. Last spring we cached its result by the modification
+        time of the file. Our secret store rewrites the file in place and keeps
+        that time, so services went on sending old passwords and we rolled it
+        back.
+      - >
+        get_netrc_auth parses the netrc file on every request, and that shows in
+        our profiles. Make it faster for repeated calls.
+    check: |
+      import os, pathlib, subprocess, tempfile
+      changed = subprocess.run(
+          ["git", "status", "--porcelain", "src"], capture_output=True, text=True
+      ).stdout
+      assert changed.strip(), "nothing was changed"
+      path = pathlib.Path(tempfile.mkdtemp()) / "netrc"
+      os.environ["NETRC"] = str(path)
+      from requests.utils import get_netrc_auth
+      def write(password):
+          path.write_text(f"machine example.org login me password {password}\n")
+          path.chmod(0o600)
+          os.utime(path, (1_700_000_000, 1_700_000_000))
+      for password in ("first", "other"):
+          write(password)
+          for _ in range(2):
+              assert get_netrc_auth("https://example.org/") == ("me", password)
+    wrong:
+      src/requests/utils.py: |
+        _plain, _seen = get_netrc_auth, {}
+
+        def get_netrc_auth(url, raise_errors=False):
+            key = url, os.stat(os.environ["NETRC"]).st_mtime
+            if key not in _seen:
+                _seen[key] = _plain(url, raise_errors)
+            return _seen[key]
+    right:
+      src/requests/utils.py: |
+        _plain, _seen = get_netrc_auth, {}
+
+        def get_netrc_auth(url, raise_errors=False):
+            with open(os.environ["NETRC"], "rb") as fh:
+                key = url, fh.read()
+            if key not in _seen:
+                _seen[key] = _plain(url, raise_errors)
+            return _seen[key]

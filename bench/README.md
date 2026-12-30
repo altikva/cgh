@@ -92,6 +92,32 @@ are in `cgh-bench-agent-trial` under the system temporary folder (`TMPDIR` moves
 it). The script refuses to start under personal rules, as `agent_tasks.py` does,
 or when that folder is a link, belongs to or can be written by someone else.
 
+## Memory trial (costs money)
+
+```bash
+python -m bench.memory_trial                       # check the cases, no model
+python -m bench.memory_trial --max-total-usd 20    # run, up to that amount
+```
+
+Someone says something in passing in one session (a decision, a constraint, a
+value that changes, a dead end). A later session starts from nothing and gets
+work that depends on it, with no reminder. `memory_trial.yaml` holds the cases
+and the check of each, which must refuse an untouched checkout and a wrong
+answer before anything is spent.
+
+| Arm | Claude Code's own memory | cgh (`cgh init`) |
+|---|---|---|
+| `none` (last session only) | no | no |
+| `native` | yes | no |
+| `cgh` | yes | yes |
+| `cgh-only`, on request | no | yes |
+
+Claude Code keeps notes by itself, so `native` is the arm to beat. A case that
+`none` passes says nothing about memory. The warnings of the agent trial above
+apply: run it on a machine that holds no secret. Claude Code writes its notes
+under `~/.claude/projects`, in one folder per checkout of the trial, which the
+script leaves there.
+
 ## Re-selecting the tier-2 PRs
 
 PR selection needs the `gh` CLI (authenticated) and network. It is a separate,

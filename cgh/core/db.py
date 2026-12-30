@@ -277,6 +277,17 @@ def get_readonly_connection(repo_root: str | Path | None = None) -> GraphDB | No
         return None
 
 
+# The first builds whose rows are not right yet.
+_incomplete: set[str] = set()
+
+
+def build_incomplete(repo_root: str | Path | None, yes: bool) -> None:
+    """Say whether the rows of the first_build in progress still miss something
+    that no later index would add. A build that ends so keeps nothing, and the
+    next index is a first one again."""
+    (_incomplete.add if yes else _incomplete.discard)(_cache_key(repo_root))
+
+
 @contextmanager
 def first_build(repo_root: str | Path | None = None) -> Iterator[bool]:
     """Run the first index of a DuckDB graph on a private SQLite one, then
@@ -290,7 +301,8 @@ def first_build(repo_root: str | Path | None = None) -> Iterator[bool]:
 
     The SQLite graph is a nameless temporary database, which SQLite keeps in
     memory, spills to disk when large and removes on close. A build stopped by
-    an exception still copies what it indexed; a killed process loses it.
+    an exception still copies what it indexed, unless that is build_incomplete;
+    a killed process loses it.
 
     The caller holds index_lock: it keeps the watcher's writes out until the
     copy is done.
@@ -305,13 +317,15 @@ def first_build(repo_root: str | Path | None = None) -> Iterator[bool]:
 
     staging = SQLiteGraphDB("")
     _conns[key] = staging
+    _incomplete.discard(key)
     try:
         yield True
     finally:
         if _conns.get(key) is staging:
             _conns[key] = target
             try:
-                target.load_from(staging.raw)
+                if key not in _incomplete:
+                    target.load_from(staging.raw)
             finally:
                 staging.close()
         else:

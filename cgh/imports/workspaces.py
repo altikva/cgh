@@ -19,11 +19,13 @@ _WORKSPACE_CACHE: dict[str, dict[str, Path]] = {}
 
 
 def _read_json(path: Path) -> dict:
-    """Best-effort JSON read; returns {} on any failure."""
+    """Best-effort JSON read; returns {} on any failure, and for a file whose
+    text is not UTF-8 or whose JSON is not an object."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
         return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _find_workspace_root(start_dir: Path) -> Path | None:

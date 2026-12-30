@@ -117,6 +117,25 @@ def test_an_interrupted_build_links_the_calls_it_read(repo):
     assert any("helper" in row and "run" in row for row in _dump(repo)["edge_calls"])
 
 
+def test_calls_left_unlinked_are_all_there_after_the_next_index(repo, monkeypatch):
+    indexer.index_repo(repo)
+    whole = _dump(repo)
+    _wipe(repo)
+    link = indexer._link_rows
+
+    def stop(*args, **kwargs):
+        link(*args, **kwargs)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(indexer, "_link_rows", stop)
+        with pytest.raises(KeyboardInterrupt):
+            indexer.index_repo(repo)
+    assert _dump(repo)["file"] == []
+    indexer.index_repo(repo)
+    assert _dump(repo) == whole
+
+
 def test_where_a_go_import_leads_is_forgotten_after_the_scan(repo):
     from cgh.imports.resolver import imports_looked_up_once, resolve_go
 

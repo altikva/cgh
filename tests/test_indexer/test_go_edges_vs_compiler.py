@@ -346,3 +346,44 @@ def test_a_guess_and_a_known_type_are_told_apart(tmp_path):
     assert prov.of(run, f"{store}Row.Save") == RESOLVED
     assert prov.of(run, f"{store}Open") == RESOLVED
     assert prov.of(f"{tmp_path}/guess.go::guess", f"{store}base.Close") == NAME
+
+
+@pytest.mark.parametrize("change", ["edit", "delete"])
+def test_a_scan_cut_before_the_links_is_finished_by_the_next(
+    tmp_path, monkeypatch, change
+):
+    from cgh import indexer
+
+    files = _typed("func run() { make1().Save() }")
+    row = (
+        'package main\n\nimport "example.com/app/store"\n\n'
+        "func make1() store.Row { return store.Row{} }\n"
+    )
+    files |= {"make.go": row}
+    calls = _index(tmp_path, files)
+    assert "store/store.go::Row.Save" in calls("main.go::run")
+
+    def cut(*_args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(indexer, "_purge_fts_orphans", cut)
+        if change == "delete":
+            _edit(tmp_path, "make.go", None)
+            with pytest.raises(KeyboardInterrupt), indexer._go_links_once(tmp_path):
+                conn = get_connection(tmp_path)
+                indexer._delete_file_relinking(conn, f"{tmp_path}/make.go", tmp_path)
+                cut()
+            assert calls("main.go::run") == {"store/store.go::Row.Save"}
+        else:
+            _edit(tmp_path, "make.go", row.replace("Row", "User"))
+            with pytest.raises(KeyboardInterrupt):
+                index_repo(tmp_path, verbose=False)
+    assert indexer.older_writer_pending(tmp_path)
+    index_repo(tmp_path, verbose=False)
+    if change == "edit":
+        assert calls("main.go::run") == {"make.go::make1", "store/user.go::User.Save"}
+    else:  # the type is not known any more: every Save, as after a full scan
+        named = {"store/store.go::Row", "store/user.go::User", "other/other.go::Row"}
+        assert calls("main.go::run") == {f"{owner}.Save" for owner in named}
+    assert not indexer.older_writer_pending(tmp_path)

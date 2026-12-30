@@ -308,10 +308,10 @@ def _js_source_roots(importer_dir: Path, repo_root: Path) -> tuple[Path, ...]:
     return result
 
 
-def _resolve_target_with_exts(target: Path) -> Path | None:
+def _resolve_target_with_exts(target: Path, root: Path) -> Path | None:
     """Given a bare path, try common JS/TS extensions, then a directory's index
     file or the "main" of its package.json (``require('..')`` in the tests of a
-    package)."""
+    package). That file is read, and followed, inside ``root`` only."""
     if target.is_file():
         return target
     with_ext = [target.with_name(target.name + ext) for ext in _JS_TS_EXTS]
@@ -324,12 +324,16 @@ def _resolve_target_with_exts(target: Path) -> Path | None:
         return None
     if hit := _try_paths([target / idx for idx in _JS_TS_INDEX]):
         return hit
+    if not target.resolve().is_relative_to(root):
+        return None
     from cgh.imports.workspaces import _read_json
 
     main = _read_json(target / "package.json").get("main")
     if not isinstance(main, str) or not main:
         return None
     entry = (target / main).resolve()
+    if not entry.is_relative_to(root):
+        return None
     return _try_paths([entry, *(Path(f"{entry}{ext}") for ext in _JS_TS_EXTS)])
 
 
@@ -355,21 +359,23 @@ def resolve_js_ts(
     importer = importer_path.resolve()
     importer_dir = importer.parent
 
+    root = repo_root.resolve()
+
     # 1. Relative, anchor at the importer's directory.
     if source_module.startswith("."):
         target = (importer_dir / source_module).resolve()
-        return _resolve_target_with_exts(target)
+        return _resolve_target_with_exts(target, root)
 
     # 2. Absolute-from-root: '/src/utils' → repo_root + 'src/utils'
     if source_module.startswith("/"):
-        target = (repo_root.resolve() / source_module.lstrip("/")).resolve()
-        return _resolve_target_with_exts(target)
+        target = (root / source_module.lstrip("/")).resolve()
+        return _resolve_target_with_exts(target, root)
 
     # 3. tsconfig path alias
     from cgh.imports.tsconfig import resolve_alias
 
     for cand in resolve_alias(source_module, importer_dir):
-        if hit := _resolve_target_with_exts(cand):
+        if hit := _resolve_target_with_exts(cand, root):
             return hit
 
     # 4. Framework convention: `~/x` and `@/x` address the app source root in
@@ -377,8 +383,8 @@ def resolve_js_ts(
     # character has to be a slash.
     if source_module[:2] in ("~/", "@/"):
         rest = source_module[2:]
-        for base in _js_source_roots(importer_dir, repo_root.resolve()):
-            if hit := _resolve_target_with_exts(base / rest):
+        for base in _js_source_roots(importer_dir, root):
+            if hit := _resolve_target_with_exts(base / rest, root):
                 return hit
 
     # 5. Workspace package (npm / pnpm / yarn). Imports of the form
@@ -387,7 +393,7 @@ def resolve_js_ts(
     from cgh.imports.workspaces import resolve_workspace_import
 
     for cand in resolve_workspace_import(source_module, importer_dir):
-        if hit := _resolve_target_with_exts(cand):
+        if hit := _resolve_target_with_exts(cand, root):
             return hit
 
     return None

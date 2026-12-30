@@ -534,17 +534,22 @@ _NAMES_PER_ROUND = 2000
 def _calls_linked_once(root: Path, first: bool) -> Iterator[None]:
     """With ``first``, link the calls when every file is in the graph, instead
     of trying those to a name again each time a file defines it. Only for a
-    first_build: killed halfway it keeps nothing, so no file can be left
-    recorded as done without its calls."""
+    first_build, which keeps nothing when it is killed halfway or when the
+    calls could not all be linked: no file can be left recorded as done without
+    its calls."""
     if not first:
         yield
         return
+    from cgh.core.db import build_incomplete
+
+    build_incomplete(root, True)
     token = _CALLS_WAIT.set(True)
     try:
         yield
     finally:
         _CALLS_WAIT.reset(token)
         _link_all_calls(get_connection(root), root)
+        build_incomplete(root, False)
 
 
 def _link_all_calls(conn: GraphDB, root: Path) -> None:
@@ -559,9 +564,13 @@ def _link_all_calls(conn: GraphDB, root: Path) -> None:
         _link_rows(conn, rows, ids, root, replace=None)
 
 
-# During a scan, the files that changed what they say about Go types, and None
-# outside of one: see _go_links_once.
-_GO_CHANGED: ContextVar[set[str] | None] = ContextVar("go_changed", default=None)
+# True during a scan, which resolves Go calls again at its end: see _go_links_once.
+_GO_WAITS: ContextVar[bool] = ContextVar("go_waits", default=False)
+
+# A file of the state directory that is there while Go calls wait to be resolved
+# again. The changed file is recorded, and skipped by the next scan, before
+# that: only this tells the next scan what an interrupted one left to do.
+_GO_PENDING = "go_links_pending"
 
 
 def _go_digest(conn: GraphDB, file_path: str) -> str:
@@ -571,40 +580,57 @@ def _go_digest(conn: GraphDB, file_path: str) -> str:
     return next((d for _, d in conn.name_refs_from(GO_TYPES, [file_path])), "")
 
 
-def _go_types_changed(conn: GraphDB, file_path: str, root: Path | None) -> None:
+def _go_types_change(root: Path | None) -> None:
+    """Note that Go calls must be resolved again, before the graph records the
+    file that changed what it declares."""
+    from cgh.core.config import state_dir_for
+
+    folder = state_dir_for(root) if root else None
+    if folder is not None and folder.is_dir():
+        (folder / _GO_PENDING).touch()
+
+
+def _go_types_changed(conn: GraphDB, root: Path | None) -> None:
     """Resolve again the Go calls on a value whose type another file declares,
     after a file changed what it declares: at once, or at the end of the scan
     in progress."""
-    waiting = _GO_CHANGED.get()
-    if waiting is not None:
-        waiting.add(file_path)
-        return
-    _relink_go_typed(conn, root)
+    if not _GO_WAITS.get():
+        _relink_go_typed(conn, root)
 
 
 def _relink_go_typed(conn: GraphDB, root: Path | None) -> None:
     names = conn.go_typed_site_names()
     if names:
         _resolve_inbound_calls(conn, "", [], names, root)
+    if root:
+        from cgh.core.config import state_dir_for
+
+        (state_dir_for(root) / _GO_PENDING).unlink(missing_ok=True)
 
 
 @contextmanager
 def _go_links_once(root: Path) -> Iterator[None]:
     """Wait for the end of a scan to resolve Go calls again, once for all the
     files. The types are read from the files on disk, so the calls the scan
-    itself records are right already: only those recorded before count."""
+    itself records are right already: only those recorded before count. What an
+    interrupted scan left to do is done here too."""
+    from cgh.core.config import state_dir_for
+
     older = bool(get_connection(root).go_typed_site_names())
     from cgh.imports.resolver import imports_looked_up_once
 
-    changed: set[str] = set()
-    token = _GO_CHANGED.set(changed)
+    token = _GO_WAITS.set(True)
     try:
         with imports_looked_up_once():
             yield
     finally:
-        _GO_CHANGED.reset(token)
-    if older and changed:
+        _GO_WAITS.reset(token)
+    pending = state_dir_for(root) / _GO_PENDING
+    if not pending.exists():
+        return
+    if older:
         _relink_go_typed(get_connection(root), root)
+    pending.unlink(missing_ok=True)
 
 
 def _delete_file_relinking(conn: GraphDB, path: str, repo_root) -> None:
@@ -614,10 +640,12 @@ def _delete_file_relinking(conn: GraphDB, path: str, repo_root) -> None:
     classes = _class_names_in(conn, path)
     root = Path(repo_root) if repo_root else None
     declared = _go_digest(conn, path)
+    if declared:
+        _go_types_change(root)
     conn.delete_file_completely(path)
     _relink_calls_named(conn, path, names, root, classes)
     if declared:
-        _go_types_changed(conn, path, root)
+        _go_types_changed(conn, root)
 
 
 def _class_names_in(conn: GraphDB, file_path: str) -> set[str]:
@@ -1444,6 +1472,11 @@ def index_file(
         return _index_file(path, repo_root, force, git_blob_sha, cfg, reparse)
 
 
+_JS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
+# A stamp no file has: _reparse_unstamped then parses the file again.
+_TO_DO_AGAIN = -1.0
+
+
 def _index_file(
     path: str | Path,
     repo_root: str | Path | None,
@@ -1509,6 +1542,26 @@ def _index_file(
     old_classes = _class_names_in(conn, str(path))
     old_go_types = _go_digest(conn, str(path))
     old_export = next((n for _, n in conn.name_refs_from(JS_EXPORT, [str(path)])), "")
+    go_types = export = ""
+    if suffix == ".go":
+        from cgh.analysis.go_types import declarations_digest
+
+        go_types = declarations_digest(str(path))
+    elif suffix in _JS_SUFFIXES:
+        from cgh.analysis.js_exports import exported_function
+
+        export = "::".join(exported_function(str(path), root, indexed=True) or ("-",))
+    # What other files must do again because this one changed is noted before
+    # the graph records the change: a scan cut in between finds it there.
+    if go_types != old_go_types:
+        _go_types_change(root)
+    importers: list[str] = []
+    if old_export and export != old_export:
+        # The calls of the module itself carry the name of the old function.
+        rows = conn.find_neighbors("IMPORTS", dst_key=str(path), return_src=["path"])
+        importers = sorted({str(r["src_path"]) for r in rows} - {str(path)})
+        for importer in importers:
+            conn.stamp_file(importer, _TO_DO_AGAIN)
     _purge_file(conn, str(path), fts_conn)
 
     try:
@@ -1609,18 +1662,9 @@ def _index_file(
     # HTTP endpoints (after functions are in place so IMPLEMENTED_BY can link)
     _ingest_endpoints(conn, path, idx=idx, repo_root=root, refs=refs)
 
-    go_types = ""
-    if lang == "go":
-        from cgh.analysis.go_types import declarations_digest
-
-        go_types = declarations_digest(str(path))
+    if suffix == ".go":
         refs.append((GO_TYPES, str(path), go_types, ""))
-
-    export = ""
-    if lang in ("javascript", "typescript", "tsx"):
-        from cgh.analysis.js_exports import exported_function
-
-        export = "::".join(exported_function(str(path), root) or ("-",))
+    if suffix in _JS_SUFFIXES:
         refs.append((JS_EXPORT, str(path), export, ""))
 
     # Keep this file's by-name references, then link the references other
@@ -1644,7 +1688,7 @@ def _index_file(
             old_classes | {c.name for c in idx.classes},
         )
     if go_types != old_go_types:
-        _go_types_changed(conn, str(path), root)
+        _go_types_changed(conn, root)
 
     _ingest_rationale(conn, path, idx, root)
 
@@ -1654,14 +1698,9 @@ def _index_file(
     # Plugin scanners: inline tier runs now, deferred tier gets queued
     _run_scanners(root, path, idx, blob_sha, fts_conn)
 
-    if old_export and export != old_export:
-        # The calls of the module itself carry the name of the old function.
-        importers = conn.find_neighbors(
-            "IMPORTS", dst_key=str(path), return_src=["path"]
-        )
-        for importer in sorted({str(r["src_path"]) for r in importers} - {str(path)}):
-            if Path(importer).exists():
-                _index_file(Path(importer), root, True, None, cfg)
+    for importer in importers:
+        if Path(importer).exists():
+            _index_file(Path(importer), root, True, None, cfg)
 
     # Last, so a run killed halfway leaves the file unstamped and the next
     # index parses it again (see _reparse_unstamped).
@@ -1719,8 +1758,13 @@ def _reparse_unstamped(repo_root: Path, activity_log) -> list[str]:
 
 def older_writer_pending(repo_root: str | Path) -> bool:
     """True when files written by an older indexer are waiting for
-    _reparse_unstamped. Errors count as False: this only decides whether an
-    owner indexes on start."""
+    _reparse_unstamped, or Go calls that an interrupted scan left for the next
+    one. Errors count as False: this only decides whether an owner indexes on
+    start."""
+    from cgh.core.config import state_dir_for
+
+    if (state_dir_for(repo_root) / _GO_PENDING).exists():
+        return True
     try:
         stale, orphans = get_connection(repo_root).unstamped_files()
     except Exception:

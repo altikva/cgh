@@ -120,6 +120,18 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   Off, answers are unchanged. See "Search by meaning" in docs/MEMORY.md.
 
 ### Fixed
+- **Calls between functions written inside another one are in the JavaScript and
+  TypeScript graph.** A renderer that defines `patch` and `mount` in one large
+  function showed neither. Such a function is now found as `<outer>/<name>` with
+  its own callers and calls, when something calls it by its name; one that is
+  only passed or returned stays part of the function around it. What a file
+  calls while it loads, outside of any function, belongs to `<module>`.
+  Functions reached through an exported object (`nodeOps.insert()`) and an
+  import under another name link too. Real calls found, against the TypeScript
+  compiler: vue-core 95%, up from 82%, express 91%, up from 72%, and on repos
+  never used to tune cgh, hono 84%, up from 72%, and trpc 80%, up from 66%. As
+  many of the edges are right as before, or more. Existing indexes are parsed
+  again once.
 - **Go calls follow a type that another file declares.** The type of a receiver
   was known only when the same file declared it. cgh now follows the result of a
   function, a struct field, an embedded type or a package variable through the

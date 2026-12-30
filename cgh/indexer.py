@@ -29,7 +29,13 @@ from cgh.core.protocol import GraphDB
 from cgh.core.utils import quiet_subprocess_kwargs
 
 from .parsers import get_parser, is_supported
-from .parsers.base import IMPORT_DYNAMIC, IMPORT_REEXPORT, FileIndex, ImportRef
+from .parsers.base import (
+    IMPORT_DYNAMIC,
+    IMPORT_REEXPORT,
+    MODULE_NAME,
+    FileIndex,
+    ImportRef,
+)
 
 # The tree walks recurse once per nesting level, and generated or heavily
 # nested code (big JSX trees, protobuf stubs, long method chains) goes deeper
@@ -305,6 +311,8 @@ def _fts_ingest(fts_conn, idx: FileIndex) -> None:
     if fts_conn is None:
         return
     for fn in idx.functions:
+        if fn.name == MODULE_NAME:  # nothing anyone looks for
+            continue
         upsert_symbol(
             fts_conn,
             sym_id=fn.id,

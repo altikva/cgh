@@ -393,3 +393,146 @@ def test_a_dot_in_a_module_name_is_not_an_extension(tmp_path):
     )
     assert calls("b.js::run") == {"a.helper.js::go"}
     assert calls("c.ts::run") == {"d.ts::go"}
+
+
+# -- functions written inside another one ---------------------------------------------
+
+
+def _callers(root, fn):
+    rows = get_connection(root).find_neighbors(
+        "CALLS", dst_key=f"{root}/{fn}", return_src=["id"]
+    )
+    return {str(r["src_id"]).replace(f"{root}/", "") for r in rows}
+
+
+def test_a_function_inside_another_holds_its_own_calls(tmp_path):
+    text = (
+        "function far() {}\n"
+        "export function make() {\n"
+        "  const patch = () => { mount(); far(); };\n"
+        "  function mount() { patch(); }\n"
+        "  return { patch };\n"
+        "}\n"
+        "function start() { make(); }\n"
+    )
+    _index(tmp_path, {"a.ts": text})
+    make = "a.ts::make"
+    assert _callers(tmp_path, "a.ts::far") == {f"{make}/patch"}
+    assert _callers(tmp_path, f"{make}/mount") == {f"{make}/patch"}
+    assert _callers(tmp_path, f"{make}/patch") == {f"{make}/mount"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "const later = () => far(); return later;",  # only passed on
+        "function again() { far(); again(); } on(again);",  # only calls itself
+        "on(() => far());",
+    ],
+)
+def test_an_inner_function_nobody_calls_stays_part_of_the_outer(tmp_path, body):
+    text = f"function far() {{}}\nfunction make() {{ {body} }}\n"
+    _index(tmp_path, {"a.js": text})
+    assert _callers(tmp_path, "a.js::far") == {"a.js::make"}
+
+
+def test_a_call_to_an_inner_function_is_no_guess(tmp_path):
+    from cgh.analysis.provenance import RESOLVED, EdgeProvenance
+
+    text = "class A { run() { const go = () => {}; go(); } }\n"
+    _index(tmp_path, {"a.ts": text})
+    run = f"{tmp_path}/a.ts::A.run"
+    assert EdgeProvenance(get_connection(tmp_path)).of(run, f"{run}/go") == RESOLVED
+
+
+def test_an_inner_function_is_only_seen_from_its_own_scope(tmp_path):
+    inner = "{ function run() {} run(); }"
+    files = {
+        "a.js": f"export function one() {inner}\nexport function two() {inner}\n"
+        "export function three(run) { run(); }\nexport function four() { x.run(); }\n",
+        "b.js": "function other() { run(); }\n",
+    }
+    _index(tmp_path, files)
+    assert _callers(tmp_path, "a.js::one/run") == {"a.js::one"}
+    assert _callers(tmp_path, "a.js::two/run") == {"a.js::two"}
+
+
+def test_a_nearer_name_hides_an_inner_function(tmp_path):
+    text = (
+        "function outer() {\n  function go() {}\n  go();\n"
+        "  function a(go) { go(); }\n  a();\n"
+        "  function b() { const { go } = opts; go(); }\n  b();\n"
+        "  function c() { go(); }\n  c();\n}\n"
+    )
+    _index(tmp_path, {"a.js": text})
+    assert _callers(tmp_path, "a.js::outer/go") == {"a.js::outer", "a.js::outer/c"}
+
+
+def test_inner_functions_of_one_name_have_ids_of_their_own(tmp_path):
+    body = "{ if (x) { const f = () => far(); f(); } else { const f = () => near(); f(); } }"
+    text = f"function far() {{}}\nfunction near() {{}}\nfunction make() {body}\n"
+    _index(tmp_path, {"a.js": text})
+    assert _callers(tmp_path, "a.js::far") == {"a.js::make/f"}
+    assert _callers(tmp_path, "a.js::near") == {"a.js::make/f~2"}
+
+
+def test_this_in_an_inner_arrow_is_the_instance_of_the_method(tmp_path):
+    text = (
+        "class A {\n  save() {}\n"
+        "  run() {\n    const go = () => { this.save(); };\n    go();\n  }\n}\n"
+        "class B {\n  save() {}\n}\n"
+    )
+    _index(tmp_path, {"a.ts": text})
+    assert _callers(tmp_path, "a.ts::A.save") == {"a.ts::A.run/go"}
+    assert _callers(tmp_path, "a.ts::B.save") == set()
+
+
+# -- calls outside of any function --------------------------------------------------
+
+
+def test_what_a_file_calls_while_loading_belongs_to_the_module(tmp_path):
+    files = {
+        "util.js": "export function make() {}\nexport function skip() {}\n",
+        "a.js": "import { make } from './util';\nfunction own() {}\n"
+        "const x = make();\nown();\n",
+        "a.test.js": "describe('x', () => {});\n",
+    }
+    _index(tmp_path, files)
+    assert _callers(tmp_path, "util.js::make") == {"a.js::<module>"}
+    assert _callers(tmp_path, "a.js::own") == {"a.js::<module>"}
+    rows = get_connection(tmp_path).find_nodes(
+        "Function", where={"name": "<module>"}, return_fields=["id", "start_line"]
+    )
+    assert [r["start_line"] for r in rows] == [3]
+
+
+def test_functions_reached_through_an_exported_object(tmp_path):
+    files = {
+        "nodes.ts": "function insert() {}\nexport const ops = { insert };\n",
+        "other.ts": "export function insert() {}\n",
+        "a.ts": "import { ops } from './nodes';\nfunction run() { ops.insert(); }\n",
+    }
+    _index(tmp_path, files)
+    assert _callers(tmp_path, "nodes.ts::insert") == {"a.ts::run"}
+    assert _callers(tmp_path, "other.ts::insert") == set()
+
+
+def test_an_import_under_another_name_is_not_the_function_beside_it(tmp_path):
+    files = {
+        "lib.ts": "export function watch() {}\n",
+        "a.ts": "import { watch as base } from './lib';\n"
+        "export function watch() { base(); }\n",
+    }
+    _index(tmp_path, files)
+    assert _callers(tmp_path, "lib.ts::watch") == {"a.ts::watch"}
+    assert _callers(tmp_path, "a.ts::watch") == set()
+
+
+def test_a_common_method_of_what_a_module_returns_is_not_guessed(tmp_path):
+    files = {
+        "app.js": "module.exports = function build() {}\n",
+        "reply.js": "exports.get = function get() {}\n",
+        "a.js": "const app = require('./app')();\nfunction run() { app.get(); }\n",
+    }
+    _index(tmp_path, files)
+    assert _callers(tmp_path, "reply.js::get") == set()

@@ -30,6 +30,8 @@ class CallRef:
     ``module`` and ``symbol`` describe the import binding the bare name, or
     the receiver's first segment: ``from m import s`` gives ("m", "s") and
     ``import m`` gives ("m", ""); both stay "" when nothing imports it.
+    A call to a function written inside the calling one, or beside it in the
+    function around both, has "=" and the id of that function as receiver.
     ``name`` is the callee's defined name: an aliased import
     (``from m import s as t; t()``) records "s".
     """
@@ -38,6 +40,11 @@ class CallRef:
     receiver: str = ""
     module: str = ""
     symbol: str = ""
+
+
+# The name of the function that stands for the calls a file makes while it is
+# loaded, outside of any function.
+MODULE_NAME = "<module>"
 
 
 @dataclass(slots=True)
@@ -51,6 +58,8 @@ class SymbolDef:
     end_line: int
     docstring: str = ""
     class_name: str | None = None  # set when it's a method
+    # Set when it is written inside a method and shares its ``this``.
+    this_class: str = ""
     calls: list[str] = field(default_factory=list)
     kind: str = "function"  # "function", "method", "arrow", "handler", etc.
     # Filled by the parsers that know call shapes and imports (Python and
@@ -83,7 +92,7 @@ def bind_calls(raw: list[tuple[str, str]], bindings: Bindings) -> list[CallRef]:
                     name = symbol.rsplit(".", 1)[-1]
             elif stars:
                 module, symbol = stars, "*"
-        elif receiver not in ("self", "super", "?"):
+        elif receiver not in ("self", "super", "?") and receiver[0] != "=":
             bound = bindings.get(receiver.split(".", 1)[0].removesuffix("()"))
             if bound is not None:
                 module, symbol = bound

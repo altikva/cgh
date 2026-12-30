@@ -82,7 +82,10 @@ _META_FILE = "scan_meta.json"
 #  17: a Go call on a value another file declares keeps the way to its type, a
 #      call of a module that is a function carries the name of that function,
 #      and `require('..')` resolves to the main of package.json.
-GRAPH_FORMAT = 17
+#  18: a JS / TS function written inside another one and called by its name is a
+#      Function node, `<outer>/<name>`, that holds its own calls, and the calls
+#      a JS / TS file makes outside of any function belong to `<module>`.
+GRAPH_FORMAT = 18
 # Files written by an indexer that predates the per-file stamps (file_stamp
 # table) are found and parsed again one by one; the stamps needed no bump of
 # their own.

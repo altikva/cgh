@@ -20,7 +20,6 @@ import subprocess
 import sys
 import threading
 import time
-import types
 from pathlib import Path
 
 import numpy as np
@@ -545,14 +544,31 @@ def test_a_model_that_fails_to_load_is_not_retried(store, model, monkeypatch):
 # -- nothing is downloaded ----------------------------------------------------------
 
 
+def _cached_model(store, *files: str) -> Path:
+    name = "models--ibm-granite--granite-embedding-107m-multilingual"
+    folder = store / "models" / name / "snapshots" / "abc"
+    folder.mkdir(parents=True, exist_ok=True)
+    for file in files:
+        (folder / file).write_bytes(b"x")
+    return folder
+
+
 def test_a_cached_model_is_recognised(store):
     assert core_embedder.cached_multilingual_model() is None
-    name = "models--qdrant--paraphrase-multilingual-MiniLM-L12-v2-onnx-Q"
-    folder = store / "models" / name / "snapshots" / "abc"
-    folder.mkdir(parents=True)
-    assert core_embedder.cached_multilingual_model() is None  # no model file yet
-    (folder / "model_optimized.onnx").write_bytes(b"x")
+    folder = _cached_model(store, "model.onnx")
+    assert core_embedder.cached_multilingual_model() is None  # half a download
+    _cached_model(store, "tokenizer.json")
     assert core_embedder.cached_multilingual_model() == folder
+
+
+def test_a_missing_model_is_said_once(store, monkeypatch, caplog):
+    monkeypatch.setenv(kv.ENV_VAR, "on")
+    _seed(store)
+    for _ in range(2):
+        assert kv.meaning_for(ASKED, repo_root=store) is None
+    assert [r.levelname for r in caplog.records if kv.ENV_VAR in r.message] == [
+        "WARNING"
+    ]
 
 
 def test_the_model_folder_is_the_users_not_the_temporary_one(store, monkeypatch):
@@ -573,17 +589,119 @@ def test_off_does_not_look_at_the_model_folder(store, monkeypatch):
     assert _tool()("owner lock") == before
 
 
-def test_the_model_is_only_read_from_disk(monkeypatch):
-    calls = []
-    fake = types.ModuleType("fastembed")
-    fake.__version__ = "9.9"
-    fake.TextEmbedding = lambda name, **kwargs: calls.append((name, kwargs))
-    monkeypatch.setitem(sys.modules, "fastembed", fake)
-    embedder = core_embedder.MultilingualEmbedder()
-    where = str(core_embedder.multilingual_model_dir())
-    options = {"cache_dir": where, "local_files_only": True}
-    assert calls == [(core_embedder.MULTILINGUAL_MODEL, options)]
-    assert embedder.model.endswith("@fastembed-9.9")
+def test_no_model_means_no_process(store, monkeypatch):
+    monkeypatch.setattr(core_embedder.subprocess, "Popen", None)
+    with pytest.raises(core_embedder.EmbedderUnavailable):
+        core_embedder.MultilingualEmbedder()
+
+
+# -- the process that holds the model -------------------------------------------------
+
+# Stands for onnxruntime and tokenizers, which are optional. A text's vector is
+# (its length, 1) before it is normalised, and "die" ends the process.
+_FAKE_LIBRARIES = {
+    "onnxruntime.py": """
+import os
+import numpy as np
+class SessionOptions: pass
+class _Input: name = "input_ids"
+class InferenceSession:
+    def __init__(self, path, options, providers):
+        if os.path.getsize(path) == 0: raise ValueError("corrupted model")
+    def get_inputs(self): return [_Input]
+    def run(self, _, feed):
+        n = feed["input_ids"][:, 0]
+        return [np.stack([n, np.ones_like(n)], axis=1)[:, None].astype("f4")]
+""",
+    "tokenizers.py": """
+import os
+class _Read:
+    def __init__(self, text):
+        if text == "die": os._exit(3)
+        self.ids, self.attention_mask = [len(text)], [1]
+class Tokenizer:
+    from_file = classmethod(lambda cls, path: cls())
+    def enable_truncation(self, n): pass
+    def enable_padding(self): pass
+    def encode_batch(self, texts): return [_Read(t) for t in texts]
+""",
+}
+
+
+@pytest.fixture
+def worker(store, monkeypatch):
+    libraries = store / "libraries"
+    libraries.mkdir()
+    for name, text in _FAKE_LIBRARIES.items():
+        (libraries / name).write_text(text)
+    here = str(Path(cgh.__file__).parent.parent)
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(libraries), here]))
+    _cached_model(store, "model.onnx", "tokenizer.json")
+    made = []
+
+    def make():
+        made.append(core_embedder.MultilingualEmbedder())
+        return made[-1]
+
+    yield make
+    for embedder in made:
+        embedder.close()
+
+
+def _expected(*lengths: int) -> np.ndarray:
+    rows = np.array([[n, 1.0] for n in lengths])
+    return rows / np.linalg.norm(rows, axis=1, keepdims=True)
+
+
+def test_the_model_answers_from_its_own_process(worker):
+    embedder = worker()
+    assert embedder.model.endswith("granite-embedding-107m-multilingual@abc")
+    texts = ["é" * n for n in range(1, 40)]  # more than one batch
+    np.testing.assert_allclose(embedder.embed(texts), _expected(*range(1, 40)), 1e-6)
+    np.testing.assert_allclose(embedder.embed(["a\nb"]), _expected(3), 1e-6)
+
+
+def test_a_model_process_that_ended_is_started_again(worker):
+    embedder = worker()
+    first = embedder._process
+    first.kill()
+    first.wait()
+    np.testing.assert_allclose(embedder.embed(["ab"]), _expected(2), 1e-6)
+    assert embedder._process is not first
+
+
+def test_a_text_that_breaks_the_model_raises(worker):
+    embedder = worker()
+    with pytest.raises((EOFError, OSError)):
+        embedder.embed(["die"])
+    np.testing.assert_allclose(embedder.embed(["ab"]), _expected(2), 1e-6)
+
+
+def test_a_model_that_cannot_load_raises(store, worker):
+    _cached_model(store)
+    (core_embedder.cached_multilingual_model() / "model.onnx").write_bytes(b"")
+    with pytest.raises(EOFError):
+        worker()
+
+
+def test_the_model_process_ends_when_idle_or_abandoned(worker, monkeypatch):
+    code = (
+        "import sys; from pathlib import Path; from cgh.core import meaning_worker as w;"
+        "w.serve(Path(sys.argv[1]), sys.stdin.buffer, sys.stdout.buffer, 0.3)"
+    )
+    folder = str(core_embedder.cached_multilingual_model())
+    pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE}
+    with subprocess.Popen([sys.executable, "-c", code, folder], **pipes) as idle:
+        assert idle.wait(30) == 0  # its input is still open
+    process = worker()._process
+    process.stdin.close()
+    assert process.wait(30) == 0
+
+
+def test_a_module_of_the_repo_is_not_imported_by_the_model(store, worker, monkeypatch):
+    (store / "json.py").write_text("raise SystemExit(9)")
+    monkeypatch.chdir(store)
+    np.testing.assert_allclose(worker().embed(["ab"]), _expected(2), 1e-6)
 
 
 # -- the size of an answer -----------------------------------------------------------
@@ -692,4 +810,21 @@ def test_the_fresh_questions_cover_both_halves(monkeypatch):
     asked += fresh.OFF_TOPIC
     seen = {q for qs in cases.QUESTIONS.values() for q, _ in qs} | set(cases.OFF_TOPIC)
     assert len(asked) == len(set(asked)) == 200
+    assert not set(asked) & seen
+
+
+def test_the_questions_kept_to_judge_are_new_and_one_per_note(monkeypatch):
+    monkeypatch.syspath_prepend(str(HERE))
+    import knowledge_eval_fresh as fresh
+    import knowledge_eval_judge as judge
+    import knowledge_eval_set as cases
+
+    keys = [k for qs in judge.QUESTIONS.values() for _, k in qs]
+    assert sorted(keys) == sorted(k for k in cases.NOTES if not k.startswith("d_"))
+    asked = [q for qs in judge.QUESTIONS.values() for q, _ in qs]
+    asked += judge.OFF_TOPIC
+    assert len(set(asked)) == len(asked) == 120
+    seen = set(cases.OFF_TOPIC) | set(fresh.OFF_TOPIC)
+    for questions in (*cases.QUESTIONS.values(), *fresh.QUESTIONS.values()):
+        seen |= {q for q, _ in questions}
     assert not set(asked) & seen

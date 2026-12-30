@@ -31,6 +31,7 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
+import knowledge_eval_judge as kept
 from knowledge_eval_filler import filler
 from knowledge_eval_fresh import OFF_TOPIC, QUESTIONS
 from knowledge_eval_set import CHOOSE, JUDGE, NOTES, half
@@ -141,18 +142,15 @@ def main(others: int = 0) -> int:
     if not kv.model_available():
         print(
             "No cached model. Fetch it once, on purpose, then run this again:\n"
-            '  uv run --extra neural python -c "from fastembed import TextEmbedding; '
-            f"TextEmbedding('{MULTILINGUAL_MODEL}', "
-            f"cache_dir='{multilingual_model_dir()}')\""
+            f"  uvx hf download {MULTILINGUAL_MODEL} model.onnx tokenizer.json "
+            f"--cache-dir {multilingual_model_dir()}"
         )
         return 2
     folder = cached_multilingual_model()
-    size = sum(p.stat().st_size for p in folder.iterdir() if p.is_file())
+    size = sum((folder / f).stat().st_size for f in ("model.onnx", "tokenizer.json"))
     print(f"{MULTILINGUAL_MODEL} at {folder.name}, {size / 1e6:.0f} MB")
-    print("fastembed", importlib.metadata.version("fastembed"))
+    print("onnxruntime", importlib.metadata.version("onnxruntime"))
     kv.BUDGET_SECONDS = 600.0
-    memory = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         ids = {
@@ -182,15 +180,27 @@ def main(others: int = 0) -> int:
 
         answers = {f: [ask(q, k) for q, k in qs] for f, qs in QUESTIONS.items()}
         off = [ask(q, None) for q in OFF_TOPIC]
+        last = [ask(q, k) for qs in kept.QUESTIONS.values() for q, k in qs]
+        last_off = [ask(q, None) for q in kept.OFF_TOPIC]
         spent.sort()
         print(f"added to each search, median: {spent[len(spent) // 2] * 1000:.1f} ms")
-        used = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - memory
-        print(f"memory: +{used / (1e6 if sys.platform == 'darwin' else 1e3):.0f} MB")
+        kv.reset_for_tests()  # ends the model's process, so its peak is known
+        used = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        peak = used / (1e6 if sys.platform == "darwin" else 1e3)
+        print(f"memory of the model's process at its peak: {peak:.0f} MB")
         sql = "SELECT SUM(LENGTH(vector)) FROM knowledge_vec"
         total = _get_conn(root).execute(sql).fetchone()[0]
         print(f"vectors: {total / (len(ids) + others):.0f} bytes per note")
         reset_for_tests()
     report(answers, off)
+    floor = kv.MEASURED_THRESHOLD
+    words = sum(a.by_words for a in last)
+    found = sum(a.by_words or any(r for s, r in a.extras if s >= floor) for a in last)
+    noisy = sum(any(s >= floor for s, _ in a.extras) for a in last_off)
+    print(
+        f"questions kept aside, at {floor}: {words} by words, {found} with meaning, "
+        f"of {len(last)} | off-topic {noisy}/{len(last_off)}"
+    )
     return 0
 
 

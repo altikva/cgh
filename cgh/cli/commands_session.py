@@ -222,7 +222,11 @@ def print_resume_header(root: Path, payload: dict) -> str:
     Bob SessionStart hooks. Prints nothing when the store is empty. Returns
     a one-line notice for the user ("" when there is nothing to say)."""
     from cgh.server.tools_session import resume_counts
-    from cgh.state.call_log import clear_session, knowledge_list
+    from cgh.state.call_log import (
+        clear_session,
+        knowledge_dead_ends,
+        knowledge_list,
+    )
 
     # The same counts as the resume summary, so the header and the tool agree.
     counts = resume_counts(root)
@@ -297,9 +301,13 @@ def print_resume_header(root: Path, payload: dict) -> str:
         f"{instructions} standing instruction(s), {digests} session "
         f"digest(s), {plans} plan(s)."
     )
-    if instructions or str(payload.get("source") or "") == "compact":
-        # After a compaction the conversation has lost its detail: resume gives
-        # it back, with or without a standing instruction.
+    # After a compaction the conversation has lost its detail, and only resume
+    # tells what was tried and found wrong: the titles above leave it out.
+    if (
+        instructions
+        or str(payload.get("source") or "") == "compact"
+        or knowledge_dead_ends(1, repo_root=root)
+    ):
         print(
             "Call the cgh `resume` tool (optionally with your task) "
             "to load it before re-deriving anything: a short summary, "

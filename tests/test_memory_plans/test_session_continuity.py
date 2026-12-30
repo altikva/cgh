@@ -266,12 +266,20 @@ class TestLifecycleHooks:
         self, repo, monkeypatch, capsys
     ):
         from cgh.cli.commands_session import print_resume_header
+        from cgh.state.call_log import knowledge_forget, knowledge_outcome_record
 
         knowledge_record("Use argon2", "x", kind="decision", repo_root=repo)
         print_resume_header(repo, {})
         assert "only to continue earlier work" in capsys.readouterr().out
         print_resume_header(repo, {"source": "compact"})
         assert "before re-deriving anything" in capsys.readouterr().out
+        wrong = knowledge_record("Cache it", "x", kind="decision", repo_root=repo)
+        knowledge_outcome_record("dead_end", entry_id=wrong, repo_root=repo)
+        print_resume_header(repo, {})
+        assert "before re-deriving anything" in capsys.readouterr().out
+        knowledge_forget(wrong, repo_root=repo)
+        print_resume_header(repo, {})
+        assert "only to continue earlier work" in capsys.readouterr().out
         knowledge_record("Rule", "x", kind="standing_instruction", repo_root=repo)
         print_resume_header(repo, {})
         assert "before re-deriving anything" in capsys.readouterr().out

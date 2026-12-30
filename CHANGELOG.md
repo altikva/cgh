@@ -39,9 +39,10 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 
 ### Changed
 - **`resume` is no longer asked for at every session start.** With no standing
-  instruction in the store, the header now says to call it only to continue
-  earlier work, except right after a compaction. In a trial, all 12 sessions
-  called it and had already read the note they needed.
+  instruction and no known dead end in the store, the header now says to call it
+  only to continue earlier work, except right after a compaction. In a trial, all
+  12 sessions called it and had already read the note they needed. The text
+  installed in a repo changes at its next `cgh setup`.
 - **A new session sees the titles of the repo's notes.** The session start header
   only gave counts of instructions and digests, and said nothing of a decision
   recorded earlier, so an agent had no reason to look for it. It now lists up to

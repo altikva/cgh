@@ -7,7 +7,8 @@
 # __maintainer__ = "jndjama (Joy Ndjama)"
 # __email__ = "joy.ndjama@altikva.com"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
-# Description: What a whole-file read costs, by file size (issue 478). For each
+# Description: What a whole-file read costs, by file size, to choose the size
+#              from which the Read hook answers with an outline. For each
 #              indexed source file: the tokens of the full file, against the
 #              tokens of the outline cgh gives plus its median-sized symbol. A
 #              deterministic ceiling over the files, not a measure of what an

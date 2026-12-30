@@ -262,10 +262,13 @@ def summary(values: list[float]) -> dict[str, float | int]:
     }
 
 
-def write_jsonl(path: str | Path, rows: list[dict[str, Any]]) -> None:
-    """Write one JSON object per line, sorted keys for a stable diff."""
+def write_jsonl(
+    path: str | Path, rows: list[dict[str, Any]], append: bool = False
+) -> None:
+    """Write one JSON object per line, sorted keys for a stable diff. Replaces
+    the file unless ``append``."""
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
+    with open(path, "a" if append else "w", encoding="utf-8") as fh:
         for row in rows:
             fh.write(json.dumps(row, sort_keys=True) + "\n")
 

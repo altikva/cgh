@@ -72,11 +72,21 @@ python -m bench.agent_trial                       # check the tickets, no model
 python -m bench.agent_trial --max-total-usd 10    # run, up to that amount
 ```
 
-Claude Code solves the tickets of `agent_tasks.yaml` with cgh installed, hook
+Claude Code solves the tickets of `agent_trial.yaml` with cgh installed, hook
 answers off then on, and the merged pull request's own tests say whether it
 did. `--max-run-usd` (1 by default) caps each run through Claude Code's own
 budget option. The repos are public, so the model may know the fix: compare the
 two arms, not the solve rate alone.
+
+**Run it on a machine that holds no secret.** The agent gets `Bash` and your
+whole environment, tokens included, and nothing confines it to its checkout.
+`--max-total-usd` counts one launch: a second launch starts again from zero.
+
+Results are added to `results/agent_trial.jsonl`. Compare lines only when their
+model, cgh version and Claude Code version match. The checkouts and transcripts
+are in `cgh-bench-agent-trial` under the system temporary folder (`TMPDIR` moves
+it). The script refuses to start under personal rules, as `agent_tasks.py` does,
+or when that folder is a link, belongs to or can be written by someone else.
 
 ## Re-selecting the tier-2 PRs
 

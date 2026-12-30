@@ -1,0 +1,108 @@
+# -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
+# __creation__ = 2026-12-30
+# __author__ = "jndjama (Joy Ndjama)"
+# __copyright__ = "Copyright 2026 ALTIKVA."
+# __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
+# -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
+# Description: The guards of the paid trial: no process starts under personal
+#              rules or in an unsafe folder, and a relaunch keeps the results.
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+
+import pytest
+
+from bench import _util
+from bench import agent_trial as trial
+
+
+@pytest.fixture
+def work(tmp_path, monkeypatch):
+    path = tmp_path / "work"
+    monkeypatch.setattr(trial, "WORK_DIR", path)
+    monkeypatch.setattr(trial, "personal_rules_above", lambda _w: [])
+    return path
+
+
+@pytest.fixture
+def no_process(monkeypatch):
+    def refuse(*args, **_kw):
+        pytest.fail(f"started {args}")
+
+    monkeypatch.setattr(subprocess, "Popen", refuse)  # run() goes through it
+
+
+def test_the_work_folder_is_outside_the_repo():
+    assert not trial.WORK_DIR.is_relative_to(trial.REPO_ROOT)
+
+
+def test_rules_above_the_work_folder_stop_the_trial(
+    tmp_path, monkeypatch, capsys, no_process
+):
+    (tmp_path / "CLAUDE.md").write_text("mine", encoding="utf-8")
+    monkeypatch.setattr(trial, "WORK_DIR", tmp_path / "a" / "work")
+    assert trial.main(["--max-total-usd", "10"]) == 1
+    assert "would reach every session" in capsys.readouterr().err
+    assert not (tmp_path / "a").exists()
+
+
+def test_a_new_work_folder_is_private(work):
+    trial.claim_work_dir()
+    trial.claim_work_dir()  # its own folder is taken again
+    assert work.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("case", ["other owner", "link", "dangling link", "open"])
+def test_a_folder_prepared_by_someone_else_is_refused(
+    work, tmp_path, monkeypatch, capsys, no_process, case
+):
+    if case == "link":
+        work.symlink_to(tmp_path)
+    elif case == "dangling link":
+        work.symlink_to(tmp_path / "nowhere")
+    else:
+        work.mkdir()
+        work.chmod(0o777 if case == "open" else 0o700)
+    if case == "other owner":
+        monkeypatch.setattr(os, "getuid", lambda: work.stat().st_uid + 1)
+    assert trial.main(["--max-total-usd", "10"]) == 1
+    assert "belongs to someone else" in capsys.readouterr().err
+
+
+def test_a_second_launch_keeps_the_first_results(work, tmp_path, monkeypatch):
+    results = tmp_path / "results"
+    monkeypatch.setattr(trial, "RESULTS_DIR", results)
+    monkeypatch.setattr(_util, "RESULTS_DIR", results)
+    monkeypatch.setattr(trial.shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(trial, "make_venv", lambda _t: tmp_path)
+    monkeypatch.setattr(trial, "required_tests", lambda _t, _v: ({"t"}, {"t"}))
+    monkeypatch.setattr(trial, "passing_tests", lambda *_a: {"t"})
+    monkeypatch.setattr(trial, "export", lambda *_a: None)
+
+    def checkout(_task, name):
+        tree = trial.fresh_dir(name)
+        (tree / ".git" / "info").mkdir(parents=True)
+        return tree
+
+    monkeypatch.setattr(trial, "checkout", checkout)
+    said = {"git": "abc1234"}
+    done = json.dumps({"type": "result", "total_cost_usd": 0.1, "num_turns": 1})
+
+    def fake_run(args, **_kw):
+        short = args[0] == "git" or args[1] == "--version"
+        out = said[args[0]] if short else done
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    args = ["--tasks", "flask-5736", "--runs", "1", "--max-total-usd", "10"]
+    for model, said["claude"] in (("m1", "1.0"), ("m2", "2.0")):
+        assert trial.main([*args, "--model", model]) == 0
+
+    rows = _util.read_jsonl(results / "agent_trial.jsonl")
+    seen = [f"{r['model']} {r['claude_version']}" for r in rows]
+    assert seen == ["m1 1.0", "m1 1.0", "m2 2.0", "m2 2.0"]
+    assert {r["cgh_version"] for r in rows} == {f"{trial.__version__}+abc1234"}
+    assert all(r["started"] and r["solved"] for r in rows)

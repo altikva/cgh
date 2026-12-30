@@ -8,7 +8,7 @@
 # __email__ = "joy.ndjama@altikva.com"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
 # Description: Tier 3, a live two-arm trial. Claude Code solves the tickets of
-#              agent_tasks.yaml with cgh installed, hook answers off or on, and
+#              agent_trial.yaml with cgh installed, hook answers off or on, and
 #              the merged pull request's own tests judge the result. It costs
 #              money: without --max-total-usd it only checks the tickets, and
 #              calls no model.
@@ -20,16 +20,17 @@ import json
 import os
 import re
 import shutil
+import stat
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
 from bench._util import (
     BENCH_DIR,
-    CACHE_DIR,
     REPO_ROOT,
     RESULTS_DIR,
     BenchError,
@@ -37,8 +38,11 @@ from bench._util import (
     repo_checkout,
     write_jsonl,
 )
+from bench.agent_tasks import personal_rules_above
+from cgh import __version__
 
-WORK_DIR = CACHE_DIR / "agent-trial"
+# Outside the repo: an agent reads the instruction files of every parent folder.
+WORK_DIR = Path(tempfile.gettempdir()).resolve() / "cgh-bench-agent-trial"
 ARMS = {"answers-off": "0", "answers-on": "1"}
 # pytest 9.1 dropped a private name the flask fixtures of these commits use.
 TEST_DEPS = ["pytest<9", "python-dotenv", "asgiref", "pytest-httpbin", "pytest-mock"]
@@ -50,6 +54,42 @@ def sh(args: list[str], cwd: Path | None = None, **kw: Any) -> str:
     if proc.returncode != 0:
         raise BenchError(f"{' '.join(args[:4])} failed: {proc.stderr[-400:]}")
     return proc.stdout
+
+
+def claim_work_dir() -> None:
+    """Create the work folder, or refuse one that is not safe to run in."""
+    if leaks := personal_rules_above(WORK_DIR):
+        raise BenchError(
+            f"{leaks[0]} would reach every session. Point TMPDIR at a folder with "
+            "no CLAUDE.md or .claude rules above it"
+        )
+    try:
+        WORK_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except FileExistsError:
+        pass  # a file or a dangling link: refused just below
+    if not hasattr(os, "getuid"):
+        return  # Windows: the temporary folder is the user's own
+    # On a shared machine anyone can prepare this name under /tmp, and the
+    # trial runs programs from it. lstat: a link is judged, not followed.
+    info = WORK_DIR.lstat()
+    mine = stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+    if not mine or info.st_mode & 0o022:
+        raise BenchError(
+            f"{WORK_DIR} is a link, belongs to someone else or can be written "
+            "by others. Remove it, or point TMPDIR elsewhere"
+        )
+
+
+def versions() -> dict[str, str]:
+    """What a result line needs so that two series are never mixed."""
+    if not shutil.which("claude"):
+        raise BenchError("claude is not on the PATH")
+    # The commit too: the version does not move between two checkouts.
+    describe = ["git", "describe", "--always", "--dirty", "--exclude=*"]
+    return {
+        "cgh_version": f"{__version__}+{sh(describe, cwd=REPO_ROOT).strip()}",
+        "claude_version": sh(["claude", "--version"]).strip(),
+    }
 
 
 def fresh_dir(name: str) -> Path:
@@ -205,7 +245,7 @@ def read_transcript(text: str) -> dict[str, Any]:
 
 def run_agent(
     task: dict[str, Any], arm: str, n: int, venv: Path, required: set[str],
-    model: str, cap: float,
+    model: str, cap: float, started: str,
 ) -> dict[str, Any]:  # fmt: skip
     name = f"{task['id']}-{arm}-{n}"
     tree = checkout(task, name)
@@ -233,7 +273,7 @@ def run_agent(
         timeout=1800,
         stdin=subprocess.DEVNULL,
     )  # fmt: skip
-    (WORK_DIR / f"{name}.jsonl").write_text(proc.stdout, encoding="utf-8")
+    (WORK_DIR / f"{started}-{name}.jsonl").write_text(proc.stdout, encoding="utf-8")
     # The run's MCP server leaves an owner behind; it is not needed any more.
     subprocess.run(
         [sys.executable, "-m", "cgh", "stop", "--root", str(tree)],
@@ -275,15 +315,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--max-total-usd",
         type=float,
-        help="spending limit of the trial; without it, no model is called",
+        help="spending limit of this launch; without it, no model is called",
     )
-    ap.add_argument("--out", default="agent_trial.jsonl", help="file in results/")
+    ap.add_argument("--out", default="agent_trial.jsonl", help="added to, in results/")
     args = ap.parse_args(argv)
     rows: list[dict[str, Any]] = []
     try:
+        claim_work_dir()
         tasks = [
             t
-            for t in load_yaml(BENCH_DIR / "agent_tasks.yaml")["tasks"]
+            for t in load_yaml(BENCH_DIR / "agent_trial.yaml")["tasks"]
             if not args.tasks or t["id"] in args.tasks
         ]
         checked = []
@@ -302,6 +343,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.max_total_usd is None:
             print("[trial] check only: no model was called")
             return 0
+        started = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        series = {"started": started, **versions()}
         spent = 0.0
         # One run of every ticket and arm at a time: a trial stopped by its
         # limit still compares the arms on the same tickets.
@@ -314,11 +357,13 @@ def main(argv: list[str] | None = None) -> int:
                     return 0
                 for arm in ARMS:
                     row = run_agent(
-                        task, arm, n, venv, required, args.model, args.max_run_usd
-                    )
+                        task, arm, n, venv, required,
+                        args.model, args.max_run_usd, started,
+                    )  # fmt: skip
+                    row.update(series)
                     spent += row["cost_usd"]
                     rows.append(row)
-                    write_jsonl(RESULTS_DIR / args.out, rows)
+                    write_jsonl(RESULTS_DIR / args.out, [row], append=True)
                     print(f"[trial] {json.dumps(row)}", flush=True)
         report(rows)
     except (BenchError, subprocess.TimeoutExpired) as exc:

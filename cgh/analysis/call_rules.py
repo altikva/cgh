@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -30,6 +30,8 @@ SELF = "self"  # self.f(), cls.f(), this.f(), super().f(); ctx "Class:Base1,Base
 MOD = "mod"  # m.f() where m is an imported module; hint = its file
 CLS = "cls"  # C.f(), C().f() or self.x.f() with x typed C; ctx = "C"
 ATTR = "attr"  # obj.f() on a receiver of unknown type
+# A Go call on an interface. Never stored: go_typed tells it from CLS.
+IFACE = "iface"
 
 # call_site.hint for an import that does not resolve to a repo file: a
 # third-party or standard library module, so the call has no target here.
@@ -45,6 +47,8 @@ MAX_METHOD_FANOUT = 3
 # method it inherits, and how many levels of subclasses a change to a class
 # reaches when the calls typed by them are resolved again.
 MAX_CLASS_DEPTH = 8
+
+_JS_LANGS = frozenset({"javascript", "typescript", "tsx", "vue"})
 
 # Methods every codebase calls on objects of other libraries: builtin
 # containers and strings, files and paths, DB sessions and cursors, HTTP
@@ -182,7 +186,7 @@ def real(path: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-class _Modules:
+class Modules:
     """Resolve the modules one file imports to repo files, memoised.
 
     lookup returns the repo path, EXTERNAL for a module that is not in the
@@ -271,12 +275,13 @@ def _pyjoin(module: str, name: str) -> str:
     return f"{module}{name}" if module.endswith(".") else f"{module}.{name}"
 
 
-def _go_shape(ref: CallRef, path: str, modules: _Modules) -> tuple[str, str, str]:
+def _go_shape(ref: CallRef, path: str, modules: Modules) -> tuple[str, str, str]:
     """(kind, hint, ctx) of a Go call. A name is looked up in one package, so
     the hint is a directory: the caller's own, or the imported one."""
     where = os.path.dirname(real(path)) + os.sep
-    if ref.receiver == "?":
-        return ATTR, where, ""
+    if ref.receiver.startswith("?"):
+        # The way to the type of the receiver, see go_types.
+        return ATTR, where, ref.receiver[1:] and ref.receiver
     if ref.module:
         where = modules.lookup(ref.module)
         if where not in ("", EXTERNAL):
@@ -292,7 +297,7 @@ def _shape(
     ref: CallRef,
     fn: SymbolDef,
     bases: dict[str, list[str]],
-    modules: _Modules,
+    modules: Modules,
     lang: str,
 ) -> tuple[str, str, str]:
     """(kind, hint, ctx) of one call, see the kind constants."""
@@ -380,10 +385,11 @@ def site_rows(
     parsers/builtins.py) unless an import binds them, so callees like
     isinstance / println / parseInt don't accumulate spurious edges.
     """
+    from cgh.analysis.js_exports import exported_function
     from cgh.parsers.builtins import is_builtin
 
     lang = idx.lang
-    modules = _Modules(idx, root)
+    modules = Modules(idx, root)
     bases = {c.name: [b.rsplit(".", 1)[-1] for b in c.bases if b] for c in idx.classes}
     imported: set[str] = set()
     for imp in idx.imports:
@@ -403,10 +409,21 @@ def site_rows(
                 if ref.module and ref.symbol != "*":
                     imported.add(modules.lookup(ref.module))
                 kind, hint, ctx = _shape(ref, fn, bases, modules, lang)
-                if kind == ATTR and fn.class_name:
+                name = ref.name
+                if (
+                    kind == BARE
+                    and ref.module
+                    and ref.symbol in ("", "default")
+                    and hint not in ("", EXTERNAL)
+                    and lang in _JS_LANGS
+                ):
+                    # f() where f is the module itself, whatever the file
+                    # that defines the function calls it.
+                    hint, name = exported_function(hint, root) or (hint, name)
+                if kind == ATTR and fn.class_name and lang != "go":
                     # The caller's class and bases, see unknown_receiver.
                     ctx = f"{fn.class_name}:{','.join(bases.get(fn.class_name, ()))}"
-                row = (fn.id, ref.name, "", kind, hint, ctx)
+                row = (fn.id, name, "", kind, hint, ctx)
                 if row not in seen:
                     seen.add(row)
                     rows.append(row)
@@ -448,6 +465,30 @@ class Target:
     file_path: str
     class_name: str = ""
     bases: tuple[str, ...] = ()
+
+
+def go_typed(sites: list[Site], root: Path | None) -> list[Site]:
+    """``sites`` with each Go call on a value another file declares turned
+    into a call on its type, or left out when that is no type of the repo.
+    The calls on an interface become IFACE sites."""
+    from cgh.analysis.go_types import GoTypes, is_way
+
+    types = GoTypes(root)
+    out: list[Site] = []
+    for site in sites:
+        if site.kind == ATTR and is_way(site.ctx):
+            found = types.receiver(site.ctx, site.file_path)
+            if found is not None:
+                folder, cls = found
+                if not cls:
+                    continue
+                site = replace(site, kind=CLS, hint=folder, ctx=cls)
+        if site.kind == CLS and site.hint.endswith(os.sep):
+            folder, cls = types.declaring(site.hint, site.ctx, site.name)
+            kind = IFACE if types.is_interface(folder, cls) else CLS
+            site = replace(site, kind=kind, hint=folder, ctx=cls)
+        out.append(site)
+    return out
 
 
 def in_package(targets: list[Target], folder: str) -> list[Target]:
@@ -594,13 +635,16 @@ def _go_targets(
             return []
         found = near or pool.methods
         return found if len(found) <= MAX_METHOD_FANOUT else []
-    if site.kind != CLS:
+    if site.kind not in (CLS, IFACE):
         return in_package(pool.fns, site.hint)
-    return (
-        in_package(pool.by_class.get(site.ctx, []), site.hint)
-        or pool.inherited(site.ctx, hierarchy)
-        or pool.few_roots(site.name)
+    found = in_package(pool.by_class.get(site.ctx, []), site.hint) or pool.inherited(
+        site.ctx, hierarchy
     )
+    # The method of an interface is one of the types that implement it. A
+    # struct without the method gets it from a type outside the repo.
+    if not found and site.kind == IFACE and site.name not in _GO_COMMON_METHODS:
+        return pool.few_roots(site.name)
+    return found
 
 
 def targets_for(

@@ -12,11 +12,12 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
 from cgh.core.db import get_connection, reset_connection
-from cgh.indexer import index_repo
+from cgh.indexer import index_file, index_repo
 
 
 @pytest.fixture(autouse=True, params=["duckdb", "sqlite"])
@@ -227,3 +228,58 @@ def test_a_variable_of_the_same_name_declares_the_function(
     calls, _ = _index(tmp_path, {"a.js": text})
     assert len(_formats(tmp_path)) == 1
     assert calls("a.js::format") == {"a.js::two"}
+
+
+@pytest.mark.parametrize(
+    "export",
+    [
+        "exports = module.exports = create;\nfunction create() {}\n",
+        "module.exports = function create() {};\n",
+        "const create = () => {};\nmodule.exports = create;\n",
+        "export default function create() {}\n",
+        "function create() {}\nexport default create;\n",
+    ],
+)
+def test_a_module_that_is_a_function(tmp_path, export):
+    calls, _ = _index(
+        tmp_path,
+        {
+            "lib/app.js": export,
+            "index.js": "module.exports = require('./lib/app');\n",
+            "test/a.js": "var app = require('..');\nfunction run() { app(); }\n",
+            "test/b.js": "import make from '../lib/app';\nfunction run() { make(); }\n",
+        },
+    )
+    assert calls("test/a.js::run") == {"lib/app.js::create"}
+    assert calls("test/b.js::run") == {"lib/app.js::create"}
+
+
+def test_a_module_that_becomes_another_function(tmp_path):
+    lib = "function one() {}\nfunction two() {}\nmodule.exports = "
+    calls, _ = _index(
+        tmp_path,
+        {
+            "lib.js": lib + "one;\n",
+            "index.js": "module.exports = require('./lib');\n",
+            "a.js": "const f = require('./index');\nfunction run() { f(); }\n",
+        },
+    )
+    assert calls("a.js::run") == {"lib.js::one"}
+    path = tmp_path / "lib.js"
+    before = path.stat().st_mtime
+    path.write_text(lib + "two;\n", encoding="utf-8")
+    os.utime(path, (before + 10, before + 10))
+    index_file(path, tmp_path)
+    assert calls("a.js::run") == {"lib.js::two"}
+
+
+def test_modules_that_export_each_other_end(tmp_path):
+    calls, _ = _index(
+        tmp_path,
+        {
+            "a.js": "module.exports = require('./b');\n",
+            "b.js": "module.exports = require('./a');\n",
+            "c.js": "const f = require('./a');\nfunction run() { f(); }\n",
+        },
+    )
+    assert calls("c.js::run") == set()

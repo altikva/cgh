@@ -710,6 +710,13 @@ class SQLiteGraphDB:
             out.update(r[0] for r in rows)
         return sorted(out)
 
+    def go_typed_site_names(self) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT DISTINCT name FROM call_site "
+            "WHERE to_id = '' AND kind = 'attr' AND substr(ctx, 1, 1) = '?'"
+        ).fetchall()
+        return sorted(r[0] for r in rows)
+
     def function_names_in(self, file_path: str) -> list[str]:
         rows = self._conn.execute(
             "SELECT DISTINCT name FROM function WHERE file_path = ?", [file_path]

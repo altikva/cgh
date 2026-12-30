@@ -17,7 +17,9 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from cgh.core.db import get_connection
@@ -385,17 +387,20 @@ def _link_call_sites(
         return
     from cgh.analysis.call_rules import (
         CLS,
+        IFACE,
         Candidates,
         Target,
         class_bases,
+        go_typed,
         needs_imports,
         targets_for,
     )
 
+    names = sorted({s.name for s in sites})
+    sites = go_typed(sites, root)
+
     by_name: dict[str, list] = {}
-    for fn_id, name, file_path, class_id, bases in conn.call_targets_named(
-        sorted({s.name for s in sites})
-    ):
+    for fn_id, name, file_path, class_id, bases in conn.call_targets_named(names):
         by_name.setdefault(name, []).append(
             Target(
                 fn_id,
@@ -407,7 +412,9 @@ def _link_call_sites(
         )
     root_s = str(root) if root is not None else None
     pools = {name: Candidates(targets, root_s) for name, targets in by_name.items()}
-    typed = {s.ctx for s in sites if s.kind == CLS and s.ctx and s.name in pools}
+    typed = {
+        s.ctx for s in sites if s.kind in (CLS, IFACE) and s.ctx and s.name in pools
+    }
     hierarchy = class_bases(conn, typed) if typed else {}
     no_imports: frozenset[str] = frozenset()
     desired: set[tuple[str, str]] = set()
@@ -506,15 +513,62 @@ def _resolve_inbound_calls(
         conn.ensure_edges("CALLS", exact)
 
 
+# During a scan, the files that changed what they say about Go types, and None
+# outside of one: see _go_links_once.
+_GO_CHANGED: ContextVar[set[str] | None] = ContextVar("go_changed", default=None)
+
+
+def _go_digest(conn: GraphDB, file_path: str) -> str:
+    """The recorded digest of the types a Go file declares, "" if none."""
+    if not file_path.endswith(".go"):
+        return ""
+    return next((d for _, d in conn.name_refs_from(GO_TYPES, [file_path])), "")
+
+
+def _go_types_changed(conn: GraphDB, file_path: str, root: Path | None) -> None:
+    """Resolve again the Go calls on a value whose type another file declares,
+    after a file changed what it declares: at once, or at the end of the scan
+    in progress."""
+    waiting = _GO_CHANGED.get()
+    if waiting is not None:
+        waiting.add(file_path)
+        return
+    _relink_go_typed(conn, root)
+
+
+def _relink_go_typed(conn: GraphDB, root: Path | None) -> None:
+    names = conn.go_typed_site_names()
+    if names:
+        _resolve_inbound_calls(conn, "", [], names, root)
+
+
+@contextmanager
+def _go_links_once(root: Path) -> Iterator[None]:
+    """Wait for the end of a scan to resolve Go calls again, once for all the
+    files. The types are read from the files on disk, so the calls the scan
+    itself records are right already: only those recorded before count."""
+    older = bool(get_connection(root).go_typed_site_names())
+    changed: set[str] = set()
+    token = _GO_CHANGED.set(changed)
+    try:
+        yield
+    finally:
+        _GO_CHANGED.reset(token)
+    if older and changed:
+        _relink_go_typed(get_connection(root), root)
+
+
 def _delete_file_relinking(conn: GraphDB, path: str, repo_root) -> None:
     """Delete a file from the graph, then resolve again the calls elsewhere
     to the names it defined."""
     names = conn.function_names_in(path)
     classes = _class_names_in(conn, path)
+    root = Path(repo_root) if repo_root else None
+    declared = _go_digest(conn, path)
     conn.delete_file_completely(path)
-    _relink_calls_named(
-        conn, path, names, Path(repo_root) if repo_root else None, classes
-    )
+    _relink_calls_named(conn, path, names, root, classes)
+    if declared:
+        _go_types_changed(conn, path, root)
 
 
 def _class_names_in(conn: GraphDB, file_path: str) -> set[str]:
@@ -555,11 +609,17 @@ def _relink_calls_named(
 #             that module
 #   calls_import  file path -> a repo file it imports (at module level or in
 #             a function body), read by the call rules of its call sites
+#   go_types  file path -> digest of the types a Go file declares, to tell
+#             when the calls that depend on them must be resolved again
+#   js_export file path -> the function a JS / TS module exports as itself, as
+#             "<file>::<name>", or "-": its callers record it by that name
 #   pkg_dep   Package id -> key of a package it depends on ("npm:<name>",
 #             "python:<normalized name>"), extra = "<group>\t<name>\t<spec>"
 #             (see cgh/analysis/packages.py)
 NameRef = tuple[str, str, str, str]
 CALLS_IMPORT = "calls_import"
+GO_TYPES = "go_types"
+JS_EXPORT = "js_export"
 PKG_DEP = "pkg_dep"
 
 
@@ -1398,6 +1458,8 @@ def _index_file(
     # resolved again once the file is back in (or gone).
     old_names = conn.function_names_in(str(path))
     old_classes = _class_names_in(conn, str(path))
+    old_go_types = _go_digest(conn, str(path))
+    old_export = next((n for _, n in conn.name_refs_from(JS_EXPORT, [str(path)])), "")
     _purge_file(conn, str(path), fts_conn)
 
     try:
@@ -1498,6 +1560,20 @@ def _index_file(
     # HTTP endpoints (after functions are in place so IMPLEMENTED_BY can link)
     _ingest_endpoints(conn, path, idx=idx, repo_root=root, refs=refs)
 
+    go_types = ""
+    if lang == "go":
+        from cgh.analysis.go_types import declarations_digest
+
+        go_types = declarations_digest(str(path))
+        refs.append((GO_TYPES, str(path), go_types, ""))
+
+    export = ""
+    if lang in ("javascript", "typescript", "tsx"):
+        from cgh.analysis.js_exports import exported_function
+
+        export = "::".join(exported_function(str(path), root) or ("-",))
+        refs.append((JS_EXPORT, str(path), export, ""))
+
     # Keep this file's by-name references, then link the references other
     # files hold to what this one defines (purge_file_data cleared both).
     if refs:
@@ -1517,6 +1593,8 @@ def _index_file(
         root,
         old_classes | {c.name for c in idx.classes},
     )
+    if go_types != old_go_types:
+        _go_types_changed(conn, str(path), root)
 
     _ingest_rationale(conn, path, idx, root)
 
@@ -1525,6 +1603,15 @@ def _index_file(
 
     # Plugin scanners: inline tier runs now, deferred tier gets queued
     _run_scanners(root, path, idx, blob_sha, fts_conn)
+
+    if old_export and export != old_export:
+        # The calls of the module itself carry the name of the old function.
+        importers = conn.find_neighbors(
+            "IMPORTS", dst_key=str(path), return_src=["path"]
+        )
+        for importer in sorted({str(r["src_path"]) for r in importers} - {str(path)}):
+            if Path(importer).exists():
+                _index_file(Path(importer), root, True, None, cfg)
 
     # Last, so a run killed halfway leaves the file unstamped and the next
     # index parses it again (see _reparse_unstamped).
@@ -2488,7 +2575,7 @@ def _index_repo(
     # ------------------------------------------------------------------
     # Index loop (shared across all methods)
     # ------------------------------------------------------------------
-    with first_build(repo_root):
+    with first_build(repo_root), _go_links_once(repo_root):
         for full_path in parseable:
             try:
                 rel = str(full_path.relative_to(repo_root))
@@ -2606,9 +2693,10 @@ def incremental_reindex(
 
     with index_lock(repo_root):
         try:
-            return _incremental_reindex(
-                repo_root, on_file=on_file, on_discovery=on_discovery
-            )
+            with _go_links_once(Path(repo_root)):
+                return _incremental_reindex(
+                    repo_root, on_file=on_file, on_discovery=on_discovery
+                )
         except Exception as exc:
             if not _is_graph_corrupt(exc):
                 raise

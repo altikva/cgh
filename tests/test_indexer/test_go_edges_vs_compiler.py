@@ -11,10 +11,12 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from cgh.core.db import get_connection, reset_connection
-from cgh.indexer import index_repo
+from cgh.indexer import index_file, index_repo
 
 
 @pytest.fixture(autouse=True, params=["duckdb", "sqlite"])
@@ -140,7 +142,7 @@ def test_a_method_common_to_every_type_is_not_guessed(tmp_path):
     calls = _index(
         tmp_path,
         {
-            **_main("func run() { v := os.Stdin(); v.Close(); v.Rebuild() }", '"os"'),
+            **_main("func run() { v := missing(); v.Close(); v.Rebuild() }"),
             "store/d.go": (
                 "package store\n\nfunc (d *DB) Close() {}\nfunc (d *DB) Rebuild() {}\n"
             ),
@@ -223,3 +225,124 @@ def test_a_module_outside_the_repo_is_not_read(tmp_path, how):
         "IMPORTS", src_key=f"{root}/main.go", return_dst=["path"]
     )
     assert not rows
+
+
+STORE = {
+    "go.mod": "module example.com/app\n",
+    "store/store.go": (
+        "package store\n\n"
+        "type Row struct { Owner *User }\n"
+        "type Rows []Row\n"
+        "type Alias = Row\n"
+        "type DB struct { base; Main Row }\n"
+        "type base struct{}\n"
+        "type Saver interface { Save() }\n"
+        "var Default = Open()\n"
+        "func Open() *DB { return nil }\n"
+        "func (d *DB) Get() (Row, error) { return Row{}, nil }\n"
+        "func (d *DB) All() Rows { return nil }\n"
+        "func (d *DB) Any() Saver { return nil }\n"
+        "func (b base) Close() {}\n"
+        "func (r Row) Save() {}\n"
+    ),
+    "store/user.go": "package store\n\ntype User struct{}\n\nfunc (u *User) Save() {}\n",
+    "other/other.go": (
+        "package other\n\ntype Row struct{}\n\nfunc (r Row) Save() {}\n"
+        "func (r Row) Close() {}\n"
+    ),
+}
+
+
+def _typed(body, imports='"example.com/app/store"'):
+    return {**STORE, "main.go": f"package main\n\nimport (\n{imports}\n)\n\n{body}\n"}
+
+
+@pytest.mark.parametrize(
+    ("body", "target"),
+    [
+        ("r, _ := store.Open().Get(); r.Save()", "store.go::Row"),
+        ("d := store.Open(); r, err := d.Get(); r.Save()", "store.go::Row"),
+        ("store.Default.Main.Save()", "store.go::Row"),
+        ("store.Default.Main.Owner.Save()", "user.go::User"),
+        ("for _, r := range store.Open().All() { r.Save() }", "store.go::Row"),
+        ("store.Open().All()[0].Save()", "store.go::Row"),
+        ("var a store.Alias; a.Owner.Save()", "user.go::User"),
+        ("store.Row(x).Save()", "store.go::Row"),
+    ],
+)
+def test_a_type_declared_in_another_file(tmp_path, body, target):
+    calls = _index(tmp_path, _typed(f"func run() {{ {body} }}"))
+    saves = {c for c in calls("main.go::run") if c.endswith(".Save")}
+    assert saves == {f"store/{target}.Save"}
+
+
+def test_a_method_of_a_type_embedded_in_another_file(tmp_path):
+    calls = _index(tmp_path, _typed("func run() { store.Default.Close() }"))
+    assert calls("main.go::run") == {"store/store.go::base.Close"}
+
+
+def test_a_value_of_another_library_calls_nothing_here(tmp_path):
+    files = _typed(
+        "func run() { f := wrap(); f.Save() }",
+        '"example.com/app/store"\n"github.com/x/lib"',
+    )
+    files["wrap.go"] = (
+        'package main\n\nimport "github.com/x/lib"\n\n'
+        "func wrap() *lib.File { return nil }\n"
+    )
+    assert _index(tmp_path, files)("main.go::run") == {"wrap.go::wrap"}
+
+
+def test_types_that_go_in_circles_end(tmp_path):
+    files = _typed("func run() { a.Save(); store.Loop{}.Save() }")
+    files["vars.go"] = "package main\n\nvar a = b\nvar b = a\n"
+    files["store/loop.go"] = (
+        "package store\n\ntype Loop struct { *Pool }\ntype Pool struct { *Loop }\n"
+    )
+    assert "store/loop.go::Loop.Save" not in _index(tmp_path, files)("main.go::run")
+
+
+def _edit(root, name, text):
+    path = root / name
+    if text is None:
+        path.unlink()
+        return
+    before = path.stat().st_mtime if path.exists() else 0
+    path.write_text(text, encoding="utf-8")
+    os.utime(path, (before + 10, before + 10))
+
+
+@pytest.mark.parametrize("scan", ["file", "repo"])
+def test_a_changed_declaration_moves_the_calls_of_other_files(tmp_path, scan):
+    files = _typed("func run() { make1().Save() }")
+    files["make.go"] = (
+        'package main\n\nimport "example.com/app/store"\n\n'
+        "func make1() store.Row { return store.Row{} }\n"
+    )
+    calls = _index(tmp_path, files)
+    assert "store/store.go::Row.Save" in calls("main.go::run")
+    _edit(tmp_path, "make.go", files["make.go"].replace("Row", "User"))
+    if scan == "file":
+        index_file(tmp_path / "make.go", tmp_path)
+    else:
+        index_repo(tmp_path, verbose=False)
+    assert calls("main.go::run") == {"make.go::make1", "store/user.go::User.Save"}
+
+
+def test_a_guess_and_a_known_type_are_told_apart(tmp_path):
+    from cgh.analysis.provenance import NAME, RESOLVED, EdgeProvenance
+
+    _index(
+        tmp_path,
+        {
+            **_typed("func run() { store.Open(); store.Default.Main.Save() }"),
+            "guess.go": "package main\n\nfunc guess(x Unknown) { x.y().Close() }\n",
+            "other/other.go": "package other\n",
+        },
+    )
+    prov = EdgeProvenance(get_connection(tmp_path))
+    run = f"{tmp_path}/main.go::run"
+    store = f"{tmp_path}/store/store.go::"
+    assert prov.of(run, f"{store}Row.Save") == RESOLVED
+    assert prov.of(run, f"{store}Open") == RESOLVED
+    assert prov.of(f"{tmp_path}/guess.go::guess", f"{store}base.Close") == NAME

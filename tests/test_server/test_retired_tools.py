@@ -83,14 +83,15 @@ def test_compact_session_saves_beside_the_checkpoint(root):
     saved = _call("checkpoint", session_id="s1", digest=rich)
     poor = _call("compact_session", session_id="s1", title="t", digest="short")
     assert poor["saved"] is True
+    auto = "auto-checkpoint,session-digest"  # the hook's marker: never listed
+    knowledge_record("Auto", "x", tags=auto, session_id="s1", repo_root=root)
 
     last = _call("resume", session_id="s1")["last_session"]
     assert (last["id"], last["excerpt"]) == (poor["id"], "short")
     (earlier,) = last["earlier_digests"]
-    assert earlier["id"] == saved["id"]
-    assert earlier["recorded"].startswith("20")
+    assert (earlier["id"], earlier["recorded"][:2]) == (saved["id"], "20")
     detail = _call("resume", session_id="s1", section="digests")
-    assert [d["body"] for d in detail["digests"]] == ["short", rich]
+    assert [d["body"] for d in detail["digests"]] == ["short", rich, "x"]
 
 
 def test_compact_session_without_its_text_says_nothing_was_saved(root):

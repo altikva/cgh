@@ -35,8 +35,7 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   `cgh stats`.
 - **For this version, a call to a removed tool answers with what replaces it.**
   It does nothing else, except `compact_session`, which still saves its text. No
-  list shows these names, so a client may refuse one before the call reaches
-  cgh: run `cgh init` again to update the installed rules (#683).
+  list shows these names: a client may refuse one before cgh gets it (#683).
 
 ### Changed
 - **Agents see 35 tools instead of 68.** 45 stay registered. Ten of them serve

@@ -300,6 +300,8 @@ lsp = [
 ]
 neural = [
     { name = "fastembed" },
+    { name = "onnxruntime" },
+    { name = "tokenizers" },
 ]
 plugins = [
     { name = "cgh-bugreport" },
@@ -327,6 +329,7 @@ requires-dist = [
     { name = "jedi", marker = "extra == 'full'", specifier = ">=0.19" },
     { name = "jedi", marker = "extra == 'lsp'", specifier = ">=0.19" },
     { name = "numpy", specifier = ">=1.26" },
+    { name = "onnxruntime", marker = "extra == 'neural'", specifier = ">=1.17" },
     { name = "openpyxl", marker = "extra == 'docs'", specifier = ">=3.1" },
     { name = "openpyxl", marker = "extra == 'full'", specifier = ">=3.1" },
     { name = "pydantic", specifier = ">=2.12" },
@@ -340,6 +343,7 @@ requires-dist = [
     { name = "questionary", specifier = ">=2.0" },
     { name = "rank-bm25", specifier = ">=0.2" },
     { name = "rich", specifier = ">=13.0" },
+    { name = "tokenizers", marker = "extra == 'neural'", specifier = ">=0.15" },
     { name = "tomlkit", specifier = ">=0.12" },
     { name = "tree-sitter", specifier = ">=0.23" },
     { name = "tree-sitter-c-sharp", marker = "extra == 'full'", specifier = ">=0.23" },

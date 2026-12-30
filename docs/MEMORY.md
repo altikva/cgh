@@ -46,10 +46,12 @@ To turn it on:
    from IBM, under Apache 2.0. cgh never downloads it by itself:
 
    ```bash
-   hf download ibm-granite/granite-embedding-107m-multilingual model.onnx tokenizer.json --cache-dir ~/.cgh/models
+   hf download ibm-granite/granite-embedding-107m-multilingual model.onnx tokenizer.json \
+     --revision d6cffd338414d6a1c1f5decfad5fec62eebc90d5 --cache-dir ~/.cgh/models
    ```
 
-   `hf` comes with the `neural` extra; `uvx hf` runs it without installing.
+   The revision is the one the default threshold was measured on. `hf` comes
+   with the `neural` extra; `uvx hf` runs it without installing.
 
    On a machine without network access, copy that folder from another one. To
    keep it elsewhere, set `FASTEMBED_CACHE_PATH` for the server and use the same

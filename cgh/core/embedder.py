@@ -15,14 +15,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from typing import Protocol
+from typing import IO, Protocol
 
 import numpy as np
 
@@ -116,6 +118,8 @@ class NeuralEmbedder:
 
 
 MULTILINGUAL_MODEL = "ibm-granite/granite-embedding-107m-multilingual"
+# The one the threshold was measured on; docs/MEMORY.md downloads it.
+MULTILINGUAL_REVISION = "d6cffd338414d6a1c1f5decfad5fec62eebc90d5"
 _MULTILINGUAL_FILES = ("model.onnx", "tokenizer.json")
 _MULTILINGUAL_FOLDER = "models--ibm-granite--granite-embedding-107m-multilingual"
 
@@ -134,19 +138,21 @@ class MultilingualEmbedder:
             raise EmbedderUnavailable(f"{MULTILINGUAL_MODEL} is not cached")
         self._folder = folder
         self._process: subprocess.Popen[bytes] | None = None
+        self._errors: IO[bytes] | None = None
         # The revision is part of the name: vectors of two do not compare.
         self.model = f"{MULTILINGUAL_MODEL}@{folder.name}"
         self._start()
 
     def _start(self) -> None:
         self.close()
+        self._errors = tempfile.TemporaryFile()  # noqa: SIM115 (closed with it)
         # -P: the repo being served is the working folder, and a json.py in it
         # must not be imported.
         self._process = subprocess.Popen(
             [sys.executable, "-P", "-m", "cgh.core.meaning_worker", str(self._folder)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=self._errors,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         try:
@@ -166,8 +172,17 @@ class MultilingualEmbedder:
     def _read(self, size: int) -> bytes:
         data = self._process.stdout.read(size)
         if len(data) < size:
-            raise EOFError("the model process ended")
+            raise EOFError(f"the model process ended: {self._last_error()}")
         return data
+
+    def _last_error(self) -> str:
+        """The last line the process wrote about what stopped it."""
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            self._process.wait(5)  # its output ended: it is on its way out
+        size = self._errors.seek(0, os.SEEK_END)
+        self._errors.seek(max(0, size - 2000))
+        lines = self._errors.read().decode("utf-8", "replace").split("\n")
+        return next((x.strip()[:300] for x in reversed(lines) if x.strip()), "no error")
 
     def _ask(self, texts: list[str]) -> np.ndarray:
         self._process.stdin.write(json.dumps(texts).encode() + b"\n")
@@ -175,6 +190,9 @@ class MultilingualEmbedder:
         return self._answer()
 
     def embed(self, texts: list[str]) -> np.ndarray:
+        if self._process is None:  # the last start failed
+            self._start()
+            return self._ask(texts)
         try:
             return self._ask(texts)
         except (OSError, EOFError):
@@ -183,6 +201,9 @@ class MultilingualEmbedder:
 
     def close(self) -> None:
         process, self._process = self._process, None
+        errors, self._errors = self._errors, None
+        if errors is not None:
+            errors.close()
         if process is None:
             return
         process.kill()

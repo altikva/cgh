@@ -759,7 +759,7 @@ def test_codex_setup_updates_an_inline_entry_in_place(tmp_path, no_cli_on_path):
 def test_codex_setup_with_nothing_to_change_does_not_write(
     tmp_path, no_cli_on_path, monkeypatch
 ):
-    from tomlkit.toml_file import TOMLFile
+    import os
 
     from cgh.cli.commands_init import _install_integration
 
@@ -768,9 +768,9 @@ def test_codex_setup_with_nothing_to_change_does_not_write(
     after, stamp = path.read_bytes(), path.stat().st_mtime_ns
 
     def refused(*_args):
-        raise AssertionError("config.toml was written again")
+        raise AssertionError("a file was written again")
 
-    monkeypatch.setattr(TOMLFile, "write", refused)
+    monkeypatch.setattr(os, "replace", refused)
     _install_integration(tmp_path, "codex")
     assert (path.read_bytes(), path.stat().st_mtime_ns) == (after, stamp)
 

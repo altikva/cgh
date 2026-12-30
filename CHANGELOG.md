@@ -122,6 +122,11 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   (`test`, `emit`, a parameter) was linked to any function of that name. Nuxt
   projects and `auto-imports.d.ts` keep that last link, since names are imported
   for them. Existing indexes are parsed again once.
+- **In JavaScript and TypeScript, a named function expression no longer hides a
+  declared function.** With `function format() {}` in the same file,
+  `{ format: function format() {} }`, `exports.format = function format() {}` or
+  `on(function format() {})` could take its place in the graph. The declared one
+  now keeps it, whichever comes first (#694).
 - **Go calls link to the right package and type.** A Go call was linked to every
   function of that name in the repo. The parser now records the package a call
   names, or the type of its receiver when the file declares it (parameters,

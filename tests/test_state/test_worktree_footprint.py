@@ -91,3 +91,68 @@ def test_missing_git_binary_is_not_fatal(repo_and_worktree, monkeypatch):
     assert worktree.in_git_worktree(wt) is False
     assert worktree.hide_footprint(wt, enabled=True) == []
     assert worktree.worktree_sibling(wt, _main) is None
+
+
+def _exclude_with(main, wt, before: bytes):
+    """Put ``before`` in the shared info/exclude, and one new cgh skill in the
+    worktree for hide_footprint to add there."""
+    exclude = main / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_bytes(before)
+    skill = wt / ".claude" / "skills" / "cgh-x"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("s\n")
+    return exclude
+
+
+@pytest.mark.parametrize(
+    ("before", "added"),
+    [
+        (b"# d\xe9j\xe0 l\xe0\n*.log\n", b"/.claude/skills/cgh-x\n"),
+        (b"# d\xe9j\xe0 l\xe0\r\n*.log\r\n", b"/.claude/skills/cgh-x\r\n"),
+        (b"*.log\r\n*.tmp", b"\r\n/.claude/skills/cgh-x\r\n"),
+        (b"*.log", b"\n/.claude/skills/cgh-x\n"),
+        # git does not end a line on a lone carriage return.
+        (b"*.log\r*.tmp\r", b"\n/.claude/skills/cgh-x\n"),
+        (b"", b"/.claude/skills/cgh-x\n"),
+    ],
+    ids=["not-utf8", "not-utf8-crlf", "crlf-open-end", "open-end", "cr", "empty"],
+)
+def test_info_exclude_keeps_its_bytes(repo_and_worktree, before, added):
+    from cgh.integrations.worktree import hide_footprint
+
+    main, wt = repo_and_worktree
+    exclude = _exclude_with(main, wt, before)
+
+    assert hide_footprint(wt) == [".claude/skills/cgh-x"]
+    assert exclude.read_bytes() == before + added
+    # git reads the added line, whatever its ending.
+    assert _git(wt, "status", "--porcelain").stdout.strip() == ""
+
+    hide_footprint(wt)
+    assert exclude.read_bytes() == before + added
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_a_pattern_already_excluded_is_not_added_again(repo_and_worktree, newline):
+    from cgh.integrations.worktree import _add_excludes
+
+    main, wt = repo_and_worktree
+    before = b"# \xe9" + newline + b"/.claude/skills/cgh-x" + newline
+    exclude = _exclude_with(main, wt, before)
+
+    _add_excludes(wt, ["/.claude/skills/cgh-x"])
+    assert exclude.read_bytes() == before
+
+
+def test_a_utf16_info_exclude_is_left_alone_and_named(repo_and_worktree, capsys):
+    """UTF-8 lines at the end of a UTF-16 file would damage it."""
+    from cgh.integrations.worktree import hide_footprint
+
+    main, wt = repo_and_worktree
+    before = "*.log\r\n".encode("utf-16")
+    exclude = _exclude_with(main, wt, before)
+
+    assert hide_footprint(wt) == []
+    assert exclude.read_bytes() == before
+    assert "exclude as it was" in capsys.readouterr().err

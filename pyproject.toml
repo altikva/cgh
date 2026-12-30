@@ -75,7 +75,9 @@ dependencies = [
 # Opt-in neural embeddings for semantic search (fastembed / bge-small,
 # ~90 MB model downloaded on first use). Kept out of the core and the
 # standalone binary; the lexical embedder is the always-available default.
-neural = ["fastembed>=0.4"]
+# onnxruntime and tokenizers run the multilingual model of the notes search
+# (cgh/core/meaning_worker.py).
+neural = ["fastembed>=0.4", "onnxruntime>=1.17", "tokenizers>=0.15"]
 # Office and pdf document parsing (cgh/parsers/documents.py reads
 # pdf/docx/xlsx/pptx). Kept out of the core because python-docx / python-pptx
 # pull lxml and pillow, heavy native wheels with a CVE history that a minimal
@@ -164,6 +166,8 @@ cgh = [
     "viz/*.js",
     "skills/*/SKILL.md",
     "skills/*/*.md",
+    # The hashes `cgh setup refresh` recognises cgh's own older texts by.
+    "integrations/released_texts.json",
     # Bundled examples, shipped in the wheel so `cgh examples install` works
     # with no git checkout and no network.
     "examples/**/*",

@@ -35,24 +35,29 @@ that connects:
 
 `knowledge_search` matches words. It can also add the notes closest in meaning,
 so a question worded otherwise than the note, or asked in another language,
-still finds it. This is **off by default**: the model takes about 640 MB of
-memory in the server.
+still finds it. This is **off by default**: the model takes about 750 MB of
+memory while notes are searched, and 1.1 GB for a moment when it loads.
 
 To turn it on:
 
 1. Install the `neural` extra: `pip install 'cgh[neural]'`.
-2. Put the model in `~/.cgh/models`, once (about 250 MB). cgh never downloads it
-   by itself:
+2. Put the model in `~/.cgh/models`, once (about 440 MB). It is
+   [granite-embedding-107m-multilingual](https://huggingface.co/ibm-granite/granite-embedding-107m-multilingual)
+   from IBM, under Apache 2.0. cgh never downloads it by itself:
 
    ```bash
-   python -c "import pathlib, fastembed; fastembed.TextEmbedding('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2', cache_dir=str(pathlib.Path.home() / '.cgh' / 'models'))"
+   hf download ibm-granite/granite-embedding-107m-multilingual model.onnx tokenizer.json \
+     --revision d6cffd338414d6a1c1f5decfad5fec62eebc90d5 --cache-dir ~/.cgh/models
    ```
+
+   The revision is the one the default threshold was measured on. `hf` comes
+   with the `neural` extra; `uvx hf` runs it without installing.
 
    On a machine without network access, copy that folder from another one. To
    keep it elsewhere, set `FASTEMBED_CACHE_PATH` for the server and use the same
    path in the command.
 3. Give the server `CGH_KNOWLEDGE_SEMANTIC=on`, or your own similarity threshold
-   between 0 and 1. `on` means 0.4.
+   between 0 and 1. `on` means 0.64.
 
 Without a cached model, the answers are exactly those of the word search. Your
 notes and questions never leave the machine.
@@ -69,37 +74,38 @@ When it is on:
   keep matching words.
 - The model reads 128 tokens, so a long note is cut in pieces and its best piece
   counts.
+- The model runs in a process of its own. It ends after ten minutes without a
+  search, which frees its memory, and the next search starts it again in one to
+  two seconds.
 - Vectors are computed at search time and kept in the `knowledge_vec` table of
   `.cgh/call_log.db`, redone when a note's text or the model changes. A search
   waits two seconds at most, then answers by words, and a large store catches up
   over a few searches.
 
-Measured with fastembed 0.10.0 on 92 invented notes. Right note found, out of 80
+Measured with onnxruntime 1.31.1 on 92 invented notes. Right note found, by
 questions that do not reuse the note's words:
 
-| Half | Words | Words and meaning | Off-topic questions answered by meaning |
+| Questions | Words | Words and meaning | Off-topic questions answered by meaning |
 |---|---|---|---|
-| to choose the threshold | 21 | 45 | 2 of 20 |
-| kept aside, to judge it | 23 | 48 | 2 of 20 |
+| 160, used to choose the model and the threshold | 44 | 116 | 2 of 40 |
+| 80, kept aside to judge them | 20 | 55 | 5 of 40 |
 
-About one added note in four is the right one on the half kept aside, and French
-questions on English notes gain the least (2 of 20). It says nothing of your own
-notes. A search takes about 13 ms more.
+It says nothing of your own notes. A search takes about 8 ms more.
 
 A larger store costs more noise. The same questions, with other invented notes
-added to the store, both halves together:
+added to the store:
 
 | Notes in the store | Words | Words and meaning | Off-topic questions answered by meaning |
 |---|---|---|---|
-| 92 | 44 of 160 | 93 of 160 | 4 of 40 |
-| 592 | 30 of 160 | 76 of 160 | 15 of 40 |
-| 5,092 | 28 of 160 | 64 of 160 | 21 of 40 |
+| 92 | 64 of 240 | 171 of 240 | 7 of 80 |
+| 592 | 45 of 240 | 156 of 240 | 19 of 80 |
+| 5,092 | 39 of 240 | 138 of 240 | 27 of 80 |
 
-Meaning still doubles what the words find. Past a few hundred notes it also
-answers many questions that have no answer in the store, and no threshold met
-the rule of the measure there. That is one more reason to leave it off by
-default. On a large store, try a higher threshold such as 0.46: fewer
-notes are found and fewer are wrong.
+Past a few hundred notes it answers about one question in three or four that
+has no answer in the store. On a large store, a higher threshold such as 0.66
+finds fewer notes and brings fewer wrong ones. On a small one, 0.61 finds more
+(67 of the 80 questions kept aside instead of 55) and answers more off-topic
+questions.
 
 To run it again, from a checkout, with a number to add other notes:
 `HF_HUB_OFFLINE=1 uv run --extra neural python tests/test_state/measure_knowledge_recall.py 500`.

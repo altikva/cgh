@@ -42,7 +42,7 @@ def rule_enabled(root: Path | None) -> bool:
 
 def _tool_prefix(root: Path) -> str | None:
     """The MCP tool prefix the repo's .mcp.json gives cgh: mcp__cgh__ or
-    the legacy mcp__cgh__, or None when the file does not say (a
+    the legacy mcp__codegraph__, or None when the file does not say (a
     plugin or user-scope install names its tools differently)."""
     from cgh.integrations.mcp_name import LEGACY_SERVER_KEY, SERVER_KEY
 

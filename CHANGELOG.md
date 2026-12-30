@@ -44,6 +44,15 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   26 s, caddy 3 s instead of 9 s, and the graph is the same. JavaScript repos
   gain less: vue-core goes from 7 s to 4.5 s. This is for DuckDB, the default;
   a SQLite graph is still linked file by file.
+- **Search by meaning finds more notes and brings fewer wrong ones.** With
+  `CGH_KNOWLEDGE_SEMANTIC=on`, `knowledge_search` now uses IBM's
+  `granite-embedding-107m-multilingual`. On 80 invented questions kept aside to
+  judge it, the right note was found for 55, against 39 with the former model.
+  The model runs in a process that ends after ten minutes without a search, so
+  the server no longer keeps its memory. Still off by default. **If you had it
+  on**, download the new model (see "Search by meaning" in docs/MEMORY.md): until
+  then notes are searched by words, and the log says so. `on` now means 0.64, and
+  a threshold of your own has to be chosen again.
 - **`resume` is no longer asked for at every session start.** With no standing
   instruction and no known dead end in the store, the header now says to call it
   only to continue earlier work, except right after a compaction. In a trial, all
@@ -100,6 +109,16 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   and date. With `scope="all"`, notes of other repos are dated too (#683).
 
 ### Added
+- **`cgh setup refresh` updates the texts cgh installed in a repo, and nothing
+  else.** The rules, skills and blocks of `AGENTS.md`, `GEMINI.md` and
+  `CLAUDE.md` stayed as they were after an upgrade, and could name tools that no
+  longer exist. `cgh setup <agent>` updates them but also writes the MCP config,
+  the hooks and the permissions, and overwrites an edited skill. The new command
+  creates no file. It replaces a text only when a released cgh wrote it, and
+  keeps and names one you edited. `--dry-run` writes nothing and exits 1 when
+  there is something to update. `cgh doctor` now checks these texts for every
+  agent, and a session start says in one line when some are old. See
+  [docs/UPGRADING-0.22.md](docs/UPGRADING-0.22.md) (#677).
 - **Every `knowledge_search` hit says when it was `recorded`.** Only the first
   one had a date, as an epoch number, so two notes that disagree could not be
   told apart by age. At the default limit the answer keeps its size: the end of
@@ -175,6 +194,14 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   up from 12%, and 94% of the real calls are found, down from 96%. Imports
   resolve when `go.mod` sits below the repo root, and across modules joined by
   `go.work` or a local `replace`. Struct embedding is recorded as a base.
+- **The MCP server rename names the old server again.** The help and messages of
+  `cgh setup migrate` and `cgh doctor`, and the 0.19 upgrade guide with its
+  script, said "cgh to cgh" instead of "codegraph to cgh". The rename itself was
+  not affected.
+- **`knowledge_search` no longer takes "codegraph" for a subject.** Notes from
+  before the rename carry that name, so a question with it brought them back even
+  when they shared no other word with it. Like "cgh", it only counts when the
+  question holds nothing else.
 - **`knowledge_search` without a question no longer says that nothing is
   recorded.** It points to `knowledge_list` (#683).
 - **Claude Code sees every cgh tool again.** `[tools] expose = "auto"` lists the
@@ -227,6 +254,22 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   run until you make the file executable. A hook with Windows line endings keeps
   them, and cgh says when its first line stops it from starting on macOS or
   Linux (#678).
+- **Three more files keep the bytes you wrote (#702).**
+  - `.git/info/exclude`: a line that was not UTF-8 stopped `cgh init` in a
+    worktree. cgh now only adds its lines at the end, with the line ending of
+    the file.
+  - The shell profile: the same line stopped `cgh ensurepath`. The added lines
+    always end with a line feed, since a shell takes a carriage return for a
+    command.
+  - `.codex/config.toml`: Windows line endings became LF on macOS and Linux, in
+    `cgh init`, `cgh setup` and the repair of old launchers. They stay now, and
+    so do the comments inside cgh's own entry. A file with nothing to change is
+    not written again.
+
+  A file cgh cannot add to is left alone and named: UTF-16 for the first two,
+  and for `config.toml` anything but UTF-8 without a byte order mark, or a
+  file that is not valid TOML, which used to end `cgh init` on a traceback.
+  `cgh ensurepath` then exits 1 and gives the line to add.
 
 ## [0.21.1] - 2026-12-19
 
@@ -927,14 +970,14 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   notice: uninstall it. These formats no longer count as opaque artifacts.
 
 - **The MCP server is named `cgh`.** `cgh init` and `cgh setup` register
-  it as `cgh` instead of `cgh`, so agents see `mcp__cgh__<tool>` and
+  it as `cgh` instead of `codegraph`, so agents see `mcp__cgh__<tool>` and
   the Claude allow rules are `mcp__cgh` / `mcp__cgh__*`. The product has
   one name everywhere. Migration: run `cgh setup migrate` once per repo
   (`cgh init` and `cgh setup <tool>` do it too). It moves the old entry in
   `.mcp.json`, `.cursor/mcp.json` and `.bob/mcp.json` with its settings
-  and renames the `mcp__cgh` allow rules in `.claude/settings*.json`;
+  and renames the `mcp__codegraph` allow rules in `.claude/settings*.json`;
   deny and ask rules keep the original and gain a `mcp__cgh` twin. The
-  rename is refused, and the repo stays on `cgh`, while a deny / ask
+  rename is refused, and the repo stays on `codegraph`, while a deny / ask
   rule in user or managed settings, a hook matcher, or an unreadable
   settings file would stop applying to the new names (`--force`
   overrides). `cgh doctor` flags a repo still on the old name, and fails
@@ -944,7 +987,7 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   README and package descriptions now present cgh as the project memory of
   your coding agents, plus a code and document graph. Nothing to migrate
   beyond the MCP server rename above: the command, the PyPI and npm
-  packages, the `cgh` import and the `.cgh/` directory keep
+  packages, the `codegraph` import and the `.codegraph/` directory keep
   their names.
 
 - **License: Apache-2.0.** cgh, its first-party plugins, the SDK and the

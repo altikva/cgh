@@ -33,8 +33,8 @@ from pathlib import Path
 from cgh.core.utils import write_json_file
 
 SERVER_KEY = "cgh"
-# The one justified codegraph reference left in the tree: older versions
-# registered the MCP server as "codegraph", so `cgh setup migrate` must know
+# The old name of the server, needed as long as it can be renamed: older
+# versions registered the MCP server as "codegraph", so `cgh setup migrate` must know
 # that name to convert a user's existing mcp__codegraph__ config to cgh.
 LEGACY_SERVER_KEY = "codegraph"
 
@@ -128,9 +128,9 @@ class Blocker:
 
 
 def _matcher_misses_cgh(matcher: str) -> bool:
-    """True when a hook matcher fires for some mcp__cgh tool but not
+    """True when a hook matcher fires for some mcp__codegraph tool but not
     for the same tool under mcp__cgh, so the rename would silence it. A
-    matcher that cannot be compiled and still mentions cgh counts as
+    matcher that cannot be compiled and still mentions codegraph counts as
     missing: fail closed."""
     if LEGACY_SERVER_KEY not in matcher:
         return False
@@ -164,7 +164,7 @@ def _legacy_hook_matchers(data: dict) -> list[str]:
 
 
 def _legacy_restrictions(data: dict) -> list[str]:
-    """deny / ask rules and server restrictions that name cgh."""
+    """deny / ask rules and server restrictions that name codegraph."""
     found: list[str] = []
     perms = data.get("permissions")
     if isinstance(perms, dict):
@@ -199,14 +199,14 @@ def _read_layer(path: Path) -> tuple[dict | None, str | None]:
 
 def rename_blockers(root: Path) -> list[Blocker]:
     """Everything that makes the rename unsafe. The rename moves the tools
-    from mcp__cgh__* to mcp__cgh__*, so any rule or hook keyed on the
+    from mcp__codegraph__* to mcp__cgh__*, so any rule or hook keyed on the
     old names would silently stop applying:
 
     - a settings layer that exists but cannot be read (it may hold such
       a rule, so it is assumed to);
-    - a hook matcher, in any layer, that fires for mcp__cgh tools
+    - a hook matcher, in any layer, that fires for mcp__codegraph tools
       and not for their mcp__cgh twins (cgh never edits team hooks);
-    - a deny / ask rule or a server restriction naming cgh in a
+    - a deny / ask rule or a server restriction naming codegraph in a
       layer cgh does not manage (the user or managed settings).
 
     deny / ask rules in the two project files cgh manages do not block:
@@ -253,7 +253,7 @@ def rename_blockers(root: Path) -> list[Blocker]:
 
 
 def migrate_servers(servers: dict) -> bool:
-    """Move a "cgh" entry to "cgh" in an mcpServers mapping, keeping
+    """Move a "codegraph" entry to "cgh" in an mcpServers mapping, keeping
     its settings. When both exist, the "cgh" values win and the legacy
     entry is dropped: two keys would start two proxies. Returns True when
     the mapping changed."""
@@ -270,7 +270,7 @@ def migrate_servers(servers: dict) -> bool:
 
 def server_key_for(servers: dict, blocked: bool) -> str:
     """The key a setup writes the server under. Unblocked: "cgh". Blocked:
-    the repo stays on "cgh", unless it is already on "cgh" alone
+    the repo stays on "codegraph", unless it is already on "cgh" alone
     (cgh never renames back)."""
     if not blocked:
         return SERVER_KEY
@@ -280,7 +280,7 @@ def server_key_for(servers: dict, blocked: bool) -> str:
 
 
 def rewrite_rule(rule: str) -> str:
-    """mcp__cgh[__x] to mcp__cgh[__x]; any other rule unchanged."""
+    """mcp__codegraph[__x] to mcp__cgh[__x]; any other rule unchanged."""
     if isinstance(rule, str) and _LEGACY_RULE.match(rule):
         return f"mcp__{SERVER_KEY}" + rule[len(f"mcp__{LEGACY_SERVER_KEY}") :]
     return rule
@@ -320,7 +320,7 @@ def twin_restriction_list(rules: list) -> bool:
 def migrate_settings_data(data: dict) -> bool:
     """Migrate one Claude settings mapping cgh manages: allow rules are
     renamed, deny / ask rules gain their mcp__cgh twin and keep the old,
-    "cgh" in enabledMcpjsonServers is renamed and in
+    "codegraph" in enabledMcpjsonServers is renamed and in
     disabledMcpjsonServers gains "cgh" next to it."""
     changed = False
     perms = data.get("permissions")

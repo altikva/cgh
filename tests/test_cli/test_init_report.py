@@ -20,6 +20,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from tomlkit.toml_file import TOMLFile
 
 from cgh.analysis.federation import add_subrepo
 from cgh.cli import commands_init
@@ -219,8 +220,13 @@ def test_git_hooks_and_a_new_empty_directory_are_listed(project, capsys, monkeyp
 
     # A hooks directory inside the project, without needing a git repo.
     monkeypatch.setattr(git_hooks, "_hooks_dir", lambda root: project / "githooks")
+    config = project / ".codex" / "config.toml"
+
+    def refused(_file, _doc):
+        raise PermissionError(errno.EACCES, "Permission denied", str(config))
+
     with monkeypatch.context() as patch:
-        _refuse(patch, "write_text", project / ".codex" / "config.toml")
+        patch.setattr(TOMLFile, "write", refused)
         err, written = _fail(project, capsys, tools="codex")
 
     assert f"{STOPPED_PREFIX} .codex/config.toml: Permission denied" in err

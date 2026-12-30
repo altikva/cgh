@@ -248,6 +248,7 @@ format bounds its own work (see [docs/PARSERS.md](docs/PARSERS.md)).
 | [Install](docs/INSTALL.md) | one-line installers, extras, corporate mirrors, PATH |
 | [Upgrading to 0.15](docs/UPGRADING-0.15.md) | what changed for your agent, the upgrade command, old findings, rollback |
 | [Upgrading to 0.16](docs/UPGRADING-0.16.md) | the one-time re-parse, what refuses until then, federation and seeds, removed plugins, rollback |
+| [Upgrading to 0.22](docs/UPGRADING-0.22.md) | bringing the rules, skills and blocks cgh installed in a repo up to date |
 | [CLI reference](docs/CLI_REFERENCE.md) | every verb and flag |
 | [Configuration](docs/CONFIGURATION.md) | `config.toml`, environment variables, `.cghignore` |
 | [MCP tools](docs/MCP_TOOLS.md) | the tools your agent calls, by category |

@@ -18,6 +18,8 @@ import sys
 import sysconfig
 from pathlib import Path
 
+from cgh.core.managed_block import leave_alone, why_no_text
+
 MARKER = "# added by cgh ensurepath"
 
 
@@ -83,18 +85,31 @@ def path_value_for(env: str, scripts: str) -> str:
     return to_msys_path(scripts) if env == "gitbash" else scripts
 
 
-def append_to_profile(profile: Path, dir_value: str) -> str:
-    """Append an export line for ``dir_value`` if not already present.
+def export_line(dir_value: str) -> str:
+    """The profile line that puts ``dir_value`` on the PATH."""
+    return f'export PATH="$PATH:{dir_value}"  {MARKER}'
 
-    Returns "already" when the cgh block for this dir is in the file, else
-    "added". Idempotent via the MARKER comment plus the dir value.
+
+def append_to_profile(profile: Path, dir_value: str) -> str:
+    """Append an export line for ``dir_value`` if not already present. The
+    profile is a person's: it is searched and extended as bytes, whatever its
+    encoding.
+
+    Returns "already" when the cgh block for this dir is in the file, "added",
+    or "skipped" when the file is in an encoding text cannot be added to
+    (UTF-16): it is then named on stderr. Idempotent via the MARKER comment
+    plus the dir value.
     """
-    existing = profile.read_text(encoding="utf-8") if profile.exists() else ""
-    if MARKER in existing and dir_value in existing:
+    existing = profile.read_bytes() if profile.exists() else b""
+    if why := why_no_text(existing):
+        leave_alone(str(profile), why)
+        return "skipped"
+    if MARKER.encode() in existing and os.fsencode(dir_value) in existing:
         return "already"
-    line = f'export PATH="$PATH:{dir_value}"  {MARKER}'
     profile.parent.mkdir(parents=True, exist_ok=True)
-    prefix = "" if (not existing or existing.endswith("\n")) else "\n"
-    with profile.open("a", encoding="utf-8") as f:
-        f.write(f"{prefix}\n{line}\n")
+    prefix = b"" if (not existing or existing.endswith(b"\n")) else b"\n"
+    # A line feed even in a file with Windows line endings: a shell takes the
+    # carriage return of the blank line for a command.
+    with profile.open("ab") as f:
+        f.write(prefix + b"\n" + os.fsencode(export_line(dir_value)) + b"\n")
     return "added"

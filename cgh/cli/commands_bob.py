@@ -128,7 +128,7 @@ def _mcp_tool_name(tool: str, tool_input: dict) -> str | None:
     """The cgh tool behind a Bob MCP call, or None for any other tool.
 
     A host that reports the call as one flat id names it under either
-    server prefix, mcp__cgh__ or the legacy mcp__cgh__, so a session
+    server prefix, mcp__cgh__ or the legacy mcp__codegraph__, so a session
     started before the rename still counts its saves."""
     from cgh.integrations.mcp_name import cgh_tool_name
 

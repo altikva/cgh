@@ -572,6 +572,14 @@ Details, loaded when the situation arises: the `cgh-use-cgh`
 
 # What `.claude/rules/cgh-usage.md` holds once written by this version.
 CLAUDE_RULE_TEXT = "# When to use the cgh MCP tools\n\n" + _USAGE_BODY_CLAUDE
+# The same for `.bob/rules/cgh-usage.md` and `.cursor/rules/cgh-usage.mdc`.
+BOB_RULE_TEXT = "# When to use the cgh MCP tools\n\n" + _USAGE_BODY
+CURSOR_RULE_TEXT = (
+    "---\n"
+    "description: When and how to use the cgh MCP tools for this repo.\n"
+    "alwaysApply: true\n"
+    "---\n\n" + _USAGE_BODY
+)
 
 
 def _usage_block(tool: str) -> str:
@@ -659,14 +667,8 @@ def install_usage_guidelines(project_root: str | Path, tool: str) -> str | None:
     if tool == "cursor":
         target = project_root / ".cursor" / "rules" / "cgh-usage.mdc"
         _ensure_dir(target.parent)
-        mdc = (
-            "---\n"
-            "description: When and how to use the cgh MCP tools for this repo.\n"
-            "alwaysApply: true\n"
-            "---\n\n" + _USAGE_BODY
-        )
         with naming_path(target):
-            target.write_text(mdc, encoding="utf-8")
+            target.write_text(CURSOR_RULE_TEXT, encoding="utf-8")
         return str(target)
 
     if tool == "bob":
@@ -675,10 +677,7 @@ def install_usage_guidelines(project_root: str | Path, tool: str) -> str | None:
         target = project_root / ".bob" / "rules" / "cgh-usage.md"
         _ensure_dir(target.parent)
         with naming_path(target):
-            target.write_text(
-                "# When to use the cgh MCP tools\n\n" + _USAGE_BODY,
-                encoding="utf-8",
-            )
+            target.write_text(BOB_RULE_TEXT, encoding="utf-8")
         return str(target)
 
     if tool == "claude" and _claude_supports_rules():

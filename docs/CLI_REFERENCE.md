@@ -175,14 +175,14 @@ cgh setup <target> [--root DIR] [--dry-run]
 
 | Argument | Values |
 |----------|--------|
-| `target` | `claude`, `cursor`, `codex`, `gemini`, `bob`, `all`, `migrate`, `repair` |
-| `--dry-run` | `repair` only: list what would change and write nothing |
+| `target` | `claude`, `cursor`, `codex`, `gemini`, `bob`, `all`, `migrate`, `repair`, `refresh` |
+| `--dry-run` | `repair` and `refresh` only: list what would change and write nothing |
 
 The server is registered as `cgh` in every client config, so its tools
 reach the agent as `mcp__cgh__<tool>`. Each target also renames an entry
-an older cgh wrote as `cgh`, keeping its settings. The rename is
+an older cgh wrote as `codegraph`, keeping its settings. The rename is
 refused (and `setup migrate` exits 1) while a deny / ask rule or hook
-matcher keyed on `mcp__cgh`, or an unreadable settings file, would
+matcher keyed on `mcp__codegraph`, or an unreadable settings file, would
 stop applying; `cgh setup migrate --force` overrides.
 
 **Example:**
@@ -192,9 +192,26 @@ cgh setup claude     # writes .mcp.json
 cgh setup cursor     # writes .cursor/mcp.json
 cgh setup bob        # writes .bob/mcp.json + .bob/skills/
 cgh setup all        # writes configs for all tools
-cgh setup migrate    # only renames cgh to cgh, see docs/UPGRADING-0.19.md
+cgh setup migrate    # only renames codegraph to cgh, see docs/UPGRADING-0.19.md
 cgh setup repair     # Windows: start entries already written through python, not cgh.exe
+cgh setup refresh    # only updates the rules, skills and blocks cgh already installed
 ```
+
+`cgh setup refresh` brings the texts an older cgh wrote up to date, for every
+agent. It creates no file and leaves the MCP config, the hooks and the
+permissions alone. A text is replaced only when it matches one a released cgh
+wrote, whatever its line endings. One you edited, one reached through a symbolic
+link and a skill cgh no longer ships are kept and named. A Windows directory
+junction is not seen as a link: the files behind one are updated.
+
+| Exit code | `cgh setup refresh` | with `--dry-run` |
+|---|---|---|
+| 0 | done, even if a text was kept | nothing to update |
+| 1 | | something to update |
+| 2 | a file could not be read or written, the others are updated | a file could not be read |
+
+`cgh doctor` lists the same texts, and a session start says in one line when some
+are old. See [UPGRADING-0.22.md](UPGRADING-0.22.md).
 
 On Windows the MCP server and every hook start through the interpreter
 (`<absolute python.exe> -P -m cgh ...`), never through the unsigned `cgh.exe`

@@ -355,18 +355,24 @@ def _register_setup_and_serve(sub) -> None:
             "all",
             "migrate",
             "repair",
+            "refresh",
         ],
         help=(
             "Which AI tool to configure; 'migrate' only renames an older "
-            "'cgh' MCP server entry and its allow rules to 'cgh'; 'repair' "
-            "(Windows) points entries already written at the Python "
-            "interpreter instead of the unsigned cgh.exe launcher"
+            "'codegraph' MCP server entry and its allow rules to 'cgh'; "
+            "'repair' (Windows) points entries already written at the Python "
+            "interpreter instead of the unsigned cgh.exe launcher; 'refresh' "
+            "only updates the rules, skills and blocks cgh already installed "
+            "here, and keeps those you edited"
         ),
     )
     p.add_argument(
         "--dry-run",
         action="store_true",
-        help="repair only: list what would change and write nothing",
+        help=(
+            "repair and refresh only: list what would change and write nothing "
+            "(refresh then exits 1 when there is something to update)"
+        ),
     )
     p.add_argument(
         "--force",

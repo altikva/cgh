@@ -18,7 +18,6 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import tempfile
 from pathlib import Path
 from typing import Protocol
 
@@ -123,7 +122,11 @@ class MultilingualEmbedder:
     def __init__(self) -> None:
         import fastembed
 
-        self._emb = fastembed.TextEmbedding(MULTILINGUAL_MODEL, local_files_only=True)
+        self._emb = fastembed.TextEmbedding(
+            MULTILINGUAL_MODEL,
+            cache_dir=str(multilingual_model_dir()),
+            local_files_only=True,
+        )
         # The release is part of the name: one that pools or tokenizes otherwise
         # gives vectors that do not compare with the stored ones.
         self.model = f"{MULTILINGUAL_MODEL}@fastembed-{fastembed.__version__}"
@@ -138,15 +141,20 @@ MULTILINGUAL_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v
 _MULTILINGUAL_FOLDER = "models--qdrant--paraphrase-multilingual-minilm-l12-v2-onnx-q"
 
 
+def multilingual_model_dir() -> Path:
+    """Where the model is looked for: FASTEMBED_CACHE_PATH, else ~/.cgh/models.
+    fastembed's own default is the temporary folder, which the system empties."""
+    from cgh.core import config
+
+    chosen = os.getenv("FASTEMBED_CACHE_PATH")
+    return Path(chosen).expanduser() if chosen else config.GLOBAL_DIR / "models"
+
+
 def cached_multilingual_model() -> Path | None:
     """The folder of the multilingual model already on this machine, or None.
     Only looks at files: nothing is imported, created or downloaded."""
-    cache = Path(
-        os.getenv("FASTEMBED_CACHE_PATH")
-        or os.path.join(tempfile.gettempdir(), "fastembed_cache")
-    )
     try:
-        for folder in sorted(cache.iterdir()):
+        for folder in sorted(multilingual_model_dir().iterdir()):
             if folder.name.lower() != _MULTILINGUAL_FOLDER:
                 continue
             for snapshot in sorted((folder / "snapshots").iterdir()):

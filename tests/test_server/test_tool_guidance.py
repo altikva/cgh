@@ -55,7 +55,11 @@ def test_fts_search_says_it_takes_a_sentence() -> None:
 def test_session_start_stays_light() -> None:
     """Every session pays for this text. Answer details belong in
     docs/MCP_TOOLS.md, not in a description."""
-    core = {n: d for n, d in _tools().items() if n in CORE_TOOLS}
+    # Recent fastmcp moves the Args section to the parameter schema, the oldest
+    # supported one leaves it in the description: count the same text in both.
+    core = {
+        n: d.partition("\nArgs:\n")[0] for n, d in _tools().items() if n in CORE_TOOLS
+    }
     assert set(core) == CORE_TOOLS
     assert sum(map(len, core.values())) < 9_000
     assert not {n: len(d) for n, d in core.items() if len(d) > 800}

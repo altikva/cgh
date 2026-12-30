@@ -2102,7 +2102,7 @@ def _write_mcp_entry_toml(path: Path, entry: dict, blocked: bool) -> bool:
     untouched. False when the file is not one cgh can edit: it is left as it
     was and named."""
     import tomlkit
-    from tomlkit.exceptions import ParseError
+    from tomlkit.exceptions import ParseError, TOMLKitError
     from tomlkit.toml_file import TOMLFile
 
     from cgh.integrations.mcp_name import migrate_servers, server_key_for
@@ -2120,10 +2120,14 @@ def _write_mcp_entry_toml(path: Path, entry: dict, blocked: bool) -> bool:
         except UnicodeDecodeError:
             leave_alone(str(path), "it is not in UTF-8, the encoding of TOML")
             return False
-        except ParseError as exc:
-            # Not the message of tomlkit: it can quote the file.
-            where = f"line {exc.line}, column {exc.col}"
-            leave_alone(str(path), f"it is not valid TOML ({where})")
+        except TOMLKitError as exc:
+            # Not the message of tomlkit: it can quote the file. Only a
+            # ParseError has a position, a key given twice in an inline table
+            # raises another error.
+            why = "it is not valid TOML"
+            if isinstance(exc, ParseError):
+                why += f" (line {exc.line}, column {exc.col})"
+            leave_alone(str(path), why)
             return False
         old = tomlkit.dumps(doc)
     else:

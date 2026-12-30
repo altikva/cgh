@@ -79,7 +79,10 @@ _META_FILE = "scan_meta.json"
 #      its `*` in the middle resolves, and a JS / TS call to a name the file
 #      neither defines nor imports no longer links to another file's function.
 #      Go calls carry their package or receiver type, and embedding is a base.
-GRAPH_FORMAT = 16
+#  17: a Go call on a value another file declares keeps the way to its type, a
+#      call of a module that is a function carries the name of that function,
+#      and `require('..')` resolves to the main of package.json.
+GRAPH_FORMAT = 17
 # Files written by an indexer that predates the per-file stamps (file_stamp
 # table) are found and parsed again one by one; the stamps needed no bump of
 # their own.

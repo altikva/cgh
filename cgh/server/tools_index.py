@@ -216,24 +216,10 @@ def register(mcp) -> None:
     @_logged_tool
     def scan_status() -> str:
         """
-        Report whether the code graph is fresh relative to the current git HEAD.
-
-        Call this BEFORE trusting symbol_lookup/find_callers results if the user
-        mentions a branch switch, rebase, pull, or recent edits. When `fresh` is
-        false, call scan_repo to refresh the index.
-
-        Returns JSON with:
-          fresh, true if indexed sha == HEAD and working tree is clean
-          indexed_sha, git commit the graph was built at
-          indexed_at, ISO timestamp of last scan
-          current_sha, git HEAD now
-          behind_by, commits between indexed and HEAD
-          dirty, working tree has uncommitted changes
-          changed_files, files modified since indexed_sha (up to 200)
-          indexing, {pid, since} while an index of this repo is running, else
-            null. During a first index indexed_sha is still null: wait for it
-            to finish instead of concluding the repo was never indexed, and
-            do not start scan_repo, which would be refused as a duplicate.
+        Say whether the code graph matches the current git HEAD. Call it after a
+        pull, checkout or rebase, before trusting the other answers. When
+        `fresh` is false, call incremental_reindex. While `indexing` is set an
+        index is already running: wait for it, do not start another.
         """
         from cgh.state.scan_meta import scan_status as _scan_status
 

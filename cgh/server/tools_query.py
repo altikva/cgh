@@ -529,12 +529,9 @@ def register(mcp) -> None:
         symbol: str = "",
     ) -> str:
         """
-        Read a file as it is at a branch, tag or commit, straight from git:
-        no checkout, no index. Use it for code on another branch of this
-        repo, in a sibling repo declared under [cgh] siblings (the global
-        ~/.cgh/config.toml or this project's own .cgh/config.toml), or in a
-        subrepo this workspace federates (e.g. the API's origin/develop seen
-        from a coordination checkout), instead of `git show` in a shell.
+        Read a file as it is at a branch, tag or commit, straight from git,
+        without a checkout. Use it instead of `git show`, also for a sibling
+        repo declared under [cgh] siblings or a federated subrepo.
 
         Args:
           path:       path inside the repo, as pattern_search(ref=...) returns
@@ -607,24 +604,12 @@ def register(mcp) -> None:
         symbol: str = "",
     ) -> str:
         """
-        Read a bounded slice of a file in the CURRENT working tree, server-side.
-        This is cgh's canonical read: reach for it, not `sed -n`/`head`/`tail`
-        or a full Read, once you already know the file and the range you want
-        (the usual case after symbol_lookup, pattern_search or file_summary
-        hands you a file:line). Reading the whole file costs far more tokens
-        than the lines you need.
+        Read part of a file in the working tree. Use it instead of `sed`,
+        `head`, `tail` or a full Read once you know the file.
 
-        Pass a line range, a ``symbol``, or neither:
-          - ``start_line`` / ``end_line``: 1-based, inclusive (end_line 0 = to
-            the end of the file), capped at 400 lines per call.
-          - ``symbol``: a function, class or method (``Class.method``) defined
-            in the file; its exact line range is served without your counting
-            lines. A ``start_line`` inside it reads on from there (the next page
-            of a long one), an ``end_line`` inside it stops there.
-          - neither: a file up to about 4 KB comes back whole; a larger one
-            comes back as an ``outline`` (its symbols with line ranges) or, for
-            a language cgh does not parse, ``head`` (its first lines). Then call
-            again with a range or a symbol.
+        Give start_line / end_line (at most 400 lines per call) or a `symbol`
+        (function, class or Class.method). With neither, a file up to about
+        4 KB comes back whole and a larger one as an outline with line ranges.
 
         Args:
           path:       absolute, or relative to the repo root. Must resolve
@@ -708,36 +693,14 @@ def register(mcp) -> None:
         format: str = "",
     ) -> str:
         """
-        Regex / substring pattern search across the indexed repo. Use this
-        INSTEAD of the Grep tool for any "find all occurrences of X"
-        question, returns hits grouped by file so you can then Read the
-        exact line ranges that matter (never whole files).
+        Find every occurrence of a string or regex in the repo. Use it INSTEAD
+        of the Grep tool, then read only the lines it points at.
 
-        Returns {pattern, glob, backend, total, files: [{file, hits:
-        [[line, text], ...]}], confidence}. Each line is clipped to about
-        160 characters around the match, an ellipsis marking a cut side.
-        Files holding a definition come first, then the most imported and
-        the most recently changed ones.
-
-        Respects .gitignore (via ripgrep / git-grep). Automatically scans
-        extra_dirs configured on this project. Caps output at max_results,
-        and at about 2.5 KB: past that, the answer has `truncated: true`,
-        `shown`, `more` counting the hits left out per file, and
-        `top_dirs`, the directories holding most hits as globs with their
-        counts, to pass back as `glob`. `count_only=True` answers hits per
-        file ({file, count}, busiest first) without the lines. When a full
-        max_results page comes back and more may exist past the cap, the
-        answer sets `capped: true` at confidence medium, so the result is
-        not read as the complete set; raise max_results, narrow the pattern
-        or glob, or use count_only=True for the full per-file total.
-
-        A sentence ("where are webhooks retried") is understood rather
-        than grepped: the identifiers it names are searched, its words and
-        their French / English synonyms go through the symbol and doc
-        FTS, and the answer adds `interpreted_as`, `expanded`, `symbols`
-        and `docs` (`symbols_more` counts the symbols cut to fit the
-        answer). `confidence` is high, medium or low; a low or empty
-        answer says `why` and gives `next`, a call to try instead.
+        Hits come grouped by file, definitions first, in about 2.5 KB. A cut
+        answer says so (`truncated` or `capped`) and gives `more` and
+        `top_dirs`: narrow `glob`, or pass count_only=True for hits per file. A
+        sentence is understood too. A low `confidence` comes with `next`, a
+        call to try.
 
         Args:
           pattern:        Python-style regex on every backend (\\w \\d \\s \\b, lazy quantifiers, classes), literal when regex=False
@@ -1154,41 +1117,14 @@ def register(mcp) -> None:
         name: str, role: str = "", layer: str = "", format: str = ""
     ) -> str:
         """
-        Find where a symbol (function, class, TF resource) is defined. A
-        method is found by its bare name, or by `Class.method` for that one.
-        Returns file path, line range, type, and docstring snippet, plus
-        a `scope` tag (parent / <subrepo-name>) when federation is on.
-        Use this instead of grepping files.
+        Find where a function, class, method (bare name or `Class.method`),
+        Terraform address (var.region, module.m) or doc section is defined:
+        file, line range, docstring head. Use this instead of grepping.
 
-        Optional `role` / `layer` filters keep only definitions whose File
-        node carries that exact role / layer (empty = no filter).
-
-        Each definition carries its `name` (the section title for a
-        markdown section, which matches on a title substring).
-
-        Terraform blocks are found by address too (var.region,
-        google_x.y, module.m, local.l, data.t.n, output.o).
-
-        A function or class whose code carries rationale comments (WHY:,
-        NOTE:, HACK:, SAFETY:, INVARIANT:, ... or an ADR reference) lists
-        the first few in `rationale` ({tag, line, text, adr?, adr_file?});
-        the `rationale` tool returns them all.
-
-        Code definitions come before Markdown sections and tests, then
-        the most imported and most recently changed files. A sentence
-        ("where are webhooks retried") is understood: the identifiers it
-        names are looked up, and its words and their synonyms go through
-        the FTS; `interpreted_as` and `expanded` say what was searched.
-        Every answer has `confidence` (high, medium, low); a low or empty
-        one says `why` and gives `next` (a call to try) and, for a near
-        miss, `candidates` (close names). When no symbol is defined by that
-        name but it occurs in text (a comment, a string, a config value, or
-        a file the graph does not parse), the answer carries `text_matches`,
-        a bounded grep for the name ({scope, file, line, text}), so the
-        result is grep-complete without a second search in the shell.
-
-        `format="text"` answers a grep-like layout instead of JSON (default:
-        the [mcp] answer_format setting).
+        A name found only in text (a comment, a config value) comes back under
+        `text_matches`, so no second search is needed. A low `confidence` comes
+        with `next`, a call to try. `role` / `layer` filter on the file's role
+        or layer; format="text" is more compact than JSON.
         """
         from cgh.analysis import on_demand
 
@@ -1319,30 +1255,13 @@ def register(mcp) -> None:
     @_logged_tool
     def find_callers(fn_name: str, format: str = "") -> str:
         """
-        Find all functions that call `fn_name`. Federated across subrepos,
-        each result tagged with `scope`. Note: cross-repo CALLS edges are
-        not inferred (each subrepo's graph is canonical for its own code).
-        Calls are matched by name: when several functions share `fn_name`
-        (a method and its test double), each caller lists the matched
-        definitions' files in `targets`.
+        Find all functions that call `fn_name` (a bare name, `Class.method` or
+        a Terraform address).
 
-        A `Class.method` name also lists the callers of the interface
-        methods it implements (a base class, an ABC, a Protocol the class
-        conforms to), since a call through the interface links to the
-        interface's method; those rows carry `via` ("KmsClient.encrypt").
-
-        Each row carries `resolution`: "resolved" (the call's shape fixes
-        the target: same file, an import naming it, a known receiver
-        class), "name" (matched by name, one definition), "ambiguous"
-        (matched by name, several definitions) or "interface" (reached
-        only through an interface method). Treat name and ambiguous as
-        guesses.
-
-        For a Terraform address (var.region, google_x.y, module.m) it
-        returns each block that uses it.
-
-        `format="text"` answers a grep-like layout instead of JSON (default:
-        the [mcp] answer_format setting).
+        Calls are matched by name, so each row has a `resolution`: "resolved"
+        is certain, "interface" goes through an interface method, "name" and
+        "ambiguous" are guesses to check. Cross-repo calls are not inferred.
+        format="text" is more compact than JSON.
         """
 
         from cgh.analysis import on_demand
@@ -1366,30 +1285,13 @@ def register(mcp) -> None:
     @_logged_tool
     def find_callees(fn_name: str, max_depth: int = 1) -> str:
         """
-        Find the functions `fn_name` calls. With `max_depth=1` (default)
-        that is the direct callees. With `max_depth>1` it walks the CALLS
-        edges forward transitively, so one call returns the ordered call
-        chain (each callee carries its `depth`, 1 = direct) instead of
-        forcing a separate lookup per hop. Use it to trace a flow in a
-        single call.
+        Find the functions `fn_name` calls. max_depth>1 returns the whole call
+        chain in one call, each row with its `depth`: use it to trace a flow
+        instead of one lookup per hop.
 
-        Federated across subrepos; cross-repo CALLS edges are not inferred
-        (each subrepo's graph is canonical for its own code). Like every
-        name-matched CALLS reach it can over-count: a listed callee may
-        belong to a same-named function elsewhere. Each callee carries
-        `resolution` ("resolved", "name", "ambiguous", see find_callers),
-        so the guessed rows are told apart. `truncated` is set when the
-        fan-out or total cap was hit.
-
-        A call to an interface method (a Protocol or ABC method) that has
-        exactly one implementation in the scope is followed to it: the
-        implementation is listed right after, at the same depth, with
-        `resolution` "interface" and `via` naming the interface method.
-        With several implementations the walk stops there and the row
-        carries `implementations` (their count). `Class.method` or
-        `module.function` starts from that definition only.
-
-        For a Terraform address it returns the blocks that block references.
+        `resolution` reads as in find_callers ("name" and "ambiguous" are
+        guesses); `truncated` says the chain was cut. `Class.method` starts
+        from that definition only.
         """
         depth_cap = max(1, min(int(max_depth), _CALLEE_DEPTH_CAP))
         state = {"truncated": False}
@@ -1624,35 +1526,13 @@ def register(mcp) -> None:
         format: str = "",
     ) -> str:
         """
-        Find symbols (functions, classes, TF resources) whose NAME contains
-        the query (substring match). Use it for a half-known name; for code
-        described in words use fts_search. Federated, `limit` is per scope
-        (all kinds together, an exact name first, then a prefix match),
-        results are concatenated. Returns {query, total, results: [{kind,
-        name, file, line, ...}]}; `truncated` and a `hint` say when matches
-        were left out. Results carry `scope` only when some come from a
-        federated child. The answer stays under about 10 KB.
+        Find symbols whose NAME contains the query. Use it for a half-known
+        name; for code described in words use fts_search.
 
-        Optional `role` / `layer` filters keep only symbols whose File node
-        carries that exact role / layer (empty = no filter). Useful to scope
-        a search to e.g. role="router" or layer="domain".
-
-        Optional `kinds` (comma list of function, class, tf_resource,
-        tf_var, md_section; empty = all) limits the graph match to those
-        kinds. `name_only=True` matches the name or section title only,
-        not a TF type / kind or a section's body preview. Both are echoed
-        back when set.
-
-        Terraform kinds for `kinds`: tf_resource, tf_data, tf_module,
-        tf_module_arg (a module call's input, module.m.<arg>), tf_local,
-        tf_provider, tf_moved, tf_import, tf_removed, tf_var.
-
-        A sentence instead of a name is understood like in symbol_lookup
-        (`interpreted_as`, `expanded`). Every answer has `confidence`; a
-        low one says `why` and gives `next`.
-
-        `format="text"` answers a grep-like layout instead of JSON (default:
-        the [mcp] answer_format setting).
+        `kinds` is a comma list among function, class, md_section, tf_resource,
+        tf_var, tf_data, tf_module, tf_local; `role` / `layer` filter on the
+        file's role or layer; name_only=True skips Terraform types and section
+        bodies; format="text" is more compact than JSON. `limit` is per scope.
         """
         wanted = {k.strip() for k in kinds.split(",") if k.strip()}
 

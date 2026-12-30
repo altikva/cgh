@@ -508,12 +508,9 @@ def register(mcp) -> None:
     @_logged_tool
     def checkpoint(session_id: str, digest: str, title: str = "") -> str:
         """
-        Persist a session snapshot BEFORE a context clear or compaction:
-        the digest survives outside the context window and future
-        sessions reload it through resume(). Idempotent per session_id
-        (a later checkpoint for the same session supersedes the earlier
-        one). Write anything the next session must not re-derive:
-        decisions made, state of the work, open threads.
+        Save where the work stands BEFORE a context clear or compaction:
+        decisions, state, open threads, next step. resume() reloads it. A later
+        checkpoint with the same session_id replaces the earlier one.
         """
         from cgh.state.call_log import knowledge_list, knowledge_record
 
@@ -543,21 +540,15 @@ def register(mcp) -> None:
         section: str = "",
     ) -> str:
         """
-        ONE call to rehydrate after a context clear. By default a short
-        summary (about 2 KB): the standing instructions (follow them;
-        any marked clipped must be read in full before acting), the last
-        session's goal and next step (your own checkpoint first when you
-        pass session_id), known dead ends (do not retry them), and the
-        counts of what is stored. Pass the task to list matching
-        knowledge titles.
+        Call once at session start or after a context clear. Returns the standing
+        instructions (follow them; read in full any marked clipped before
+        acting), the last session's goal and next step, and known dead ends (do
+        not retry them). Pass session_id to get your own checkpoint first, and
+        task to list matching notes.
 
-        Detail on demand: detail=True (or full=True) returns the whole
-        bundle, ranked and capped at budget_kb: standing instructions,
-        recent digests, dead ends, task-relevant knowledge, open plans
-        and file summaries. section= returns one part: instructions,
-        digests, dead_ends, knowledge, plans, summaries or federated.
-        scope="all" also pulls knowledge from federated subrepos and
-        returns the whole bundle.
+        detail=True returns everything, capped at budget_kb. section= returns
+        one part: instructions, digests, dead_ends, knowledge, plans, summaries
+        or federated. scope="all" adds the subrepos' notes.
         """
         if section:
             out = resume_section(

@@ -110,29 +110,19 @@ def register(mcp) -> None:
     def check_action(action: str, session_id: str = "") -> str:
         """
         Check an action against the user's standing instructions BEFORE doing
-        it: a shell command ("git push origin develop") or a short phrase
-        ("merge PR 12", "tag v0.22.0"). Call it before anything hard to undo:
-        a push, a tag, a release, a publish, a merge, a force or a delete.
+        it: a shell command ("git push origin develop") or a phrase ("merge PR
+        12"). Call it before anything hard to undo: a push, a tag, a release, a
+        publish, a merge, a force or a delete.
 
         The verdict is one of:
-          allowed  a rule of the user allows it. Never a default.
+          allowed  a rule of the user allows it.
           refused  a rule of the user refuses it: do not proceed.
           ask      a rule of the user says to ask first.
-          no_rule  no rule covers it (or cgh could not read the action,
-                   `recognised` false): use your own judgment and ask the
-                   user before anything hard to undo.
+          no_rule  no rule covers it: use your judgment, and ask the user before
+                   anything hard to undo.
 
-        A rule is a line `cgh-rule: <refuse|ask|allow> <verb> [key=glob ...]`
-        in the body of a standing_instruction of this repo's store (see
-        knowledge_record). `rule` gives the deciding one with its reason,
-        `actions` how the input was read, `related` (with no_rule) the
-        standing instructions that mention the subject without ruling on it.
-
-        session_id: your session id. An allow rule your own session recorded
-              does not count for it and is listed in `ignored`.
-
-        Rules come from this repo's store only, never from a shared store.
-        This is a reminder for an agent acting in good faith, not a sandbox.
+        Pass your session_id: a rule your own session recorded cannot allow its
+        own action.
         """
         from cgh.state.call_log import check_action as _check
 

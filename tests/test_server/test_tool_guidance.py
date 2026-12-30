@@ -15,6 +15,7 @@ import asyncio
 import re
 
 import cgh.server as srv
+from cgh.core.tool_exposure import CORE_TOOLS
 from cgh.integrations.skill_installer import _USAGE_BODY
 from cgh.integrations.tool_guide import SEARCH_GUIDE
 
@@ -49,3 +50,14 @@ def test_knowledge_tools_say_they_do_not_search_code() -> None:
 def test_fts_search_says_it_takes_a_sentence() -> None:
     text = " ".join(_tools()["fts_search"].split()).lower()
     assert "sentence" in text and "code" in text
+
+
+def test_session_start_stays_light() -> None:
+    """Every session pays for this text. Answer details belong in
+    docs/MCP_TOOLS.md, not in a description."""
+    core = {n: d for n, d in _tools().items() if n in CORE_TOOLS}
+    assert set(core) == CORE_TOOLS
+    assert sum(map(len, core.values())) < 9_000
+    assert not {n: len(d) for n, d in core.items() if len(d) > 800}
+    # Claude Code before 2.1.296 cuts the instructions past this length.
+    assert len(srv.mcp.instructions or "") < 2_048

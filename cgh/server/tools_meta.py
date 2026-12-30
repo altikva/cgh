@@ -22,21 +22,10 @@ def register(mcp) -> None:
     def fts_search(query: str, limit: int = 15, kind: str = "") -> str:
         """
         Find CODE about a concept described in words: full-text search over
-        symbol names and docstrings, BM25-ranked. A whole sentence works,
-        in French or English ("relance des webhooks en echec", "how the
-        owner resumes a session"): stopwords are dropped and any remaining
-        term matches. Use it when you know what the code does but not what
-        it is called; use symbol_lookup when you know the name and
-        pattern_search for a literal string. Federated across subrepos. Each result tagged with `scope`. The
-        `limit` is applied per scope; scores are NOT renormalized across
-        repos (BM25 is corpus-relative).
-
-        Every answer carries `confidence` (high when the index matched). When
-        the index finds nothing but the query is a single identifier that
-        occurs in text the index does not cover (a comment, a string, a file
-        it does not parse), the answer carries `text_matches` (a bounded grep,
-        {scope, file, line, text}) at medium confidence, so the result is
-        grep-complete without a second search in the shell.
+        symbol names and docstrings. A whole sentence works, in French or
+        English ("relance des webhooks en echec"). Use it when you know what
+        the code does but not its name; symbol_lookup when you know the name,
+        pattern_search for a literal string. `limit` is per scope.
         """
         from cgh.analysis.federation import for_each_child_fts
         from cgh.core.fts import fts_search as _fts
@@ -114,17 +103,10 @@ def register(mcp) -> None:
     @_logged_tool
     def semantic_search(query: str, limit: int = 15, mode: str = "lexical") -> str:
         """
-        Find CODE about a concept by MEANING, not keywords: a vector search
-        over symbol names and docstrings, ranked by cosine similarity to the
-        query. Reach for it when fts_search misses because the words differ
-        from the code's ("make the path absolute" finding a helper documented
-        as "resolve the binary"); use fts_search for keyword/BM25 recall and
-        symbol_lookup when you know the name.
-
-        `mode` is 'lexical' (offline default, in the binary) or 'neural' (needs
-        the cgh[neural] extra and a small model); neural lifts recall on
-        paraphrased queries. Federated across subrepos, each result carries its
-        `scope`. Scores are cosine in [-1, 1], comparable across scopes.
+        Find CODE by MEANING: vector search over symbol names and docstrings.
+        Reach for it when fts_search misses because the words differ from the
+        code's. `mode` is "lexical" (default) or "neural" (needs the
+        cgh[neural] extra).
         """
         from cgh.analysis.federation import for_each_child_fts
         from cgh.core.embedder import EmbedderUnavailable, get_embedder

@@ -6,10 +6,8 @@
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
 # Description: Traversal precision on both backends. Calls through an
 #              interface method (Protocol, ABC) with a single implementation
-#              are followed into it by find_callees, impact_of and
-#              path_between, several implementations stop the walk; the
-#              max_tokens budget of subgraph and impact_of trims the farthest
-#              rows; the lookup verbs exit 3 for an unknown name and callees
+#              are followed into it by find_callees, several
+#              implementations stop the walk; the lookup verbs exit 3 for an unknown name and callees
 #              4 for an ambiguous one; an inline code span naming a symbol
 #              is an exact doc reference.
 

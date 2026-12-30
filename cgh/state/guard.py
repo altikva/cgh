@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from cgh.core.config import state_dir_for
+from cgh.core.managed_block import edit_block
 from cgh.core.utils import write_json_file
 
 _SIDECAR = "guard_denies.json"
@@ -165,19 +166,15 @@ def _bobignore_block_lines(root: Path) -> list[str] | None:
 def _remove_bobignore_block(root: Path) -> list[str]:
     """Remove cgh's managed block from .bobignore, keeping every line
     outside it. Deletes the file when nothing else was in it."""
-    existing = _read_bobignore(root)
-    if existing is None:
+    lines = _bobignore_block_lines(root)
+    if lines is None:
         return []
-    match = _BOBIGNORE_BLOCK_RE.search(existing)
-    if not match:
+    path = root / ".bobignore"
+    outcome = edit_block(path, _BOBIGNORE_START, _BOBIGNORE_END, None, within=root)
+    if outcome != "written":
         return []
-    lines = [line for line in match.group(1).splitlines() if line.strip()]
-    rest = _BOBIGNORE_BLOCK_RE.sub("", existing, count=1)
-    ignore_path = root / ".bobignore"
-    if rest.strip():
-        ignore_path.write_text(rest, encoding="utf-8")
-    else:
-        ignore_path.unlink()
+    if not path.is_symlink() and not path.read_bytes().strip():
+        path.unlink()
     # An empty managed block still counts as a removal of the markers.
     return lines or [_BOBIGNORE_START]
 

@@ -29,6 +29,7 @@ from cgh.cli import (
 )
 from cgh.cli.init_report import STOPPED_PREFIX, InitRun
 from cgh.core.config import state_dir_for
+from cgh.core.managed_block import left_alone
 from cgh.core.utils import (
     ensure_dir,
     naming_path,
@@ -763,12 +764,25 @@ def _print_file_counts(file_counts: dict[str, int]) -> None:
     console.print()
 
 
+def _print_left_alone() -> None:
+    """Name the files cgh could not put its block in, if any. The reason was
+    given on stderr when it happened."""
+    if left_alone:
+        console.print("[yellow]Left as they were, without cgh's update:[/yellow]")
+        for shown in left_alone:
+            console.print(f"  {shown}", soft_wrap=True, markup=False)
+
+
 def _print_init_summary() -> None:
     """Render the closing 'cgh is ready!' panel."""
     console.print()
+    _print_left_alone()
+    title = (
+        "cgh is ready, except for the files above" if left_alone else "cgh is ready!"
+    )
     console.print(
         Panel(
-            "[bold]cgh is ready![/bold]\n\n"
+            f"[bold]{title}[/bold]\n\n"
             "  [cyan]cgh stats[/cyan]         View graph statistics\n"
             "  [cyan]cgh search X[/cyan]      Find symbols\n"
             "  [cyan]cgh serve[/cyan]         Start MCP server\n"
@@ -944,6 +958,7 @@ def cmd_init(args: argparse.Namespace) -> None:
     with a report and exit code 1. Any other error keeps its traceback."""
     root = Path(os.path.abspath(args.root))
     run = InitRun(root)
+    left_alone.clear()
     try:
         _run_init(root, args, run)
     except OSError as exc:
@@ -2506,6 +2521,7 @@ def cmd_setup(args) -> None:
         ["claude", "cursor", "codex", "gemini", "bob"] if target == "all" else [target]
     )
 
+    left_alone.clear()
     console.print(Panel(f"[bold]Setup for {target}[/bold]", border_style="cyan"))
     # The guard was removed in 0.15.0: drop the deny entries and guard
     # hooks an older cgh wrote here, whatever the target.
@@ -2530,3 +2546,4 @@ def cmd_setup(args) -> None:
             console.print(f"    [green]+[/green] {rel} [dim](usage guidelines)[/dim]")
 
     console.print()
+    _print_left_alone()

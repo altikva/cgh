@@ -23,6 +23,7 @@ import re
 import shutil
 from pathlib import Path
 
+from cgh.core.managed_block import edit_block
 from cgh.core.utils import ensure_dir as _ensure_dir
 from cgh.core.utils import naming_path
 from cgh.integrations.tool_guide import SEARCH_GUIDE
@@ -461,34 +462,14 @@ def _install_agents_md(target: Path) -> list[str]:
     if not names:
         return []
 
-    if target.exists():
-        # errors="replace": a user AGENTS.md / GEMINI.md may not be UTF-8; we
-        # only splice our block in, so a stray byte must not crash init.
-        existing = target.read_text(encoding="utf-8", errors="replace")
-        pattern = re.compile(
-            re.escape(_BLOCK_START) + r".*?" + re.escape(_BLOCK_END) + r"\n?",
-            re.DOTALL,
-        )
-        if pattern.search(existing):
-            new = pattern.sub(block, existing)
-        else:
-            sep = (
-                ""
-                if existing.endswith("\n\n")
-                else ("\n" if existing.endswith("\n") else "\n\n")
-            )
-            new = existing + sep + block
-        with naming_path(target):
-            target.write_text(new, encoding="utf-8")
-    else:
-        header = (
-            "# AI agent instructions for this repository\n\n"
-            "This file is read by Codex CLI / Gemini CLI at the start of every session.\n\n"
-        )
-        with naming_path(target):
-            target.write_text(header + block, encoding="utf-8")
-
-    return names
+    header = (
+        "# AI agent instructions for this repository\n\n"
+        "This file is read by Codex CLI / Gemini CLI at the start of every session.\n\n"
+    )
+    outcome = edit_block(
+        target, _BLOCK_START, _BLOCK_END, block, within=target.parent, header=header
+    )
+    return [] if outcome == "skipped" else names
 
 
 # ---------------------------------------------------------------------------
@@ -529,31 +510,25 @@ def _claude_supports_rules() -> bool:
 
 def _remove_legacy_usage_block(project_root: Path) -> None:
     """Drop the marker block from CLAUDE.md when migrating to the rules
-    dir, so the guidance is not paid twice per session."""
-    import re as _re
-
+    dir, so the guidance is not paid twice per session. In a file other
+    agents read too, a block already there is brought to the full text."""
     for candidate in (
         project_root / "CLAUDE.md",
         project_root / ".claude" / "CLAUDE.md",
     ):
-        if not candidate.exists():
+        if (
+            not candidate.is_file()
+            or _USAGE_BLOCK_START.encode() not in candidate.read_bytes()
+        ):
             continue
-        try:
-            text = candidate.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        pattern = _re.compile(
-            _re.escape(_USAGE_BLOCK_START)
-            + r".*?"
-            + _re.escape(_USAGE_BLOCK_END)
-            + r"\n?",
-            _re.DOTALL,
+        block = _usage_block("codex") if _is_shared(project_root, candidate) else None
+        edit_block(
+            candidate,
+            _USAGE_BLOCK_START,
+            _USAGE_BLOCK_END,
+            block,
+            within=project_root,
         )
-        if pattern.search(text):
-            with naming_path(candidate):
-                candidate.write_text(
-                    pattern.sub("", text).rstrip() + "\n", encoding="utf-8"
-                )
 
 
 # The Claude Code rule, short on purpose: Claude Code loads a rules file into
@@ -605,6 +580,14 @@ def _usage_block(tool: str) -> str:
     )
 
 
+def _is_shared(project_root: Path, claude_md: Path) -> bool:
+    """Whether ``claude_md`` is the same file as AGENTS.md or GEMINI.md,
+    usually through a link. That file then keeps the full text, since only
+    Claude Code has the skills the short one points to."""
+    others = (project_root / "AGENTS.md", project_root / "GEMINI.md")
+    return claude_md.resolve() in [other.resolve() for other in others]
+
+
 def claude_usage_status(project_root: Path) -> dict[str, object]:
     """Where the Claude Code usage guidance sits and whether it is current.
 
@@ -636,11 +619,15 @@ def claude_usage_status(project_root: Path) -> dict[str, object]:
     paid = len((rule or "").encode()) + len((block or "").encode())
     if rule is None and block is None:
         return {"status": "missing", "path": ".claude/rules/cgh-usage.md", "bytes": 0}
+    shared = _is_shared(project_root, claude_md)
+    block_current = block == _usage_block("codex" if shared else "claude")
     if rule is not None:
-        current = rule == CLAUDE_RULE_TEXT and block is None
+        # A block another agent reads from the same file has to stay.
+        kept_for_others = shared and block_current
+        current = rule == CLAUDE_RULE_TEXT and (block is None or kept_for_others)
         path = ".claude/rules/cgh-usage.md" + (" + CLAUDE.md" if block else "")
     else:
-        current = block == _usage_block("claude")
+        current = block_current
         path = "CLAUDE.md"
     return {"status": "ok" if current else "stale", "path": path, "bytes": paid}
 
@@ -707,30 +694,15 @@ def install_usage_guidelines(project_root: str | Path, tool: str) -> str | None:
     else:
         return None
 
-    block = _usage_block(tool)
-
-    if target.exists():
-        existing = target.read_text(encoding="utf-8", errors="replace")
-        pattern = re.compile(
-            re.escape(_USAGE_BLOCK_START)
-            + r".*?"
-            + re.escape(_USAGE_BLOCK_END)
-            + r"\n?",
-            re.DOTALL,
-        )
-        if pattern.search(existing):
-            new = pattern.sub(block, existing)
-        else:
-            sep = "\n" if existing.endswith("\n") else "\n\n"
-            new = existing + sep + "\n" + block
-        with naming_path(target):
-            target.write_text(new, encoding="utf-8")
-    else:
-        header = "# Agent instructions for this repository\n\n"
-        with naming_path(target):
-            target.write_text(header + block, encoding="utf-8")
-
-    return str(target)
+    outcome = edit_block(
+        target,
+        _USAGE_BLOCK_START,
+        _USAGE_BLOCK_END,
+        _usage_block("codex" if _is_shared(project_root, target) else tool),
+        within=project_root,
+        header="# Agent instructions for this repository\n\n",
+    )
+    return None if outcome == "skipped" else str(target)
 
 
 def install_for_tools(project_root: Path, tools: list[str]) -> dict[str, list[str]]:

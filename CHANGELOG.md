@@ -38,6 +38,12 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   list shows these names: a client may refuse one before cgh gets it (#683).
 
 ### Changed
+- **The first index is up to three times faster.** Calls are linked once every
+  file is read, instead of again for each file that defines a name, and a Go
+  import is looked up once per package. hugo (1,131 files) takes 8 s instead of
+  26 s, caddy 3 s instead of 9 s, and the graph is the same. JavaScript repos
+  gain less: vue-core goes from 7 s to 4.5 s. This is for DuckDB, the default;
+  a SQLite graph is still linked file by file.
 - **Search by meaning finds more notes and brings fewer wrong ones.** With
   `CGH_KNOWLEDGE_SEMANTIC=on`, `knowledge_search` now uses IBM's
   `granite-embedding-107m-multilingual`. On 80 invented questions kept aside to

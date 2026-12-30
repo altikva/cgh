@@ -75,8 +75,8 @@ def _connect_with_retry(
             delay = min(delay * 2, 1.0)
 
 
-# Bound values per statement in load_from.
-_LOAD_VALUES = 2000
+# Rows per statement in load_from.
+_LOAD_ROWS = 10_000
 
 
 class DuckDBQueryResult:
@@ -300,23 +300,21 @@ class DuckDBGraphDB:
         self._conn.execute("BEGIN")
         try:
             for table in self._tables():
-                cols = [
-                    row[0]
-                    for row in self._conn.execute(
-                        "SELECT column_name FROM information_schema.columns "
-                        "WHERE table_schema = 'main' AND table_name = ? "
-                        "ORDER BY ordinal_position",
-                        [table],
-                    ).fetchall()
-                ]
-                col_list = ", ".join(cols)
-                row_ph = "(" + ", ".join("?" for _ in cols) + ")"
+                cols = self._conn.execute(
+                    "SELECT column_name, data_type FROM information_schema.columns "
+                    "WHERE table_schema = 'main' AND table_name = ? "
+                    "ORDER BY ordinal_position",
+                    [table],
+                ).fetchall()
+                col_list = ", ".join(name for name, _ in cols)
+                # One list per column: a placeholder per value took DuckDB ten
+                # times as long to read.
+                lists = ", ".join(f"unnest(?::{kind}[])" for _, kind in cols)
                 rows = source.execute(f"SELECT {col_list} FROM {table} ORDER BY rowid")
-                while chunk := rows.fetchmany(_LOAD_VALUES // len(cols)):
+                while chunk := rows.fetchmany(_LOAD_ROWS):
                     self._conn.execute(
-                        f"INSERT INTO {table} ({col_list}) VALUES "
-                        + ", ".join(row_ph for _ in chunk),
-                        [value for row in chunk for value in row],
+                        f"INSERT INTO {table} ({col_list}) SELECT {lists}",
+                        [list(column) for column in zip(*chunk, strict=True)],
                     )
             self._conn.execute("COMMIT")
         except BaseException:

@@ -236,28 +236,31 @@ class TestLifecycleHooks:
         assert len(lines) == 10 and lines[0].endswith("Use argon2")
         assert max(map(len, lines)) < 120
 
-    def test_each_kind_of_note_keeps_its_places(self, repo):
+    def test_no_kind_of_note_hides_another(self, repo):
         from cgh.cli.commands_session import note_lines
         from cgh.state.call_log import knowledge_outcome_record
 
-        for i in range(20):
+        assert note_lines(repo) == []
+        for i in range(3):
+            knowledge_record(f"Choice {i}", "x", kind="decision", repo_root=repo)
+        assert (
+            note_lines(repo)[0].startswith("Notes kept") and len(note_lines(repo)) == 4
+        )
+
+        for i in range(26):
             knowledge_record(
                 f"Rule {i}", "x", kind="standing_instruction", repo_root=repo
             )
-        for name in ("argon2", "duckdb"):
-            knowledge_record(f"Use {name}", "x", kind="decision", repo_root=repo)
-        lines = note_lines(repo)
-        assert len(lines) == 10
-        assert sum("decision: Use " in x for x in lines) == 2
-
-        # Newer notes found wrong do not hide an older one that is right.
         knowledge_record("Close the pool", "x", kind="gotcha", repo_root=repo)
+        # Newer notes found wrong do not hide an older one that is right.
         for i in range(12):
             wrong = knowledge_record(f"Wrong {i}", "x", kind="gotcha", repo_root=repo)
             knowledge_outcome_record("dead_end", entry_id=wrong, repo_root=repo)
-        lines = note_lines(repo)
-        assert len(lines) == 10 and not any("Wrong" in x for x in lines)
-        assert any("gotcha: Close the pool" in x for x in lines)
+        first, *lines = note_lines(repo)
+        assert first.startswith("10 of 30 notes") and len(lines) == 10
+        kinds = [x.split(" ", 2)[2].split(":")[0] for x in lines]
+        assert kinds == ["standing instruction"] * 6 + ["decision"] * 3 + ["gotcha"]
+        assert lines[-1].endswith("Close the pool")
 
     def test_hook_resume_header_nudges_after_compact(self, repo, monkeypatch, capsys):
         from cgh.cli.commands_session import cmd_hook_resume_header

@@ -708,6 +708,27 @@ def test_codex_config_with_a_utf8_mark_is_left_alone_and_named(
     assert f"left {path} as it was" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "before",
+    [b'model = "o3"\ntoken = s3cret\n', b'model = "o3"\rtoken = "s3cret"\r'],
+    ids=["no-quotes", "lone-cr"],
+)
+def test_codex_config_that_is_not_toml_is_left_alone_and_named(
+    tmp_path, no_cli_on_path, capsys, before
+):
+    from cgh.cli.commands_init import _install_integration
+
+    path = _codex_config(tmp_path, before)
+
+    _install_integration(tmp_path, "codex")
+    err = capsys.readouterr().err
+    assert path.read_bytes() == before
+    assert f"left {path} as it was: it is not valid TOML (line " in err
+    assert "s3cret" not in err
+    # The rest of the setup went on.
+    assert (tmp_path / "AGENTS.md").is_file()
+
+
 def test_codex_setup_updates_an_inline_entry_in_place(tmp_path, no_cli_on_path):
     import tomllib
 

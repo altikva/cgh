@@ -217,14 +217,22 @@ def test_without_a_model_the_answers_are_the_frozen_ones(store, monkeypatch):
     }
     frozen = json.loads((HERE / "knowledge_eval_baseline.json").read_text("utf-8"))
     search = _tool()
+    changed = {}
     for question, expected in frozen.items():
         answer = json.loads(search(question))
         got = {
             "confidence": answer["confidence"],
             "hits": [[keys[h["id"]], h["confidence"]] for h in answer["hits"]],
         }
-        assert got == expected, question
+        if got != expected:
+            changed[question] = got
         assert all("match" not in h for h in answer["hits"]), question
+    # One line each, as in the file, so a wanted change can be read and copied.
+    lines = [
+        f"  {json.dumps(q, ensure_ascii=False)}: {json.dumps(got, ensure_ascii=False)}"
+        for q, got in changed.items()
+    ]
+    assert not lines, "answers changed:\n" + ",\n".join(lines)
 
 
 @pytest.mark.parametrize("query", ["stale lock", "proxy downloads", ASKED, ""])

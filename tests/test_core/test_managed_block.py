@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import builtins
 import os
 from argparse import Namespace
 from pathlib import Path
@@ -17,6 +18,7 @@ from pathlib import Path
 import pytest
 
 import cgh.integrations.skill_installer as installer
+from cgh.core.managed_block import swap_file
 from cgh.state.guard import cleanup_guard_leftovers
 
 LATIN_CRLF = b"# R\xe9gles \xe0 moi\r\n"
@@ -106,6 +108,42 @@ def test_a_failed_write_leaves_the_original(tmp_path, agents, monkeypatch):
         _usage(tmp_path)
     assert agents.read_bytes() == LATIN_CRLF
     assert list(tmp_path.iterdir()) == [agents]
+
+
+@pytest.fixture
+def umask_022():
+    before = os.umask(0o022)
+    yield
+    os.umask(before)
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o644, None])
+def test_the_copy_takes_no_wider_mode_than_the_file(
+    tmp_path, monkeypatch, umask_022, mode
+):
+    path, old = tmp_path / "config", None if mode is None else b"old"
+    if old is not None:
+        path.write_bytes(old)
+        path.chmod(mode)
+    real, copies = builtins.open, []
+
+    def watched(file, *args, **kwargs):
+        fh = real(file, *args, **kwargs)
+        if str(file).endswith(".tmp"):
+            # Open, and nothing written yet.
+            stat = os.stat(file)
+            copies.append((stat.st_size, stat.st_mode & 0o777))
+        return fh
+
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, "open", watched)
+        assert swap_file(path, old, b"new") == ""
+    # A new file keeps the mode the umask gives.
+    final = 0o644 if mode is None else mode
+    [(size, copy)] = copies
+    assert size == 0 and copy & ~final == 0
+    assert path.read_bytes() == b"new"
+    assert path.stat().st_mode & 0o777 == final
 
 
 def test_a_file_changed_meanwhile_is_left_alone(tmp_path, agents, monkeypatch, capsys):

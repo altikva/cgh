@@ -432,17 +432,26 @@ def _fn_name(node: Node, src: bytes) -> str:
     return "<anonymous>"
 
 
-def _is_property(node: Node) -> bool:
-    """Whether this function is the value of a property (``{ foo: function () {} }``,
-    ``{ foo() {} }``, ``res.foo = () => ...``): nothing else in the file can call
-    it by its bare name, unlike a declared one."""
+def _is_unbound(node: Node, src: bytes) -> bool:
+    """Whether nothing else in the file can call this function by its bare name,
+    unlike a declared one: it is the value of a property (``{ foo: function () {} }``,
+    ``{ foo() {} }``, ``res.foo = () => ...``), or an expression whose own name is
+    only known inside it (``on(function foo() {})``), unless the variable it is
+    assigned to has that name too."""
     if node.type == "method_definition":
         return True
-    if node.child_by_field_name("name") is not None or node.parent is None:
+    if node.parent is None or node.type.endswith("_declaration"):
         return False
-    if node.parent.type == "assignment_expression":
-        left = node.parent.child_by_field_name("left")
-        return left is not None and left.type == "member_expression"
+    target = None
+    if node.parent.type == "variable_declarator":
+        target = node.parent.child_by_field_name("name")
+    elif node.parent.type == "assignment_expression":
+        target = node.parent.child_by_field_name("left")
+    own = node.child_by_field_name("name")
+    if own is not None:
+        return target is None or _ident(target, src) != _ident(own, src)
+    if target is not None:
+        return target.type == "member_expression"
     return node.parent.type == "pair"
 
 
@@ -495,9 +504,9 @@ class TypeScriptParser(BaseParser):
         index = FileIndex(path=path_str, lang=lang_label)
         bindings: Bindings = {}
         pending: list[tuple[SymbolDef, list[tuple[str, str]]]] = []
-        # Ids of the functions a name declares, and the functions of properties.
+        # Ids of the functions a name declares, and the functions no name reaches.
         declared: set[str] = set()
-        properties: list[SymbolDef] = []
+        unbound: list[SymbolDef] = []
         # Per class name, the classes of its typed fields.
         attr_types: dict[str, dict[str, str]] = {}
 
@@ -592,10 +601,10 @@ class TypeScriptParser(BaseParser):
                     kind=kind,
                 )
                 pending.append((fn, raw_calls))
-                if current_class is None and not _is_property(node):
+                if current_class is None and not _is_unbound(node, src):
                     declared.add(fn_id)
                 elif current_class is None:
-                    properties.append(fn)
+                    unbound.append(fn)
                 return
 
             for child in node.children:
@@ -608,9 +617,10 @@ class TypeScriptParser(BaseParser):
         index.imports.extend(required)
         bindings = names | bindings
 
-        # `function format() {}` and `{ format: function () {} }` share an id:
-        # the declared one keeps it, wherever each is in the file.
-        hidden = {id(fn) for fn in properties if fn.id in declared}
+        # `function format() {}`, `{ format: function () {} }` and
+        # `on(function format() {})` share an id: the declared one keeps it,
+        # wherever each is in the file.
+        hidden = {id(fn) for fn in unbound if fn.id in declared}
         for fn, raw_calls in pending:
             if id(fn) in hidden:
                 continue

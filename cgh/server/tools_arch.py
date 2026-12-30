@@ -307,30 +307,12 @@ def register(mcp) -> None:
         path_pattern: str = "", method: str = "", include_tests: bool = False
     ) -> str:
         """
-        List HTTP endpoints in the codebase.
+        List HTTP endpoints with their handler, file and line (FastAPI, Flask,
+        Nuxt, Express, Django, NestJS, Spring, Go and others).
 
-        Optional filters:
-          path_pattern, a path, concrete URL or glob:
-            "/v1/donations/{id}/cancel", "/v1/donations/123/cancel",
-            "*/donations*". Matched against each route's full paths (router
-            prefixes and include_router / blueprint prefixes composed), or
-            its local path when it has none; parameter names are ignored, a
-            {p:path} catch-all takes the rest of the path, on an exact match
-            only, and ranks after a more specific route. A path starting with "/" that matches
-            nothing falls back to the routes it is a suffix of
-            ("/donations/{id}/cancel"), flagged match: "suffix".
-          method, GET / POST / PUT / PATCH / DELETE (case-insensitive);
-            routes declared for ANY method always pass
-          include_tests, also list routes declared in test files (left out
-            by default, counted in tests_excluded)
-
-        Returns: {total, tests_excluded, by_framework: {framework: [{method,
-        path, full_paths, handler, file, line, scope, match?,
-        full_path_partial?, test?}]}}. full_paths is empty, and
-        full_path_partial true, when a prefix is not a string literal.
-        Includes FastAPI / Flask decorators and Nuxt server/api routes, so
-        cross-repo questions ("does the frontend call this Python route?")
-        become navigable.
+        path_pattern takes a path, a concrete URL or a glob
+        ("/v1/donations/{id}", "/v1/donations/12", "*/donations*"); method
+        takes GET, POST... Test routes are left out unless include_tests.
         """
         from cgh.analysis.endpoint_query import list_endpoints, select_endpoints
 

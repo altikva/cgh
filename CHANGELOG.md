@@ -8,6 +8,16 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 
 ## [Unreleased]
 
+### Changed
+- **cgh takes less room in every session.** Claude Code loads the 24 core tools
+  upfront, and their descriptions explained every field of every answer. They
+  now say when to use the tool and what to do with the answer: 22,400
+  characters down to 8,400. The detail moved to `docs/MCP_TOOLS.md`. The server
+  instructions go from 3,000 to 1,650 characters, so older Claude Code versions,
+  which cut them at 2,048, read them whole. In all, cgh
+  adds 30,200 characters to the first request of a session instead of 46,300. No
+  tool, argument or answer changed.
+
 ### Fixed
 - **`file_summary` fits a large module in its 2 KB, and says whose method is
   whose.** On a 40 KB module it gave 26 of 48 symbols, with four `__init__` and

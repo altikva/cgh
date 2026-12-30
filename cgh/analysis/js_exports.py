@@ -41,10 +41,11 @@ def _size_cap(root: Path, config_mtime_ns: int) -> int:
 
 
 def _readable(path: str, size: int, root: Path) -> bool:
-    """Whether ``path`` is in the repo and no larger than what cgh indexes."""
+    """Whether ``path`` is in what cgh indexes, and not too large for it."""
     from cgh.core.config import CONFIG_FILE, state_dir_for
+    from cgh.imports.resolver import repo_folders, within
 
-    if not Path(path).resolve().is_relative_to(root.resolve()):
+    if not within(Path(path), repo_folders(root)):
         return False
     try:
         config = os.stat(state_dir_for(root) / CONFIG_FILE).st_mtime_ns

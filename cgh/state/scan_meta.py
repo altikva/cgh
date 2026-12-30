@@ -74,7 +74,12 @@ _META_FILE = "scan_meta.json"
 #      nodes with DEPENDS_ON edges between the packages of one repo, and MCP
 #      client configs (.mcp.json, .cursor/mcp.json, .vscode/mcp.json) as
 #      McpServer nodes: unchanged manifests need a parse to get them.
-GRAPH_FORMAT = 15
+#  16: CommonJS `require()` calls are IMPORTS edges, `res.send = function () {}`
+#      and other function expressions are Function nodes, a tsconfig path with
+#      its `*` in the middle resolves, and a JS / TS call to a name the file
+#      neither defines nor imports no longer links to another file's function.
+#      Go calls carry their package or receiver type, and embedding is a base.
+GRAPH_FORMAT = 16
 # Files written by an indexer that predates the per-file stamps (file_stamp
 # table) are found and parsed again one by one; the stamps needed no bump of
 # their own.

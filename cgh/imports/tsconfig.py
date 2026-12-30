@@ -165,22 +165,31 @@ def resolve_alias(raw_import: str, importer_dir: Path) -> list[Path]:
     base_url = config.get("baseUrl") or config.get("_tsconfig_dir") or str(importer_dir)
     base = Path(base_url)
 
-    candidates: list[Path] = []
+    # As TypeScript does: an exact pattern first, then the one with the longest
+    # text before its `*`. The `*` may sit anywhere, in the pattern and in the
+    # target ("@vue/*" -> "./packages/*/src").
+    matches: list[tuple[int, str, list]] = []
     for pattern, targets in paths.items():
         if not isinstance(targets, list):
             continue
-        # Glob-style "@/*" matches "@/foo/bar" with captured="foo/bar"
-        if pattern.endswith("/*") and raw_import.startswith(pattern[:-1]):
-            captured = raw_import[len(pattern) - 1 :]
-            for t in targets:
-                if isinstance(t, str):
-                    sub = t[:-1] if t.endswith("*") else t
-                    candidates.append(base / (sub + captured))
-        elif pattern == raw_import:
-            for t in targets:
-                if isinstance(t, str):
-                    candidates.append(base / t)
-    return candidates
+        prefix, star, suffix = pattern.partition("*")
+        if not star:
+            if pattern == raw_import:
+                matches.append((len(raw_import) + 1, "", targets))
+        elif (
+            len(raw_import) >= len(prefix) + len(suffix)
+            and raw_import.startswith(prefix)
+            and raw_import.endswith(suffix)
+        ):
+            captured = raw_import[len(prefix) : len(raw_import) - len(suffix)]
+            matches.append((len(prefix), captured, targets))
+    matches.sort(key=lambda m: -m[0])
+    return [
+        base / t.replace("*", captured, 1)
+        for _, captured, targets in matches
+        for t in targets
+        if isinstance(t, str)
+    ]
 
 
 def _clear_cache() -> None:

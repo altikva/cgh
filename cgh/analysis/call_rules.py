@@ -91,6 +91,21 @@ COMMON_METHODS = frozenset(
     }
 )
 
+# The same for Go: methods of the standard library's types and interfaces, and
+# the ones every package gives its own types.
+_GO_COMMON_METHODS = frozenset(
+    {
+        *(f"{name[:1].upper()}{name[1:]}" for name in COMMON_METHODS),
+        *("String", "Error", "Len", "Less", "Swap", "Name", "Path", "Size", "Mode"),
+        *("IsDir", "IsZero", "IsValid", "IsNil", "Type", "Kind", "Value", "Bytes"),
+        *("WriteString", "WriteByte", "WriteTo", "ReadFrom", "ReadAll", "Header"),
+        *("ServeHTTP", "Scan", "Next", "Err", "Done", "Reset", "Lock", "Unlock"),
+        *("Printf", "Println", "Print", "Errorf", "Fatal", "Fatalf", "Logf"),
+        *("Infof", "Warnf", "Debugf", "Encode", "Decode", "Unwrap", "Equal"),
+        *("Now", "Unix", "Before", "After", "Sub", "Parse", "Walk", "Lookup"),
+    }
+)
+
 _TEST_DIRS = frozenset({"tests", "test", "__tests__", "spec", "e2e", "cypress"})
 _TEST_SUFFIXES = (
     "_test.py",
@@ -104,6 +119,16 @@ _TEST_SUFFIXES = (
     "Test.cs",
 )
 _JS_EXTS = ("ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts")
+
+# What mocha, jest and vitest put in scope of a test file. Nothing imports them,
+# so without this a repo function named "test" gets a call from every test.
+_JS_TEST_GLOBALS = frozenset(
+    {
+        *("describe", "context", "suite", "it", "test", "specify", "expect"),
+        *("before", "after", "beforeEach", "afterEach", "beforeAll", "afterAll"),
+        *("setup", "teardown", "xit", "xdescribe", "fit", "fdescribe"),
+    }
+)
 
 # Functions of one family may call each other; a Python call never lands on a
 # TypeScript function of the same name.
@@ -204,13 +229,63 @@ class _Modules:
                 if (base / top).exists() or (base / f"{top}.py").exists():
                     return False
             return True
+        if self.idx.lang == "go":
+            from cgh.imports.resolver import go_modules
+
+            # A dotted first part is a host name: outside the standard library.
+            return "." not in module.split("/", 1)[0] or bool(
+                go_modules(Path(self.idx.path).resolve().parent, self.root.resolve())
+            )
         # JS/TS: a bare package specifier. Relative paths and the common
         # project aliases stay unsure when they do not resolve.
         return not module.startswith((".", "/", "~", "@/", "#"))
 
 
+@lru_cache(maxsize=4096)
+def _auto_imports_dir(folder: Path, root: Path) -> bool:
+    if any(
+        (folder / name).is_file()
+        for name in (
+            "nuxt.config.ts",
+            "nuxt.config.js",
+            "nuxt.config.mjs",
+            "auto-imports.d.ts",
+        )
+    ):
+        return True
+    return (
+        folder != root
+        and root in folder.parents
+        and _auto_imports_dir(folder.parent, root)
+    )
+
+
+def _auto_imports(path: str, root: Path | None) -> bool:
+    """Whether the project of this file imports names by itself: Nuxt (its
+    composables and utils), or unplugin-auto-import. An unbound name there may
+    well be a function of another file."""
+    return root is not None and _auto_imports_dir(Path(path).parent, Path(root))
+
+
 def _pyjoin(module: str, name: str) -> str:
     return f"{module}{name}" if module.endswith(".") else f"{module}.{name}"
+
+
+def _go_shape(ref: CallRef, path: str, modules: _Modules) -> tuple[str, str, str]:
+    """(kind, hint, ctx) of a Go call. A name is looked up in one package, so
+    the hint is a directory: the caller's own, or the imported one."""
+    where = os.path.dirname(real(path)) + os.sep
+    if ref.receiver == "?":
+        return ATTR, where, ""
+    if ref.module:
+        where = modules.lookup(ref.module)
+        if where not in ("", EXTERNAL):
+            where = os.path.dirname(where) + os.sep
+    if not ref.receiver:
+        return BARE, where, ""
+    if where == EXTERNAL or not ref.receiver.endswith("()"):
+        return MOD, where, ""
+    return CLS, where, ref.receiver[:-2]
 
 
 def _shape(
@@ -221,6 +296,8 @@ def _shape(
     lang: str,
 ) -> tuple[str, str, str]:
     """(kind, hint, ctx) of one call, see the kind constants."""
+    if lang == "go":
+        return _go_shape(ref, fn.file_path, modules)
     if not ref.receiver:
         if ref.symbol == "*":
             # Only star imports can bind it: their repo files, if any.
@@ -228,11 +305,19 @@ def _shape(
             if "" in paths:
                 return BARE, "", ""
             return BARE, "|".join(sorted(paths - {EXTERNAL})) or EXTERNAL, ""
-        if ref.module and ref.symbol:
+        if ref.module:
             return BARE, modules.lookup(ref.module), ""
         if lang == "python" and not ref.module:
             # Not defined here and not imported: a parameter, a local, a
             # nested function or a builtin, never a function of another file.
+            return BARE, EXTERNAL, ""
+        if ref.name in _JS_TEST_GLOBALS and is_test_path(
+            fn.file_path, str(modules.root) if modules.root else None
+        ):
+            return BARE, EXTERNAL, ""
+        if modules.idx.imports and not _auto_imports(fn.file_path, modules.root):
+            # Same in a JS / TS module. A file that imports nothing may be a
+            # classic script, which does see the globals of the others.
             return BARE, EXTERNAL, ""
         return BARE, "", ""
     if ref.receiver in (SELF, "super"):
@@ -365,6 +450,11 @@ class Target:
     bases: tuple[str, ...] = ()
 
 
+def in_package(targets: list[Target], folder: str) -> list[Target]:
+    """The targets of the files right in ``folder``, a Go package."""
+    return [t for t in targets if os.path.dirname(real(t.file_path)) == folder[:-1]]
+
+
 class _Pool:
     """The functions of one name a given caller may reach (its language
     family, test files only for test callers), indexed for the rules."""
@@ -386,9 +476,17 @@ class _Pool:
     def in_file(self, methods: bool, path: str) -> list[Target]:
         return self.by_file.get((methods, path), [])
 
+    def outside_tests(self, root: str | None) -> list[Target]:
+        """The functions of the name, those of test files only when there is no
+        other: a test may call a helper of another test, but an imported name
+        that could be either is the one of the code under test."""
+        return [t for t in self.fns if not is_test_path(t.file_path, root)] or self.fns
+
     def from_hint(self, hint: str) -> list[Target] | None:
         """Functions in the hinted files, else in their packages (a hint on
         an __init__.py or index file), else None."""
+        if hint.endswith(os.sep):
+            return in_package(self.fns, hint)
         hints = hint.split("|")
         exact = [t for h in hints for t in self.by_real.get((False, h), ())]
         if exact:
@@ -485,6 +583,26 @@ class Candidates:
         return self._pools[key]
 
 
+def _go_targets(
+    site: Site, pool: _Pool, hierarchy: dict[str, tuple[str, ...]]
+) -> list[Target]:
+    """The targets of a Go call whose package is known. No other package can
+    define them, except the types a struct embeds."""
+    if site.kind == ATTR:
+        near = in_package(pool.methods, site.hint)
+        if not near and site.name in _GO_COMMON_METHODS:
+            return []
+        found = near or pool.methods
+        return found if len(found) <= MAX_METHOD_FANOUT else []
+    if site.kind != CLS:
+        return in_package(pool.fns, site.hint)
+    return (
+        in_package(pool.by_class.get(site.ctx, []), site.hint)
+        or pool.inherited(site.ctx, hierarchy)
+        or pool.few_roots(site.name)
+    )
+
+
 def targets_for(
     site: Site,
     candidates: Candidates | list[Target],
@@ -505,17 +623,23 @@ def targets_for(
     if not kind:
         local = pool.in_file(False, caller) + pool.in_file(True, caller)
         return local or pool.fns + pool.methods
+    if site.hint.endswith(os.sep):
+        return _go_targets(site, pool, hierarchy or {})
     if kind == BARE:
         local = pool.in_file(False, caller)
         if local:
             return local
         if site.hint == EXTERNAL:
             return []
-        return (pool.from_hint(site.hint) if site.hint else None) or pool.fns
+        return (pool.from_hint(site.hint) if site.hint else None) or pool.outside_tests(
+            root
+        )
     if kind == MOD:
         if site.hint == EXTERNAL:
             return []
-        return (pool.from_hint(site.hint) if site.hint else None) or pool.fns
+        return (pool.from_hint(site.hint) if site.hint else None) or pool.outside_tests(
+            root
+        )
     if kind == SELF:
         own, _, bases = site.ctx.partition(":")
         if own:

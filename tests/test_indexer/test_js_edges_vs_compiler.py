@@ -1,0 +1,138 @@
+# -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
+# __creation__ = 2026-12-30
+# __author__ = "jndjama (Joy Ndjama)"
+# __copyright__ = "Copyright 2026 ALTIKVA."
+# __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
+# -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
+# Description: The JavaScript and TypeScript edges checked against the
+#              TypeScript compiler: CommonJS require(), functions named by the
+#              property they are assigned to, tsconfig paths with "*" in the
+#              middle, and calls to names nothing in the file binds.
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from cgh.core.db import get_connection, reset_connection
+from cgh.indexer import index_repo
+
+
+@pytest.fixture(autouse=True, params=["duckdb", "sqlite"])
+def backend(request, monkeypatch):
+    monkeypatch.setenv("CGH_DB", request.param)
+    reset_connection()
+    yield
+    reset_connection()
+
+
+def _index(root, files):
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    (root / ".cgh").mkdir()
+    index_repo(root, verbose=False)
+    conn = get_connection(root)
+
+    def rel(value):
+        return str(value).replace(f"{root}/", "")
+
+    def calls(caller):
+        rows = conn.find_neighbors(
+            "CALLS", src_key=f"{root}/{caller}", return_dst=["id"]
+        )
+        return {rel(r["dst_id"]) for r in rows}
+
+    def imports(path):
+        rows = conn.find_neighbors(
+            "IMPORTS", src_key=f"{root}/{path}", return_dst=["path"]
+        )
+        return {rel(r["dst_path"]) for r in rows}
+
+    return calls, imports
+
+
+def test_require_is_an_import_and_binds_its_names(tmp_path):
+    calls, imports = _index(
+        tmp_path,
+        {
+            "lib/utils.js": "exports.etag = function () {};\nexports.other = () => 1;\n",
+            "lib/view.js": "module.exports = { render: function () {} };\n",
+            "lib/far.js": "function etag() {}\nmodule.exports = etag;\n",
+            "app.js": (
+                "var utils = require('./lib/utils');\n"
+                "var { etag } = require('./lib/utils');\n"
+                "var fs = require('fs');\n"
+                "function a() { return utils.other(); }\n"
+                "function b() { return etag(); }\n"
+                "function c() { return require('./lib/view'); }\n"
+                "function d(name) { return require(name); }\n"
+            ),
+        },
+    )
+    assert imports("app.js") == {"lib/utils.js", "lib/view.js"}
+    assert calls("app.js::a") == {"lib/utils.js::other"}
+    assert calls("app.js::b") == {"lib/utils.js::etag"}
+
+
+def test_star_in_the_middle_of_a_tsconfig_path(tmp_path):
+    config = {
+        "compilerOptions": {
+            "baseUrl": ".",
+            "paths": {
+                "@acme/*": ["./packages/*/src"],
+                "@acme/special": ["./special/entry.ts"],
+            },
+        }
+    }
+    calls, imports = _index(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(config),
+            "packages/core/src/index.ts": "export function core() {}\n",
+            "special/entry.ts": "export function sp() {}\n",
+            "app.ts": (
+                "import { core } from '@acme/core';\n"
+                "import { sp } from '@acme/special';\n"
+                "export function run() { core(); sp(); }\n"
+            ),
+        },
+    )
+    assert imports("app.ts") == {"packages/core/src/index.ts", "special/entry.ts"}
+    assert calls("app.ts::run") == {
+        "packages/core/src/index.ts::core",
+        "special/entry.ts::sp",
+    }
+
+
+UNBOUND = {
+    "src/other.ts": "export function notify() {}\nexport function test() {}\n",
+    "src/dep.ts": "export const x = 1;\n",
+    "src/a.ts": (
+        "import { x } from './dep';\nexport function run(notify) { notify(x); }\n"
+    ),
+}
+
+
+def test_a_name_the_module_does_not_bind_links_nowhere(tmp_path):
+    calls, _ = _index(tmp_path, UNBOUND)
+    assert calls("src/a.ts::run") == set()
+
+
+@pytest.mark.parametrize("marker", ["nuxt.config.ts", "src/auto-imports.d.ts"])
+def test_auto_imported_names_still_link(tmp_path, marker):
+    calls, _ = _index(tmp_path, {**UNBOUND, marker: "export {}\n"})
+    assert calls("src/a.ts::run") == {"src/other.ts::notify"}
+
+
+def test_a_test_runner_global_is_not_a_repo_function(tmp_path):
+    calls, _ = _index(
+        tmp_path,
+        {
+            "src/other.ts": "export function test() {}\n",
+            "src/a.test.ts": "function suite1() { test('x', () => {}); }\n",
+        },
+    )
+    assert calls("src/a.test.ts::suite1") == set()

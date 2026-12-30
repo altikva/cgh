@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Iterable
 from pathlib import Path
@@ -43,6 +44,7 @@ def reset_for_tests() -> None:
     _JAVA_ROOTS_CACHE.clear()
     _RUST_ROOTS_CACHE.clear()
     _GO_MODULE_CACHE.clear()
+    _GO_WORK_CACHE.clear()
 
 
 def _python_source_roots(importer_dir: Path, repo_root: Path) -> tuple[Path, ...]:
@@ -466,26 +468,62 @@ def resolve_java(
 # Go: an import is a package directory addressed by the module path from
 # go.mod, not a file. The edge has to point at a file, so the package's
 # representative source is used.
-_GO_MODULE_CACHE: dict[str, str | None] = {}
+_GO_MODULE_CACHE: dict[str, tuple[str | None, tuple[tuple[str, Path], ...]]] = {}
+_GO_WORK_CACHE: dict[str, tuple[Path, ...]] = {}
 
 
-def _go_module_path(repo_root: Path) -> str | None:
-    """The module path declared in go.mod, or None when there is no module."""
-    key = str(repo_root)
+def _go_mod(folder: Path) -> tuple[str | None, tuple[tuple[str, Path], ...]]:
+    """(module path, local replaces) of the go.mod in ``folder``."""
+    key = str(folder)
     if key in _GO_MODULE_CACHE:
         return _GO_MODULE_CACHE[key]
     module = None
-    gomod = repo_root / "go.mod"
+    replaces: list[tuple[str, Path]] = []
     try:
-        for line in gomod.read_text(encoding="utf-8", errors="replace").splitlines():
-            stripped = line.strip()
-            if stripped.startswith("module "):
-                module = stripped[len("module ") :].strip()
-                break
+        text = (folder / "go.mod").read_text(encoding="utf-8", errors="replace")
     except OSError:
-        module = None
-    _GO_MODULE_CACHE[key] = module
-    return module
+        text = ""
+    for line in text.splitlines():
+        words = line.split("//", 1)[0].removeprefix("replace ").split()
+        if len(words) == 2 and words[0] == "module":
+            module = words[1].strip('"')
+        elif "=>" in words and words[-1].startswith("."):
+            replaces.append((words[0], Path(os.path.normpath(folder / words[-1]))))
+    _GO_MODULE_CACHE[key] = (module, tuple(replaces))
+    return _GO_MODULE_CACHE[key]
+
+
+def _go_work(root: Path) -> tuple[Path, ...]:
+    """The module directories a go.work at the repo root lists."""
+    key = str(root)
+    if key not in _GO_WORK_CACHE:
+        try:
+            text = (root / "go.work").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        words = (
+            line.split("//", 1)[0].removeprefix("use ") for line in text.splitlines()
+        )
+        _GO_WORK_CACHE[key] = tuple(
+            Path(os.path.normpath(root / w.strip()))
+            for w in words
+            if w.strip().startswith(".")
+        )
+    return _GO_WORK_CACHE[key]
+
+
+def go_modules(folder: Path, root: Path) -> list[tuple[str, Path]]:
+    """(module path, directory) of the modules a file of ``folder`` can import
+    from this repo: the one it is in, those above, those go.work lists, and
+    those a replace directive points to."""
+    found: dict[str, Path] = {}
+    folders = [d for d in (folder, *folder.parents) if d == root or root in d.parents]
+    for d in (*folders, *_go_work(root)):
+        module, replaces = _go_mod(d)
+        for name, where in ((module, d), *replaces):
+            if name:
+                found.setdefault(name, where)
+    return sorted(found.items(), key=lambda m: -len(m[0]))
 
 
 def _go_package_file(pkg_dir: Path) -> Path | None:
@@ -502,25 +540,22 @@ def _go_package_file(pkg_dir: Path) -> Path | None:
 
 
 def resolve_go(source_module: str, importer_path: Path, repo_root: Path) -> Path | None:
-    """Resolve a Go import to a file inside this module.
+    """Resolve a Go import to a file of this repo.
 
-    Only the module's own packages resolve: an import is `<module>/<dir>`,
+    Only the packages of the repo's modules resolve: an import is `<module>/<dir>`,
     so anything not carrying the go.mod module prefix is the standard
     library or a dependency and is refused rather than guessed at.
     """
     if not source_module:
         return None
     root = repo_root.resolve()
-    module = _go_module_path(root)
-    if not module or source_module == module:
-        return _go_package_file(root) if source_module == module else None
-    prefix = module + "/"
-    if not source_module.startswith(prefix):
-        return None
-    rel = source_module[len(prefix) :].strip("/")
-    if not rel:
-        return None
-    return _go_package_file(root.joinpath(*rel.split("/")))
+    for module, where in go_modules(importer_path.resolve().parent, root):
+        if source_module == module:
+            return _go_package_file(where)
+        if source_module.startswith(module + "/"):
+            rel = source_module[len(module) + 1 :].strip("/")
+            return _go_package_file(where.joinpath(*rel.split("/"))) if rel else None
+    return None
 
 
 # Rust: a use path addresses a module, which is a file or a directory with

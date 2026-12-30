@@ -294,6 +294,81 @@ def _dynamic_imports(root: Node, src: bytes) -> list[ImportRef]:
     return out
 
 
+def _required_module(node: Node | None, src: bytes) -> str:
+    """The module of a CommonJS ``require('<literal>')`` call, else ""."""
+    if node is None or node.type != "call_expression":
+        return ""
+    fn = node.child_by_field_name("function")
+    args = node.child_by_field_name("arguments")
+    if fn is None or fn.type != "identifier" or _text(fn, src) != "require":
+        return ""
+    named = args.named_children if args is not None else []
+    return _string_literal(named[0], src) if len(named) == 1 else ""
+
+
+def _require_bindings(declarator: Node, module: str, src: bytes) -> Bindings:
+    """The names ``<pattern> = require('<module>')`` binds, in the form of
+    _import_bindings: ``x = require(m)`` the module itself (symbol ""),
+    ``{ a: b } = require(m)`` and ``b = require(m).a`` one of its members."""
+    target = declarator.child_by_field_name("name")
+    value = declarator.child_by_field_name("value")
+    if target is None or value is None:
+        return {}
+    if target.type == "identifier":
+        prop = None
+        if value.type == "member_expression":
+            prop = value.child_by_field_name("property")
+        return {_ident(target, src): (module, _ident(prop, src) if prop else "")}
+    out: Bindings = {}
+    if target.type != "object_pattern" or value.type != "call_expression":
+        return out
+    for part in target.named_children:
+        if part.type == "shorthand_property_identifier_pattern":
+            name = _ident(part, src)
+            out[name] = (module, name)
+        elif part.type == "pair_pattern":
+            key = part.child_by_field_name("key")
+            local = part.child_by_field_name("value")
+            if key is not None and local is not None and local.type == "identifier":
+                out[_ident(local, src)] = (module, _ident(key, src))
+    return out
+
+
+def _requires(root: Node, src: bytes) -> tuple[list[ImportRef], Bindings]:
+    """Every ``require('<literal>')`` in the file, as imports, and the names
+    those at module level bind. One inside a function body runs later, like
+    ``import()``, and is marked the same way."""
+    refs: list[ImportRef] = []
+    bindings: Bindings = {}
+    stack = [(root, False)]
+    while stack:
+        node, inside = stack.pop()
+        module = _required_module(node, src)
+        if module:
+            # Up through `.a` and `(...)` of `require(m).a` / `require(m)(x)`.
+            top = node
+            while top.parent is not None and top.parent.type in (
+                "member_expression",
+                "call_expression",
+            ):
+                top = top.parent
+            bound: Bindings = {}
+            if top.parent is not None and top.parent.type == "variable_declarator":
+                bound = _require_bindings(top.parent, module, src)
+            if not inside:
+                bindings.update(bound)
+            refs.append(
+                ImportRef(
+                    source_module=module,
+                    symbols=[sym for _, sym in bound.values() if sym],
+                    kind=IMPORT_DYNAMIC if inside else "",
+                )
+            )
+        inside = inside or node.type in _FUNCTION_NODES
+        stack.extend((child, inside) for child in reversed(node.children))
+    return refs, bindings
+
+
 def _type_decl(node: Node, src: bytes, path_str: str) -> ClassDef | None:
     """A TypeScript ``interface`` or object ``type`` alias as a ClassDef
     (kind "interface" / "type"), so shapes are found by name like classes.
@@ -342,7 +417,34 @@ def _fn_name(node: Node, src: bytes) -> str:
         id_node = node.parent.child_by_field_name("name")
         if id_node:
             return _ident(id_node, src)
+    # exports.foo = () => ... / res.foo = function () ...
+    if node.parent and node.parent.type == "assignment_expression":
+        left = node.parent.child_by_field_name("left")
+        if left is not None and left.type == "member_expression":
+            left = left.child_by_field_name("property")
+        if left is not None and left.type in ("identifier", "property_identifier"):
+            return _ident(left, src)
+    # { foo: function () ... }
+    if node.parent and node.parent.type == "pair":
+        key = node.parent.child_by_field_name("key")
+        if key is not None and key.type == "property_identifier":
+            return _ident(key, src)
     return "<anonymous>"
+
+
+# Nodes with a body of their own. The grammar calls `function () {}` used as a
+# value a function_expression; older releases named it "function".
+_FUNCTION_NODES = frozenset(
+    {
+        "function_declaration",
+        "generator_function_declaration",
+        "function_expression",
+        "generator_function",
+        "function",
+        "arrow_function",
+        "method_definition",
+    }
+)
 
 
 # ---------------------------------------------------------------------------
@@ -446,12 +548,7 @@ class TypeScriptParser(BaseParser):
                 return
 
             # --- function / method / arrow ---
-            elif node.type in (
-                "function_declaration",
-                "function",
-                "arrow_function",
-                "method_definition",
-            ):
+            elif node.type in _FUNCTION_NODES:
                 name = _fn_name(node, src)
                 calls, raw_calls = _collect_calls(node, src)
                 fn_id = (
@@ -487,6 +584,9 @@ class TypeScriptParser(BaseParser):
         for child in root.children:
             _visit(child)
         index.imports.extend(_dynamic_imports(root, src))
+        required, names = _requires(root, src)
+        index.imports.extend(required)
+        bindings = names | bindings
 
         for fn, raw_calls in pending:
             if fn.class_name:

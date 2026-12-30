@@ -19,11 +19,12 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from pathlib import Path
 
-from cgh.core.managed_block import edit_block
+from cgh.core.managed_block import edit_block, leave_alone
 from cgh.core.utils import ensure_dir as _ensure_dir
 from cgh.core.utils import naming_path
 from cgh.integrations.tool_guide import SEARCH_GUIDE
@@ -516,10 +517,13 @@ def _remove_legacy_usage_block(project_root: Path) -> None:
         project_root / "CLAUDE.md",
         project_root / ".claude" / "CLAUDE.md",
     ):
-        if (
-            not candidate.is_file()
-            or _USAGE_BLOCK_START.encode() not in candidate.read_bytes()
-        ):
+        if not candidate.is_file():
+            continue
+        try:
+            if _USAGE_BLOCK_START.encode() not in candidate.read_bytes():
+                continue
+        except OSError as exc:
+            leave_alone(str(candidate), f"it cannot be read ({exc.strerror})")
             continue
         block = _usage_block("codex") if _is_shared(project_root, candidate) else None
         edit_block(
@@ -528,6 +532,7 @@ def _remove_legacy_usage_block(project_root: Path) -> None:
             _USAGE_BLOCK_END,
             block,
             within=project_root,
+            add=False,
         )
 
 
@@ -585,7 +590,8 @@ def _is_shared(project_root: Path, claude_md: Path) -> bool:
     usually through a link. That file then keeps the full text, since only
     Claude Code has the skills the short one points to."""
     others = (project_root / "AGENTS.md", project_root / "GEMINI.md")
-    return claude_md.resolve() in [other.resolve() for other in others]
+    real = os.path.realpath  # Path.resolve() can raise on a link that loops
+    return real(claude_md) in [real(other) for other in others]
 
 
 def claude_usage_status(project_root: Path) -> dict[str, object]:

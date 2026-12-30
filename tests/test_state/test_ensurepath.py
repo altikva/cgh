@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from cgh.state import ensurepath as ep
 
 
@@ -95,3 +97,25 @@ class TestAppendToProfile:
         profile = tmp_path / "sub" / ".profile"
         ep.append_to_profile(profile, "/opt/bin")
         assert profile.exists()
+
+    @pytest.mark.parametrize(
+        ("before", "separator"),
+        [
+            (b"# r\xe9glages\nexport FOO=1\n", b"\n"),
+            (b"# r\xe9glages\r\nexport FOO=1\r\n", b"\n"),
+            (b"# r\xe9glages\r\nexport FOO=1", b"\n\n"),
+        ],
+        ids=["not-utf8", "not-utf8-crlf", "crlf-open-end"],
+    )
+    def test_keeps_the_bytes_of_the_profile(self, tmp_path, before, separator):
+        """The added lines always end with a line feed: a shell takes the
+        carriage return of a blank line for a command."""
+        profile = tmp_path / ".zshrc"
+        profile.write_bytes(before)
+        line = f'export PATH="$PATH:/opt/bin"  {ep.MARKER}\n'.encode()
+
+        assert ep.append_to_profile(profile, "/opt/bin") == "added"
+        assert profile.read_bytes() == before + separator + line
+
+        assert ep.append_to_profile(profile, "/opt/bin") == "already"
+        assert profile.read_bytes() == before + separator + line

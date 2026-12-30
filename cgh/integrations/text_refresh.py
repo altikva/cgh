@@ -10,7 +10,8 @@
 #              one that a cgh version wrote: released_texts.json holds their
 #              hashes, made by scripts/released_texts.py. Anything else was
 #              edited by a person and is only named. Creates no file and
-#              follows no link.
+#              follows no symbolic link. A Windows directory junction is not
+#              seen as a link: the files behind one are read and updated.
 
 from __future__ import annotations
 

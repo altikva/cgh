@@ -180,9 +180,9 @@ cgh setup <target> [--root DIR] [--dry-run]
 
 The server is registered as `cgh` in every client config, so its tools
 reach the agent as `mcp__cgh__<tool>`. Each target also renames an entry
-an older cgh wrote as `cgh`, keeping its settings. The rename is
+an older cgh wrote as `codegraph`, keeping its settings. The rename is
 refused (and `setup migrate` exits 1) while a deny / ask rule or hook
-matcher keyed on `mcp__cgh`, or an unreadable settings file, would
+matcher keyed on `mcp__codegraph`, or an unreadable settings file, would
 stop applying; `cgh setup migrate --force` overrides.
 
 **Example:**
@@ -192,7 +192,7 @@ cgh setup claude     # writes .mcp.json
 cgh setup cursor     # writes .cursor/mcp.json
 cgh setup bob        # writes .bob/mcp.json + .bob/skills/
 cgh setup all        # writes configs for all tools
-cgh setup migrate    # only renames cgh to cgh, see docs/UPGRADING-0.19.md
+cgh setup migrate    # only renames codegraph to cgh, see docs/UPGRADING-0.19.md
 cgh setup repair     # Windows: start entries already written through python, not cgh.exe
 cgh setup refresh    # only updates the rules, skills and blocks cgh already installed
 ```
@@ -200,8 +200,9 @@ cgh setup refresh    # only updates the rules, skills and blocks cgh already ins
 `cgh setup refresh` brings the texts an older cgh wrote up to date, for every
 agent. It creates no file and leaves the MCP config, the hooks and the
 permissions alone. A text is replaced only when it matches one a released cgh
-wrote, whatever its line endings. One you edited, one reached through a link and
-a skill cgh no longer ships are kept and named.
+wrote, whatever its line endings. One you edited, one reached through a symbolic
+link and a skill cgh no longer ships are kept and named. A Windows directory
+junction is not seen as a link: the files behind one are updated.
 
 | Exit code | `cgh setup refresh` | with `--dry-run` |
 |---|---|---|

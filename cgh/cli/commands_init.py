@@ -43,7 +43,7 @@ from cgh.integrations.mcp_name import (
 
 def _effective_server_key(root: Path) -> str:
     """The key this repo's server is (or will be) registered under: "cgh",
-    unless a rename blocker keeps the repo on "cgh"."""
+    unless a rename blocker keeps the repo on "codegraph"."""
     import json as _json
 
     from cgh.integrations.mcp_name import rename_blockers, server_key_for
@@ -68,7 +68,7 @@ def _configure_claude_auto_accept(root: Path) -> list[str]:
     Returns the list of patterns that were newly added.
 
     The wildcards follow the server's effective name: a repo a rename
-    blocker keeps on "cgh" gets the mcp__cgh wildcards. A
+    blocker keeps on "codegraph" gets the mcp__codegraph wildcards. A
     file that cannot be read is never rewritten: it may hold deny rules.
     """
     import json as _json
@@ -1015,7 +1015,7 @@ def _run_init(root: Path, args: argparse.Namespace, run: InitRun) -> None:
     # -- Step 1b: git hooks that keep the graph fresh after pull/merge/checkout --
     _install_git_reindex_hooks(root)
 
-    # -- Step 1c: an older cgh registered the MCP server as "cgh";
+    # -- Step 1c: an older cgh registered the MCP server as "codegraph";
     # rename it in every client config, whichever tools get picked below.
     migrate_mcp_server_name(root)
 
@@ -1953,7 +1953,7 @@ def audit_claude_integration(root: Path) -> dict:
     report: dict = {}
 
     # .mcp.json, cgh entry present? An entry still under the legacy
-    # "cgh" name works but is reported, with its fix command.
+    # "codegraph" name works but is reported, with its fix command.
     from cgh.integrations.mcp_name import LEGACY_SERVER_KEY
 
     mcp_path = root / ".mcp.json"
@@ -2064,9 +2064,9 @@ def audit_claude_integration(root: Path) -> dict:
 
 def _load_mcp_config(path: Path, blocked: bool) -> tuple[dict, str]:
     """Read one client MCP config and pick the key the server goes under.
-    Unblocked, a legacy "cgh" entry is moved to "cgh" first, so the
+    Unblocked, a legacy "codegraph" entry is moved to "cgh" first, so the
     caller never writes both. Blocked by a rename blocker, the repo stays
-    on "cgh" and nothing is moved."""
+    on "codegraph" and nothing is moved."""
     import json as _json
 
     from cgh.integrations.mcp_name import migrate_servers, server_key_for
@@ -2126,7 +2126,7 @@ def _write_mcp_entry_toml(path: Path, entry: dict, blocked: bool) -> None:
 
 
 def print_rename_blockers(blockers: list, forced: bool = False) -> None:
-    """Say what stops the cgh to cgh rename, and how to clear it."""
+    """Say what stops the codegraph to cgh rename, and how to clear it."""
     from cgh.integrations.mcp_name import MIGRATE_COMMAND, UPGRADING_DOC
 
     if forced:
@@ -2149,7 +2149,7 @@ def print_rename_blockers(blockers: list, forced: bool = False) -> None:
 
 
 def migrate_mcp_server_name(root: Path) -> None:
-    """Move every config an older cgh wrote from the "cgh" server
+    """Move every config an older cgh wrote from the "codegraph" server
     name to "cgh", and print what changed. Nothing moves while a rename
     blocker stands: the blockers are printed instead."""
     from cgh.integrations.mcp_name import migrate_repo
@@ -2160,11 +2160,13 @@ def migrate_mcp_server_name(root: Path) -> None:
         return
     for rel in result.servers:
         console.print(
-            f"    [yellow]~[/yellow] {rel} [dim](MCP server renamed cgh to cgh)[/dim]"
+            f"    [yellow]~[/yellow] {rel} "
+            "[dim](MCP server renamed codegraph to cgh)[/dim]"
         )
     for rel in result.settings:
         console.print(
-            f"    [yellow]~[/yellow] {rel} [dim](mcp__cgh rules now mcp__cgh)[/dim]"
+            f"    [yellow]~[/yellow] {rel} "
+            "[dim](mcp__codegraph rules now mcp__cgh)[/dim]"
         )
 
 
@@ -2174,7 +2176,7 @@ def _install_integration(root: Path, tool: str, overwrite_skills: bool = True) -
 
     from cgh.integrations.mcp_name import rename_blockers
 
-    # A rename blocker keeps the server on "cgh": writing "cgh" would
+    # A rename blocker keeps the server on "codegraph": writing "cgh" would
     # void a deny rule or a guard hook keyed on the old tool names.
     blocked = bool(rename_blockers(root))
 
@@ -2411,17 +2413,17 @@ def cmd_parsers(args) -> None:
 
 def _setup_migrate(root: Path, force: bool = False) -> None:
     """`cgh setup migrate`: rename the MCP server entry and its rules from
-    "cgh" to "cgh", and nothing else. No integration is installed or
+    "codegraph" to "cgh", and nothing else. No integration is installed or
     refreshed, so a repo set up for one client is not handed the others.
 
     Fails closed: while a rename blocker stands (a deny / ask rule or a
-    hook matcher keyed on mcp__cgh that the rename would void, or an
+    hook matcher keyed on mcp__codegraph that the rename would void, or an
     unreadable settings layer), nothing changes and the command exits 1.
     --force renames anyway, with a loud warning."""
     from cgh.integrations.mcp_name import migrate_repo
 
     console.print(
-        Panel("[bold]MCP server name: cgh to cgh[/bold]", border_style="cyan")
+        Panel("[bold]MCP server name: codegraph to cgh[/bold]", border_style="cyan")
     )
     result = migrate_repo(root, force=force)
     if result.blocked:
@@ -2436,7 +2438,7 @@ def _setup_migrate(root: Path, force: bool = False) -> None:
         console.print(f"    [yellow]~[/yellow] {rel} [dim](server key now cgh)[/dim]")
     for rel in result.settings:
         console.print(
-            f"    [yellow]~[/yellow] {rel} [dim](mcp__cgh rules now mcp__cgh; "
+            f"    [yellow]~[/yellow] {rel} [dim](mcp__codegraph rules now mcp__cgh; "
             "deny and ask rules kept, with a mcp__cgh twin)[/dim]"
         )
     if not result.changed:

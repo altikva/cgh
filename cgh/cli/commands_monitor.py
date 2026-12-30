@@ -1983,10 +1983,10 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         mcp_msg = "fastmcp not installed"
     checks.append(("MCP server", mcp_ok, mcp_msg))
 
-    # 10. MCP server name: an older cgh registered "cgh"; the server
-    # still starts, but agents see mcp__cgh__ tools and the allow
+    # 10. MCP server name: an older cgh registered "codegraph"; the server
+    # still starts, but agents see mcp__codegraph__ tools and the allow
     # rules drift from what this version writes. A rename blocker is worse:
-    # a deny / ask rule or a guard hook keyed on mcp__cgh that the
+    # a deny / ask rule or a guard hook keyed on mcp__codegraph that the
     # rename would void (or already voided), or a settings layer that cannot
     # be read. That one is a failure, and blocks --strict.
     from cgh.integrations.mcp_name import (
@@ -2002,12 +2002,13 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         name_ok = False
         name_msg = (
             f"rename blocked by {len(blockers)} restriction(s) keyed on "
-            "mcp__cgh, see below"
+            "mcp__codegraph, see below"
         )
     elif pending:
         name_ok = False
         name_msg = (
-            f'still on the "cgh" name in {", ".join(pending)}: run {MIGRATE_COMMAND}'
+            f'still on the "codegraph" name in {", ".join(pending)}: '
+            f"run {MIGRATE_COMMAND}"
         )
     else:
         name_ok, name_msg = True, "cgh"

@@ -359,8 +359,8 @@ def _register_setup_and_serve(sub) -> None:
         ],
         help=(
             "Which AI tool to configure; 'migrate' only renames an older "
-            "'cgh' MCP server entry and its allow rules to 'cgh'; 'repair' "
-            "(Windows) points entries already written at the Python "
+            "'codegraph' MCP server entry and its allow rules to 'cgh'; "
+            "'repair' (Windows) points entries already written at the Python "
             "interpreter instead of the unsigned cgh.exe launcher; 'refresh' "
             "only updates the rules, skills and blocks cgh already installed "
             "here, and keeps those you edited"

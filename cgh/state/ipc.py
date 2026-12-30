@@ -595,6 +595,29 @@ def _recover_owner(repo_root: str | Path | None, watch: bool) -> int | None:
     return spawn_owner(repo_root, watch=watch, reindex=False)
 
 
+# Set by the proxy on every request once the client has introduced itself. The
+# owner serves stateless HTTP, so what `initialize` said is gone by the time
+# tools/list arrives, and [tools] expose = "auto" needs the client's name.
+CLIENT_HEADER = "X-Cgh-Client"
+
+
+def _client_name_of(line: str) -> str | None:
+    """``clientInfo.name`` of an ``initialize`` message, safe to send as an
+    HTTP header value. None for any other message or an unusable name."""
+    if '"initialize"' not in line:
+        return None
+    try:
+        message = json.loads(line)
+        if message["method"] != "initialize":
+            return None
+        name = message["params"]["clientInfo"]["name"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(name, str):
+        return None
+    return "".join(c for c in name if " " <= c <= "~")[:80].strip() or None
+
+
 def proxy_stdio_to_http(
     port: int,
     repo_root: str | Path | None = None,
@@ -659,6 +682,7 @@ def proxy_stdio_to_http(
         sys.stdout.flush()
 
     session_id: str | None = None
+    client_name: str | None = None
 
     for raw in sys.stdin:
         line = raw.strip()
@@ -676,6 +700,9 @@ def proxy_stdio_to_http(
         }
         if session_id:
             headers["Mcp-Session-Id"] = session_id
+        client_name = _client_name_of(line) or client_name
+        if client_name:
+            headers[CLIENT_HEADER] = client_name
 
         body = line.encode("utf-8")
 

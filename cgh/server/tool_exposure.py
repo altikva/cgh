@@ -51,8 +51,19 @@ def _owner_root() -> Path | None:
 
 def _client_name(context: Any) -> str | None:
     """The MCP client's reported name (``clientInfo.name`` from initialize),
-    or None when it can't be read. Defensive across fastmcp versions: the
-    exposure must never fail because the client info is shaped unexpectedly."""
+    or None when it can't be read. The stdio proxy repeats it in a header,
+    because the owner's HTTP is stateless and keeps no session to read it
+    from. Defensive across fastmcp versions: the exposure must never fail
+    because the client info is shaped unexpectedly."""
+    try:
+        from fastmcp.server.dependencies import get_http_request
+
+        from cgh.state.ipc import CLIENT_HEADER
+
+        if name := get_http_request().headers.get(CLIENT_HEADER):
+            return name
+    except Exception:
+        pass  # no HTTP request: an in-process client, read its session
     try:
         session = context.fastmcp_context.session
         params = getattr(session, "client_params", None)

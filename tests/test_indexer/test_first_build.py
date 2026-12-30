@@ -10,6 +10,8 @@
 # Description: The first index of a DuckDB graph is built on a private SQLite
 #              graph and copied over (core/db.py first_build).
 
+import logging
+import threading
 from contextlib import nullcontext
 
 import pytest
@@ -127,3 +129,44 @@ def test_a_reset_during_the_build_is_not_reported_as_success(repo):
     with db.first_build(repo):
         db.reset_connection(repo)
     assert db.invalidation_count(repo) == before + 1
+
+
+def test_a_file_saved_during_the_copy_waits_and_is_kept(repo, monkeypatch):
+    late = repo / "late.py"
+    writer = threading.Thread(target=lambda: indexer.index_file(late, repo))
+    load_from = DuckDBGraphDB.load_from
+    waited = []
+
+    def load_while_saving(self, source):
+        late.write_text("def late():\n    return 1\n")
+        writer.start()
+        writer.join(0.3)
+        waited.append(writer.is_alive())
+        load_from(self, source)
+
+    monkeypatch.setattr(DuckDBGraphDB, "load_from", load_while_saving)
+    indexer.index_repo(repo)
+    writer.join(10)
+    assert waited == [True]
+    stamps = " ".join(_dump(repo)["file_stamp"])
+    for name in ("lib.py", "api.py", "README.md", "main.tf", "late.py"):
+        assert name in stamps
+
+
+def test_a_failed_copy_is_logged_by_the_owner_then_rebuilt(repo, monkeypatch, caplog):
+    import duckdb
+
+    from cgh.server import _startup_reindex
+
+    def fail(self, source):
+        raise duckdb.Error("copy refused")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DuckDBGraphDB, "load_from", fail)
+        with caplog.at_level(logging.ERROR):
+            _startup_reindex(repo)
+    assert "reindex failed" in caplog.text
+    assert "copy refused" in caplog.text
+    assert db.get_connection(repo).is_empty()
+    _startup_reindex(repo)
+    assert len(_dump(repo)["file_stamp"]) == 4

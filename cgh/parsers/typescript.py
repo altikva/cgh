@@ -432,6 +432,20 @@ def _fn_name(node: Node, src: bytes) -> str:
     return "<anonymous>"
 
 
+def _is_property(node: Node) -> bool:
+    """Whether this function is the value of a property (``{ foo: function () {} }``,
+    ``{ foo() {} }``, ``res.foo = () => ...``): nothing else in the file can call
+    it by its bare name, unlike a declared one."""
+    if node.type == "method_definition":
+        return True
+    if node.child_by_field_name("name") is not None or node.parent is None:
+        return False
+    if node.parent.type == "assignment_expression":
+        left = node.parent.child_by_field_name("left")
+        return left is not None and left.type == "member_expression"
+    return node.parent.type == "pair"
+
+
 # Nodes with a body of their own. The grammar calls `function () {}` used as a
 # value a function_expression; older releases named it "function".
 _FUNCTION_NODES = frozenset(
@@ -481,6 +495,9 @@ class TypeScriptParser(BaseParser):
         index = FileIndex(path=path_str, lang=lang_label)
         bindings: Bindings = {}
         pending: list[tuple[SymbolDef, list[tuple[str, str]]]] = []
+        # Ids of the functions a name declares, and the functions of properties.
+        declared: set[str] = set()
+        properties: list[SymbolDef] = []
         # Per class name, the classes of its typed fields.
         attr_types: dict[str, dict[str, str]] = {}
 
@@ -574,8 +591,11 @@ class TypeScriptParser(BaseParser):
                     calls=calls,
                     kind=kind,
                 )
-                index.functions.append(fn)
                 pending.append((fn, raw_calls))
+                if current_class is None and not _is_property(node):
+                    declared.add(fn_id)
+                elif current_class is None:
+                    properties.append(fn)
                 return
 
             for child in node.children:
@@ -588,7 +608,13 @@ class TypeScriptParser(BaseParser):
         index.imports.extend(required)
         bindings = names | bindings
 
+        # `function format() {}` and `{ format: function () {} }` share an id:
+        # the declared one keeps it, wherever each is in the file.
+        hidden = {id(fn) for fn in properties if fn.id in declared}
         for fn, raw_calls in pending:
+            if id(fn) in hidden:
+                continue
+            index.functions.append(fn)
             if fn.class_name:
                 raw_calls = typed_receivers(
                     raw_calls, attr_types.get(fn.class_name, {}), "this"

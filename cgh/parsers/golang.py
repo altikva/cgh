@@ -252,6 +252,8 @@ class _Scope:
                 self.declare(node.child_by_field_name("parameters"))
                 self.declare(_params(node.child_by_field_name("result")))
             elif kind == "type_switch_statement":
+                # A switch without a variable gives no type to the outer one's.
+                self.names.pop(_SWITCH, None)
                 alias = node.child_by_field_name("alias")
                 for name in alias.named_children if alias is not None else ():
                     self.names[_SWITCH] = _ident(name, self.src)

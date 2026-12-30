@@ -39,7 +39,7 @@ that follow are surgical.
    the user hints at preferences you might already know. Avoids asking
    the same question twice across sessions.
 
-6. **`mcp__cgh__plan_search(query)`**: when the user mentions a
+6. **`mcp__cgh__context_for_task(task)`**: when the user mentions a
    past plan ("the refactor we discussed"). Reuse rather than re-derive.
 
 7. **`mcp__cgh__find_callers(fn_name)` / `find_callees(fn_name)`**

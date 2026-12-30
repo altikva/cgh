@@ -8,7 +8,46 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 
 ## [Unreleased]
 
+### Removed
+- **17 MCP tools that agents did not use.** Over eight months and 47 projects,
+  10 tools made 95 % of the agent calls and 39 made none. What to use instead:
+  - `impact_of`: `cgh impact`, or `impact_report(files)`.
+  - `path_between`, `subgraph`: `find_callers` and `find_callees`, one hop at a
+    time.
+  - `import_cycles`, `hotspots`: `cgh report`, or `architecture_report`.
+  - `untested`: `tests_for(path)`, one file at a time.
+  - `graph_stats`: `cgh stats`, or `live_graph_stats`.
+  - `doc_refs`: `search_docs`.
+  - `plan_search`, `plan_list`: `context_for_task`, which still points at the
+    matching plans.
+  - `plan_rescan`, `memory_rescan`: nothing to call, the stores refresh on their
+    own.
+  - `force_index`, `fetch_and_index`, `search_fetched`: `cgh force-index` and
+    `cgh fetch`.
+  - `who_knows`: `git shortlog`.
+  - `find_dead_code` has no replacement. It listed too many functions that are
+    called in ways the graph cannot see.
+- **Six more tools are now part of another one.** `compact_session` is
+  `checkpoint(tags=, file_refs=)`, `index_changed_files` is
+  `incremental_reindex(since=)`, `knowledge_diagnose` is
+  `knowledge_search(symptom=)`, `memory_list` is `memory_search()` without a
+  query, `imports_of` is `file_summary(imports=True)`, and `call_stats` is
+  `cgh stats`.
+
 ### Changed
+- **Agents see 35 tools instead of 68.** 45 stay registered. Ten of them serve
+  the command line or a person more than an agent (`architecture_report`,
+  `communities`, `impact_report`, `indexed_files`, `live_graph_stats`,
+  `packages`, `pr_overlap`, `rationale`, `shared_types`, `visualize_graph`).
+  They are left out of the list an agent gets and still answer when called.
+  Name one in `[tools] extra`, or set `expose = "all"`, to list it.
+- **Claude Code loads 19 tools upfront.** `semantic_search`, `find_callees`,
+  `domain_map` and `tests_for` are found through tool search when needed.
+- **`context_for_task` says when it left something out.** With a `session_id`, it
+  hides what it already gave the session, and it did so silently. The answer now
+  carries `hidden`, the count, and names `session_reset`. After a compaction,
+  the SessionStart hook resets the session by itself: the agent no longer has
+  that content, so it must be able to get it again.
 - **The first index is 4 to 7 times faster on DuckDB.** Indexing issues dozens
   of small statements per file, and DuckDB spends about a millisecond planning
   each one. A first index now builds the graph in a temporary SQLite database

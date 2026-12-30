@@ -263,13 +263,9 @@ def big_repo(tmp_path, monkeypatch):
 _CALLS = [
     ("find_callers", {"fn_name": "shared_target_function"}),
     ("find_callees", {"fn_name": "run_every_helper"}),
-    ("find_dead_code", {}),
-    ("impact_of", {"symbol_or_file": "shared_target_function"}),
     ("indexed_files", {"limit": 500}),
-    ("imports_of", {"file_path": "pkg/main.py"}),
     ("doc_outline", {"file_path": "GUIDE.md"}),
     ("architecture_overview", {"max_files_per_role": 500}),
-    ("untested", {}),
     ("knowledge_list", {"limit": 60}),
 ]
 
@@ -279,14 +275,6 @@ def test_oversized_tool_answer_is_bounded(big_repo, tool, args):
     raw = big_repo[tool](**args)
     out = _assert_capped(raw, TOOL_CAPS[tool].max_bytes)
     assert TOOL_CAPS[tool].hint in out["hint"]
-
-
-def test_impact_of_with_max_tokens_keeps_its_own_budget(big_repo):
-    raw = big_repo["impact_of"](
-        symbol_or_file="shared_target_function", max_tokens=8000
-    )
-    assert len(raw.encode()) > ANSWER_MAX_BYTES
-    json.loads(raw)
 
 
 def test_knowledge_list_pages_from_the_first_entry_left_out(big_repo):
@@ -299,6 +287,32 @@ def test_knowledge_list_pages_from_the_first_entry_left_out(big_repo):
     seen = {e["id"] for e in first["entries"]}
     assert not seen & {e["id"] for e in second["entries"]}
     assert len(seen) + len(second["entries"]) <= 60
+
+
+def test_context_for_task_says_what_it_hid_until_the_session_is_reset(big_repo):
+    args = {
+        "task": "helper function with a long name for the oversized fixture",
+        "max_nodes": 5,
+        "session_id": "s-reset",
+    }
+    first = json.loads(big_repo["context_for_task"](**args))
+    assert "hidden" not in first
+    second = json.loads(big_repo["context_for_task"](**args))
+    assert second["hidden"] >= first["symbol_count"]
+    assert "session_reset" in second["hidden_hint"]
+    big_repo["session_reset"](session_id="s-reset")
+    third = json.loads(big_repo["context_for_task"](**args))
+    assert "hidden" not in third
+    assert third["symbol_count"] == first["symbol_count"]
+
+
+def test_file_summary_imports_get_the_usual_room(big_repo):
+    from cgh.server._budget import FILE_SUMMARY_MAX_BYTES, cap_tool_answer
+
+    raw = json.dumps({"imports": [{"module": f"pkg/mod_{i}.py"} for i in range(120)]})
+    assert FILE_SUMMARY_MAX_BYTES < len(raw.encode()) < ANSWER_MAX_BYTES // 2
+    assert cap_tool_answer("file_summary", raw, {"imports": True}) == raw
+    assert cap_tool_answer("file_summary", raw, {}) != raw
 
 
 def test_context_for_task_fits_its_cap_and_serves_the_rest_later(big_repo):

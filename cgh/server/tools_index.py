@@ -4,7 +4,8 @@
 # __copyright__ = "Copyright 2026 ALTIKVA."
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
-# Description: MCP indexing tools: scan_repo, index_changed_files, force_index.
+# Description: MCP indexing tools: scan_repo, incremental_reindex, scan_status,
+#              add_directory.
 
 from __future__ import annotations
 
@@ -14,16 +15,6 @@ from pathlib import Path
 from cgh.core.config import state_dir_for
 from cgh.core.utils import quiet_subprocess_kwargs
 from cgh.server._budget import dumps_answer
-
-
-def _within_repo(target: Path, root: Path) -> bool:
-    """True if ``target`` resolves inside ``root``. Used to keep force_index
-    from reading arbitrary absolute paths the repo never declared."""
-    try:
-        target.resolve().relative_to(root.resolve())
-        return True
-    except ValueError:
-        return False
 
 
 def _load_config_toml(root: Path) -> tuple[Path, dict]:
@@ -37,6 +28,70 @@ def _load_config_toml(root: Path) -> tuple[Path, dict]:
         return config_path, {}
     with open(config_path, "rb") as f:
         return config_path, tomllib.load(f)
+
+
+def _reindex_since(root: Path, since: str) -> str:
+    """Re-index the files git reports as changed since ``since``, or the
+    staged ones for "staged"."""
+    import subprocess
+
+    from cgh.indexer import index_file
+
+    if since == "staged":
+        cmd = ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"]
+    else:
+        # Reject a leading dash so a value like "--output=/path" can't be
+        # parsed as a git flag (argument injection via the MCP arg). The
+        # trailing "--" keeps the ref from being read as a pathspec.
+        if since.startswith("-"):
+            return dumps_answer({"error": f"invalid git ref: {since!r}"})
+        cmd = ["git", "diff", "--name-only", "--diff-filter=ACMR", since, "--"]
+
+    try:
+        result = subprocess.run(
+            cmd,
+            timeout=60,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=str(root),
+            **quiet_subprocess_kwargs(),
+        )
+    except Exception as exc:
+        return dumps_answer({"error": f"git diff failed: {exc}"})
+    if result.returncode:
+        reason = (result.stderr.strip().splitlines() or ["unknown error"])[0]
+        return dumps_answer({"error": f"git diff failed: {reason}"})
+    files = [f.strip() for f in result.stdout.splitlines() if f.strip()]
+
+    indexed = []
+    skipped = []
+    errors = []
+    for rel_path in files:
+        full_path = root / rel_path
+        if not full_path.exists():
+            skipped.append(rel_path)
+            continue
+        try:
+            ok = index_file(full_path, root)
+            if ok:
+                indexed.append(rel_path)
+            else:
+                skipped.append(rel_path)
+        except Exception as exc:
+            errors.append({"file": rel_path, "error": str(exc)})
+
+    return dumps_answer(
+        {
+            "mode": "since",
+            "since": since,
+            "indexed": indexed,
+            "skipped": skipped,
+            "errors": errors,
+            "indexed_count": len(indexed),
+        }
+    )
 
 
 def register(mcp) -> None:
@@ -68,124 +123,7 @@ def register(mcp) -> None:
 
     @mcp.tool()
     @_logged_tool
-    def force_index(paths: list[str], confirmed: bool = False) -> str:
-        """
-        Force-index specific files or directories, even if they are in .gitignore
-        or .git/info/exclude. Bypasses all ignore rules and mtime cache.
-
-        IMPORTANT: This bypasses safety filters. Always confirm with the user first.
-        Call once with confirmed=False (default) to preview what will be indexed,
-        then call again with confirmed=True after user approval.
-
-        Args:
-            paths: list of file or directory paths (relative to repo root or absolute)
-            confirmed: must be True to actually index. False returns a preview only.
-        """
-        from cgh.indexer import index_file
-        from cgh.parsers import is_supported
-
-        root = _server._root
-
-        # Step 1: Preview, collect files that would be indexed
-        preview_files = []
-        refused: list[str] = []
-        for p in paths:
-            target = Path(p) if os.path.isabs(p) else (root / p) if root else Path(p)
-            if root is not None and not _within_repo(target, root):
-                refused.append(str(target))
-                continue
-            if target.is_file():
-                if is_supported(target):
-                    preview_files.append(
-                        str(target.relative_to(root) if root else target)
-                    )
-            elif target.is_dir():
-                for dirpath, _, filenames in os.walk(target):
-                    for filename in filenames:
-                        full = Path(dirpath) / filename
-                        if is_supported(full):
-                            preview_files.append(
-                                str(full.relative_to(root) if root else full)
-                            )
-
-        if not confirmed:
-            return dumps_answer(
-                {
-                    "action": "force_index_preview",
-                    "status": "CONFIRMATION_REQUIRED",
-                    "message": (
-                        f"Force-index will bypass .gitignore and .git/info/exclude for "
-                        f"{len(preview_files)} file(s). Ask the user to confirm, then "
-                        f"call again with confirmed=True."
-                    ),
-                    "files_to_index": preview_files,
-                    "file_count": len(preview_files),
-                    "refused_outside_repo": refused,
-                }
-            )
-
-        # Step 2: Confirmed, actually index
-        indexed = []
-        skipped = []
-        errors = []
-
-        for p in paths:
-            target = Path(p) if os.path.isabs(p) else (root / p) if root else Path(p)
-
-            if root is not None and not _within_repo(target, root):
-                refused.append(str(target))
-                continue
-
-            if target.is_file():
-                try:
-                    ok = index_file(target, root, force=True)
-                    if ok:
-                        indexed.append(
-                            str(target.relative_to(root) if root else target)
-                        )
-                    else:
-                        skipped.append(
-                            str(target.relative_to(root) if root else target)
-                        )
-                except Exception as exc:
-                    errors.append({"file": str(target), "error": str(exc)})
-
-            elif target.is_dir():
-                for dirpath, _, filenames in os.walk(target):
-                    for filename in filenames:
-                        full = Path(dirpath) / filename
-                        if not is_supported(full):
-                            continue
-                        try:
-                            ok = index_file(full, root, force=True)
-                            if ok:
-                                indexed.append(
-                                    str(full.relative_to(root) if root else full)
-                                )
-                            else:
-                                skipped.append(
-                                    str(full.relative_to(root) if root else full)
-                                )
-                        except Exception as exc:
-                            errors.append({"file": str(full), "error": str(exc)})
-            else:
-                skipped.append(f"{p} (not found)")
-
-        return dumps_answer(
-            {
-                "action": "force_index",
-                "confirmed": True,
-                "indexed": indexed,
-                "skipped": skipped,
-                "errors": errors,
-                "refused_outside_repo": refused,
-                "indexed_count": len(indexed),
-            }
-        )
-
-    @mcp.tool()
-    @_logged_tool
-    def incremental_reindex() -> str:
+    def incremental_reindex(since: str = "") -> str:
         """
         Surgical reindex: compare stored git blob SHAs to the current HEAD
         and re-index only files whose content changed. Much faster than
@@ -193,6 +131,10 @@ def register(mcp) -> None:
 
         Falls back automatically to a full scan if the index is too old
         (pre-0.4 DB without blob SHA tracking).
+
+        since: a git ref ("HEAD~1", "main") or "staged", to re-index only the
+              files changed since it, committed or not. Empty compares with
+              what the index holds.
 
         Returns JSON: {mode, reindexed_count, deleted_count, unchanged_count,
         errors, elapsed_s}.
@@ -202,6 +144,8 @@ def register(mcp) -> None:
         root = _server._root
         if root is None:
             return dumps_answer({"status": "error", "message": "repo root not set"})
+        if since:
+            return _reindex_since(root, since)
         result = _incr(root)
         # Truncate lists for token economy
         if len(result.get("reindexed", [])) > 100:
@@ -396,75 +340,5 @@ def register(mcp) -> None:
                     if watcher_extended
                     else "Directory added and indexed. Watcher will pick up changes after next MCP server restart."
                 ),
-            }
-        )
-
-    @mcp.tool()
-    @_logged_tool
-    def index_changed_files(since: str = "HEAD~1") -> str:
-        """
-        Re-index only files changed since a git ref (default: last commit).
-        Much faster than a full scan, perfect for post-commit or mid-work refresh.
-
-        Args:
-            since: git ref to diff against ("HEAD~1", "main", "abc1234", "HEAD")
-                   Use "staged" to index staged files only.
-        """
-        import subprocess
-
-        from cgh.indexer import index_file
-
-        root = _server._root
-
-        if since == "staged":
-            cmd = ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"]
-        else:
-            # Reject a leading dash so a value like "--output=/path" can't be
-            # parsed as a git flag (argument injection via the MCP arg). The
-            # trailing "--" keeps the ref from being read as a pathspec.
-            if since.startswith("-"):
-                return dumps_answer({"error": f"invalid git ref: {since!r}"})
-            cmd = ["git", "diff", "--name-only", "--diff-filter=ACMR", since, "--"]
-
-        try:
-            result = subprocess.run(
-                cmd,
-                timeout=60,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                cwd=str(root),
-                **quiet_subprocess_kwargs(),
-            )
-            files = [f.strip() for f in result.stdout.strip().splitlines() if f.strip()]
-        except Exception as exc:
-            return dumps_answer({"error": f"git diff failed: {exc}"})
-
-        indexed = []
-        skipped = []
-        errors = []
-        for rel_path in files:
-            full_path = root / rel_path
-            if not full_path.exists():
-                skipped.append(rel_path)
-                continue
-            try:
-                ok = index_file(full_path, root)
-                if ok:
-                    indexed.append(rel_path)
-                else:
-                    skipped.append(rel_path)
-            except Exception as exc:
-                errors.append({"file": rel_path, "error": str(exc)})
-
-        return dumps_answer(
-            {
-                "action": "incremental_index",
-                "since": since,
-                "indexed": indexed,
-                "skipped": skipped,
-                "errors": errors,
-                "indexed_count": len(indexed),
             }
         )

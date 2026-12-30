@@ -911,8 +911,7 @@ def cmd_hook_precheck_read(args: argparse.Namespace) -> None:
         )
     else:
         hint = (
-            f"  - subgraph('{rel_path}')      file + neighbors (imports, callers, classes)\n"
-            f"  - imports_of('{rel_path}')    what this file pulls in\n"
+            f"  - file_summary('{rel_path}')  its symbols, imports and importers\n"
             f"  - search_symbols('<name>')    if you're after a specific definition\n"
         )
 

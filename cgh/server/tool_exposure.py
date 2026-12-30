@@ -135,6 +135,4 @@ class ToolExposureMiddleware(Middleware):
         except Exception as exc:
             _log.warning("[tools] exposure failed, listing every tool: %s", exc)
             return tools
-        if exposure.expose != "core":
-            return tools
         return [t for t in tools if t.name in exposure.listed]

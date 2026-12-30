@@ -33,13 +33,8 @@ doc search, and BM25 full-text search, exposed via MCP tools.
 | `find_callers(fn_name)` | Who calls this function? |
 | `find_callees(fn_name, max_depth?)` | What does this function call? `max_depth>1` traces the forward call chain in one call. |
 | `doc_outline(file_path)` | Table of contents for a Markdown file |
-| `doc_refs(symbol_name)` | Find docs that reference a symbol |
 | `fts_search(query, kind?)` | BM25 full-text search (names + docstrings) |
-| `visualize_graph(scope)` | Mermaid/DOT diagrams |
+| `incremental_reindex()` | Re-index what changed |
 | `scan_repo()` | Full re-index |
-| `index_changed_files(since?)` | Incremental index since git ref |
-| `force_index(paths, confirmed)` | Index ignored files (requires confirmation) |
-| `graph_stats()` | Node and edge counts |
-| `call_stats()` | MCP tool usage statistics |
 
 ---

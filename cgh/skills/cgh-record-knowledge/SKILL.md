@@ -88,16 +88,17 @@ system warns about approaching limits):
    ```
    Better to over-record than to lose. If in doubt, record it.
 
-2. **Compact the session**:
+2. **Save the session**:
    ```
-   compact_session(
+   checkpoint(
        session_id=<same id used during the session>,
        title="<what we worked on>",
        digest="<3-8 bullet points of what was learned / decided / shipped>",
-       tags="<topics>,session-digest"
+       tags="<topics>"
    )
    ```
-   This persists a `kind=note` entry stamped with the session_id.
+   This persists a `kind=note` entry stamped with the session_id. A later
+   checkpoint of the same session replaces it.
 
 ### After compaction / session resume
 
@@ -108,7 +109,7 @@ This is CRITICAL: without this step you restart from zero:
    from its next step; `resume(section="digests")` has the full checkpoint.
 2. Otherwise: `knowledge_list(limit=20)` for recent learnings,
    `knowledge_search(query)` for the current task, `memory_search(query)`
-   for preferences and feedback, `plan_search(query)` for an active plan,
+   for preferences and feedback, `context_for_task(task)` for an active plan,
    `knowledge_terms()` for the glossary of captured topics.
 
 ### Session start (new conversation)

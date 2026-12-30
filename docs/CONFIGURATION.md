@@ -40,7 +40,7 @@ ignore_patterns = ["*.min.js", "*.bundle.js", "*.map", "*.pyc", "*.pyo", "*.so",
 # Skip files larger than this (in KB). Prevents indexing generated files.
 max_file_size_kb = 500
 
-# Let fetch_and_index / `cgh fetch` reach the network (off by default).
+# Let `cgh fetch` reach the network (off by default).
 # allow_fetch = false
 
 # Additional directories to include in the graph (relative to project root).
@@ -122,7 +122,7 @@ reindex_on_start = true
 # Which MCP tools tools/list shows: "all" (default) or "core".
 # Hidden tools stay callable by name.
 # expose = "all"
-# extra = ["find_callees", "impact_of"]
+# extra = ["find_callees", "impact_report"]
 
 [bob]
 # IBM Bob session hooks: ask for a checkpoint after this many tool calls
@@ -175,7 +175,7 @@ hook output) and in `cgh status` / `cgh doctor`. Delete the lines.
 | `log_max_mb` | `int` | `5` | Rotate `owner.log` when it exceeds this size at owner spawn. `0` disables rotation. |
 | `log_backup_count` | `int` | `3` | How many `owner.log.N` backups to keep. `0` truncates without keeping backups. |
 | `subrepos` | `list[str]` | `[]` | Federated sub-projects with their own `.cgh/` index. Parent indexes only files outside these paths and federates read-only queries to them at runtime. Manage with `cgh federate add/remove/list/verify`. |
-| `allow_fetch` | `bool` | `false` | Let the `fetch_and_index` MCP tool and `cgh fetch` reach the network. Private and loopback hosts stay refused, every fetch is logged. |
+| `allow_fetch` | `bool` | `false` | Let `cgh fetch` reach the network. Private and loopback hosts stay refused, every fetch is logged. |
 | `mode` | `str` | `"assist"` | Deprecated. `"secure"` was removed in 0.15.0: it is ignored, with a notice on stderr and in `cgh status` / `cgh doctor`. Delete the line. |
 | `federate_auto_up` | `bool` | `true` | When the parent owner starts, also start each initialized subrepo's owner (with watcher) if it is idle. Those children live exactly as long as the parent owner. |
 | `knowledge_half_life_days` | `float` | `30` | How fast a knowledge *outcome* verdict fades: a verdict this many days old weighs half as much when entries and files are scored. `0` turns the decay off. |
@@ -204,7 +204,7 @@ package-lock.json, yarn.lock, pnpm-lock.yaml
 repo, but it also reads the shared stores it subscribes to. The subscription is
 the union of `knowledge_namespaces_global` (machine-wide) and
 `knowledge_namespaces` (project), resolved to `~/.cgh/shared/<name>/knowledge.db`.
-`knowledge_search`, `knowledge_list` and `knowledge_diagnose` read the repo
+`knowledge_search` and `knowledge_list` read the repo
 store and every subscribed store together, so a diagnosis posted to the fleet
 from one repo surfaces in every subscribed repo without `scope="all"`. Shared
 hits are tagged with their namespace and marked `untrusted`: a note another repo
@@ -301,8 +301,13 @@ module_sources = { "git::https://github.com/altikva/gcp-modules" = "../gcp-modul
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `expose` | `str` | `"auto"` | `"auto"` lists every tool to Claude Code, which loads the core set and finds the rest through tool search, and only the core set to any other client. `"all"` lists every MCP tool in `tools/list`. `"core"` lists the core set, the names in `extra`, and every plugin tool. |
-| `extra` | `list[str]` | `[]` | Tool names added to the listed set when only the core set is. |
+| `expose` | `str` | `"auto"` | `"auto"` lists every agent tool to Claude Code, which loads the core set and finds the rest through tool search, and only the core set to any other client. `"all"` lists every MCP tool in `tools/list`. `"core"` lists the core set, the names in `extra`, and every plugin tool. |
+| `extra` | `list[str]` | `[]` | Tool names added to the listed set, under `"auto"` and `"core"`. |
+
+Ten tools only serve `cgh` commands and `"auto"` leaves them out:
+`architecture_report`, `communities`, `impact_report`, `indexed_files`,
+`live_graph_stats`, `packages`, `pr_overlap`, `rationale`, `shared_types` and
+`visualize_graph`. Name one in `extra` to show it to agents again.
 
 Some MCP clients load the schema of every listed tool into the model's
 context, and so does Claude Code when its tool search is off. `expose = "core"`
@@ -311,14 +316,14 @@ keeps that list short:
 ```toml
 [tools]
 expose = "core"
-extra = ["find_callees", "impact_of"]
+extra = ["find_callees", "impact_report"]
 ```
 
 The core set is `pattern_search`, `symbol_lookup`, `search_symbols`,
 `semantic_search`, `fts_search`, `file_summary`, `find_callers`,
 `find_callees`, `endpoints`, `domain_map`, `search_docs`, `doc_outline`,
 `context_for_task`, `knowledge_record`, `knowledge_search`, `knowledge_list`,
-`check_action`, `checkpoint`, `compact_session`, `resume`, `scan_status`,
+`check_action`, `checkpoint`, `resume`, `scan_status`,
 `file_at_ref`, `read_lines` and `tests_for`.
 
 - Only `tools/list` is narrowed. A hidden tool still answers `tools/call`
@@ -437,18 +442,17 @@ scopes still flow.
 | Tool | Aggregation |
 |---|---|
 | `symbol_lookup`, `search_symbols`, `find_callers`, `find_callees` | Concat per scope |
-| `imports_of`, `subgraph` | Concat: cross-repo edges are NOT inferred (each scope's IMPORTS graph is canonical for its own files) |
+| `file_summary` | Concat: cross-repo edges are NOT inferred (each scope's IMPORTS graph is canonical for its own files) |
 | `pattern_search` | Runs ripgrep in each scope's tree |
 | `fts_search` | Concat + sort by score (BM25 not renormalized across repos) |
-| `search_docs`, `doc_outline`, `doc_refs` | Concat |
+| `search_docs`, `doc_outline` | Concat |
 | `architecture_overview` | Returns `{by_scope: {parent: {…}, child1: {…}}}` when subrepos present |
 | `domain_map`, `endpoints` | Concat with per-result scope tag |
-| `find_dead_code` | Per-scope analysis with explicit caveat: a symbol "dead" in scope X may be live via cross-repo callers |
 
 **What's NOT federated** (parent-local only):
-- `knowledge_*`, `memory_*`, `plan_*` (each project keeps its own)
-- `index`, `force_index`, `incremental_reindex` (write-side, parent only)
-- `context_for_task`, `session_*`, `call_stats` (parent-local)
+- `knowledge_*`, `memory_*` (each project keeps its own)
+- `index`, `incremental_reindex` (write-side, parent only)
+- `context_for_task`, `session_reset` (parent-local)
 
 **Edge cases**
 

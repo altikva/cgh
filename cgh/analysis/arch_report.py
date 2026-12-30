@@ -485,7 +485,7 @@ def render_report(
 
 def parent_hotspots(root: Any, conn: Any) -> list[dict] | None:
     """The change-risk ranking of the parent repo, or None without commit
-    history. Same scoring as the hotspots tool."""
+    history. Churn, importers and recency weigh in."""
     import time
 
     from cgh.analysis import churn as _churn

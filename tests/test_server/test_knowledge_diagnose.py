@@ -4,12 +4,10 @@
 # __copyright__ = "Copyright 2026 ALTIKVA."
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
-# Description: Symptom search at the MCP layer (L9.4): knowledge_diagnose splits
-#              confirmed diagnoses from already-paid false trails, reads the
-#              fleet (repo plus subscribed shared stores) by default with dead
-#              ends included, marks shared hits untrusted, and knowledge_search
-#              gains a symptom mode that surfaces dead ends instead of burying
-#              them.
+# Description: Symptom search at the MCP layer (L9.4): knowledge_search in
+#              symptom mode reads the fleet (repo plus subscribed shared
+#              stores), surfaces already-paid dead ends instead of burying
+#              them, and marks shared hits untrusted.
 
 from __future__ import annotations
 
@@ -47,7 +45,7 @@ def tools(tmp_path, monkeypatch):
     reset_for_tests()
 
 
-def test_diagnose_splits_confirmed_from_false_trails(tools):
+def test_symptom_search_splits_confirmed_from_false_trails(tools):
     t, _ = tools
     good = t["knowledge_record"](
         title="the fix", body="close the RO conn first", kind="gotcha",
@@ -62,37 +60,33 @@ def test_diagnose_splits_confirmed_from_false_trails(tools):
     t["knowledge_outcome"](verdict="dead_end", entry_id=json.loads(bad)["id"])
 
     out = json.loads(
-        t["knowledge_diagnose"](
+        t["knowledge_search"](
             symptom="2026-11-17T09:00:00Z sqlite3.OperationalError: "
             "database is locked (pid 99999)"
         )
     )
-    assert {h["title"] for h in out["confirmed"]} == {"the fix"}
-    assert {h["title"] for h in out["dead_ends"]} == {"the false trail"}
-    dead = out["dead_ends"][0]
+    hits = {h["title"]: h for h in out["hits"]}
+    assert set(hits) == {"the fix", "the false trail"}
+    dead = hits["the false trail"]
     assert dead["verdict"] == "dead_end"
     assert dead.get("already_paid")
 
 
-def test_diagnose_reads_the_fleet_and_marks_shared_untrusted(tools):
+def test_symptom_search_reads_the_fleet_and_marks_shared_untrusted(tools):
     t, _ = tools
     t["knowledge_record"](
         title="fleet diagnosis", body="echo of the preflight, docker is fine",
         kind="gotcha", symptom="docker is not installed", namespace="org-platform",
     )  # fmt: skip
-    out = json.loads(t["knowledge_diagnose"](symptom="docker is not installed on CI"))
-    hit = next(
-        h
-        for h in out["confirmed"] + out["dead_ends"]
-        if h["title"] == "fleet diagnosis"
-    )
+    out = json.loads(t["knowledge_search"](symptom="docker is not installed on CI"))
+    hit = next(h for h in out["hits"] if h["title"] == "fleet diagnosis")
     assert hit["namespace"] == "org-platform"
     assert hit["untrusted"] is True
 
 
-def test_diagnose_empty_suggests_recording(tools):
+def test_symptom_search_empty_suggests_recording(tools):
     t, _ = tools
-    out = json.loads(t["knowledge_diagnose"](symptom="a brand new never-seen error"))
+    out = json.loads(t["knowledge_search"](symptom="a brand new never-seen error"))
     assert out["total"] == 0
     assert "suggestion" in out
 
@@ -105,9 +99,7 @@ def test_search_symptom_mode_surfaces_dead_ends(tools):
     )  # fmt: skip
     t["knowledge_outcome"](verdict="dead_end", entry_id=json.loads(bad)["id"])
     out = json.loads(
-        t["knowledge_search"](
-            query="", symptom="ImportError: cannot import name foo from bar"
-        )
+        t["knowledge_search"](symptom="ImportError: cannot import name foo from bar")
     )
     assert out["mode"] == "symptom"
     titles = {h["title"] for h in out["hits"]}

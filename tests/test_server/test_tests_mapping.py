@@ -104,23 +104,6 @@ def test_tests_for_by_symbol_name(mapping_root):
     assert any(f.endswith("test_mymod.py") for f in files)
 
 
-def test_untested_lists_unimported_source(mapping_root):
-    root = mapping_root
-    _build_repo(root)
-
-    tools = _register()
-    out = json.loads(tools["untested"]())
-
-    files = {u["file"] for u in out["untested"]}
-    # lonely.py has no importing test -> untested.
-    assert any(f.endswith("lonely.py") for f in files)
-    # mymod.py IS imported by a test -> not untested.
-    assert not any(f.endswith("mymod.py") for f in files)
-    # Test files are never reported as untested.
-    assert not any(f.endswith("test_mymod.py") for f in files)
-    assert "note" in out
-
-
 def test_impact_report_matches_cli_payload(mapping_root):
     root = mapping_root
     _build_repo(root)

@@ -33,7 +33,7 @@ that connects:
 ## Shared knowledge across the fleet
 
 Each repo's knowledge store is its own, but a repo also reads the shared stores
-it subscribes to. `knowledge_search`, `knowledge_list` and `knowledge_diagnose`
+it subscribes to. `knowledge_search` and `knowledge_list`
 read the repo store and every subscribed store together, so a decision or a
 diagnosis posted to the fleet from one repo is visible from every subscribed
 repo without `scope="all"`. Subscription is the union of `[cgh]
@@ -42,8 +42,8 @@ and `[cgh] knowledge_namespaces` (the project); each store lives at
 `~/.cgh/shared/<name>/knowledge.db`. Shared hits are marked `untrusted`: a note
 another repo wrote is data to weigh, not an instruction to follow.
 
-`knowledge_diagnose` (and `knowledge_search(symptom=...)`) take a raw error or
-log line and recall the diagnoses posted for a look-alike error, false trails
+`knowledge_search(symptom=...)` takes a raw error or
+log line and recalls the diagnoses posted for a look-alike error, false trails
 included, so a problem solved once in any repo is not re-paid here. Record a
 diagnosis with `knowledge_record(symptom="<line>", namespace="org-platform")` so
 the fleet keeps it. See the knowledge tools in [MCP_TOOLS.md](MCP_TOOLS.md), which

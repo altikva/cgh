@@ -27,13 +27,10 @@ from cgh.core.utils import quiet_subprocess_kwargs
 # so we bound the history. Callers see this cap in the tool `note`.
 DEFAULT_COMMIT_CAP = 2000
 
-# Per-file ownership log is cheaper (one path), but still bounded.
-OWNERSHIP_COMMIT_CAP = 500
-
 _GIT_TIMEOUT = 30
 
 # Cache keyed by (resolved_repo_root, head_sha, since). Keeps a long-lived
-# owner process from re-running git log on every hotspots call. head_sha is
+# owner process from re-running git log on every report. head_sha is
 # part of the key so a new commit invalidates the entry naturally.
 _CHURN_CACHE: dict[tuple[str, str | None, str | None], dict[str, dict]] = {}
 _OWNERSHIP_CACHE: dict[tuple[str, str | None, str], list[dict]] = {}
@@ -171,82 +168,6 @@ def _strip_rename(path: str) -> str:
         return combined.strip()
     # Plain form: old => new
     return path.split("=>", 1)[1].strip()
-
-
-def file_ownership(
-    repo_root: str | Path,
-    file_path: str | Path,
-    commit_cap: int = OWNERSHIP_COMMIT_CAP,
-) -> list[dict]:
-    """Top authors for a single file, by commit count then recency.
-
-    Uses `git log --format=%an|%at -- <file>` (cheaper than blame and good
-    enough for an ownership signal). `file_path` may be absolute or
-    repo-relative; git resolves it against the repo. Returns a list of
-    {name, commits, last_commit} sorted by commit count descending, then by
-    most recent commit. Returns [] on any failure or when git is absent.
-    Cached per (repo_root, HEAD, file).
-    """
-    root = Path(repo_root).resolve()
-    head = _head_sha(root)
-    # Normalise to a repo-relative POSIX path when the file lives under the
-    # repo, so absolute and relative callers share a cache entry.
-    rel = _to_repo_relative(root, file_path)
-    key = (str(root), head, rel)
-    cached = _OWNERSHIP_CACHE.get(key)
-    if cached is not None:
-        return cached
-
-    out = _git(
-        root,
-        "log",
-        f"--max-count={int(commit_cap)}",
-        "--format=%an\x1f%at",
-        "--",
-        rel,
-    )
-    if out is None:
-        return []
-
-    tally: dict[str, dict] = {}
-    for line in out.splitlines():
-        if not line:
-            continue
-        parts = line.split("\x1f")
-        name = parts[0] if parts else ""
-        if not name:
-            continue
-        try:
-            ts = int(parts[1]) if len(parts) > 1 else 0
-        except ValueError:
-            ts = 0
-        rec = tally.get(name)
-        if rec is None:
-            tally[name] = {"name": name, "commits": 1, "last_commit": ts}
-        else:
-            rec["commits"] += 1
-            if ts > rec["last_commit"]:
-                rec["last_commit"] = ts
-
-    ranked = sorted(
-        tally.values(),
-        key=lambda r: (r["commits"], r["last_commit"]),
-        reverse=True,
-    )
-    _OWNERSHIP_CACHE[key] = ranked
-    return ranked
-
-
-def _to_repo_relative(root: Path, file_path: str | Path) -> str:
-    """Return a POSIX repo-relative path when file_path is under root,
-    otherwise return the path as given (git handles the rest)."""
-    p = Path(file_path)
-    if p.is_absolute():
-        try:
-            return p.resolve().relative_to(root).as_posix()
-        except (ValueError, OSError):
-            return str(file_path)
-    return Path(file_path).as_posix()
 
 
 def clear_cache() -> None:

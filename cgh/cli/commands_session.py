@@ -171,7 +171,7 @@ def print_resume_header(root: Path, payload: dict) -> str:
     Bob SessionStart hooks. Prints nothing when the store is empty. Returns
     a one-line notice for the user ("" when there is nothing to say)."""
     from cgh.server.tools_session import resume_counts
-    from cgh.state.call_log import knowledge_list
+    from cgh.state.call_log import clear_session, knowledge_list
 
     # The same counts as the resume summary, so the header and the tool agree.
     counts = resume_counts(root)
@@ -188,6 +188,12 @@ def print_resume_header(root: Path, payload: dict) -> str:
     # which the lifecycle hook drops on its own, do not count).
     if str(payload.get("source") or "") == "compact":
         session_id = str(payload.get("session_id", "") or "")
+        # The conversation lost what context_for_task gave it, so that must not
+        # stay hidden as already shown.
+        try:
+            clear_session(session_id, repo_root=root)
+        except Exception:
+            pass  # best effort: session_reset does the same by hand
         model_digests = [
             e
             for e in knowledge_list(
@@ -203,7 +209,7 @@ def print_resume_header(root: Path, payload: dict) -> str:
             print(
                 "This session was just compacted and cgh has NO "
                 "model-written digest for it, so the summary above is all "
-                "that survived. Call the cgh `compact_session` tool "
+                "that survived. Call the cgh `checkpoint` tool "
                 "now with what you did, the decisions you made, and the open "
                 "threads, so the next compaction does not lose them."
             )

@@ -340,14 +340,14 @@ class GraphDB(Protocol):
         want via the three ``return_*`` lists; the rest are dropped.
         ``limit`` caps the row count.
 
-        Used by find_callers, find_callees, imports_of, who_imports,
+        Used by find_callers, find_callees, file_summary, who_imports,
         and similar "walk an edge from / to a known anchor" tools.
         """
 
     def count_nodes(self, label: str, where: dict[str, Any] | None = None) -> int:
         """Count nodes of ``label`` matching the optional ``where`` filter.
 
-        Used by graph_stats and friends, cheaper than fetching every
+        Used by live_graph_stats and friends, cheaper than fetching every
         row just to call ``len()``.
         """
 

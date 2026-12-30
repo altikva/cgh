@@ -150,7 +150,7 @@ def _digests(repo_root, session_id: str = "") -> list[dict]:
     auto_digests = [d for d in raw_digests if _is_auto_checkpoint(d)]
 
     # Rescue digests written before they carried the session-digest tag:
-    # compact_session once stored the digest as a plain note whose only marker
+    # The former compact_session tool stored the digest as a plain note whose only marker
     # was a non-empty session_id, so it never matched the tagged query above and
     # fell silently into the knowledge bucket while the contentless auto marker
     # took the digest slot, which reads exactly like lost memory. A note that
@@ -499,6 +499,18 @@ def resume_summary(repo_root, session_id: str = "", task: str = "") -> dict:
     return summary
 
 
+def _digest_tags(caller_tags: str) -> str:
+    """Tags for a session digest. Always carries 'session-digest' so resume's
+    digest bucket finds it, appending the caller's topics rather than letting
+    them replace the marker. A digest tagged with only the caller's topics used
+    to land under knowledge, and the agent reported its digest missing."""
+    caller = (caller_tags or "").strip()
+    final = caller or "compaction"
+    if "session-digest" not in final:
+        final = f"{final},session-digest"
+    return final
+
+
 def register(mcp) -> None:
     """Register the session continuity tools."""
     import cgh.server as _srv
@@ -506,11 +518,18 @@ def register(mcp) -> None:
 
     @mcp.tool()
     @_logged_tool
-    def checkpoint(session_id: str, digest: str, title: str = "") -> str:
+    def checkpoint(
+        session_id: str,
+        digest: str,
+        title: str = "",
+        tags: str = "",
+        file_refs: str = "",
+    ) -> str:
         """
         Save where the work stands BEFORE a context clear or compaction:
         decisions, state, open threads, next step. resume() reloads it. A later
-        checkpoint with the same session_id replaces the earlier one.
+        checkpoint with the same session_id replaces the earlier one. tags and
+        file_refs are comma-separated.
         """
         from cgh.state.call_log import knowledge_list, knowledge_record
 
@@ -521,7 +540,8 @@ def register(mcp) -> None:
             title=title or f"Session digest {session_id}",
             body=digest,
             kind="note",
-            tags="compaction,session-digest",
+            tags=_digest_tags(tags),
+            file_refs=file_refs,
             session_id=session_id,
             repo_root=_srv._root,
             supersedes=previous[0]["id"] if previous else 0,

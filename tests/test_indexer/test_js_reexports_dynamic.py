@@ -110,7 +110,7 @@ def _tools() -> dict:
 
 
 def _imports(root: Path, rel: str) -> list[tuple[str, str, str]]:
-    out = json.loads(_tools()["imports_of"](rel))
+    out = json.loads(_tools()["file_summary"](rel, imports=True))
     return sorted(
         (str(Path(i["module"]).relative_to(root)), i["symbol"], i["kind"])
         for i in out["imports"]
@@ -118,9 +118,13 @@ def _imports(root: Path, rel: str) -> list[tuple[str, str, str]]:
 
 
 def _impacted(root: Path, rel: str, depth: int) -> dict[str, str]:
-    out = json.loads(_tools()["impact_of"](rel, max_depth=depth))
-    assert out["direction"] == "importers"
-    return {str(Path(r["node"]).relative_to(root)): r["via"] for r in out["impacted"]}
+    from cgh.analysis.impact import reverse_import_bfs
+
+    via: dict[str, str] = {}
+    reverse_import_bfs(
+        get_connection(root), [str(root / rel)], max_depth=depth, via=via
+    )
+    return {str(Path(f).relative_to(root)): kind for f, kind in via.items()}
 
 
 def test_reexports_are_import_edges_marked_reexport(repo):

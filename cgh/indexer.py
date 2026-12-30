@@ -704,7 +704,7 @@ def _resolve_calls_precise(
             dropped += 1
     if dropped and repo_root is not None:
         # An incomplete call graph served as authoritative is worse than
-        # a noisy log line: downstream tools (find_callers, impact_of,
+        # a noisy log line: downstream tools (find_callers, tests_for,
         # dead code) trust these edges.
         from cgh.state.activity import log as _act_log
 

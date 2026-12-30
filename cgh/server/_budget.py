@@ -82,26 +82,6 @@ def _trim(
     return dropped
 
 
-def fit_tokens(payload: dict[str, Any], keys: list[str], max_tokens: int) -> int:
-    """Trim ``payload[k]`` for ``k`` in ``keys`` until the payload fits
-    ``max_tokens`` (approximate). Items go from the end of the longest
-    array first. Sets ``truncated`` and ``dropped`` when anything went;
-    returns the number of items dropped. ``max_tokens`` <= 0 is no budget."""
-    if max_tokens <= 0:
-        return 0
-    dropped = _trim(
-        payload,
-        lambda: _top_lists(payload, keys),
-        max_tokens * CHARS_PER_TOKEN,
-        _size,
-        lambda item: _item_cost(item, 4),
-    )
-    if dropped:
-        payload["truncated"] = True
-        payload["dropped"] = (payload.get("dropped") or 0) + dropped
-    return dropped
-
-
 def dumps_answer(payload: Any, default: Callable[[Any], Any] | None = None) -> str:
     """The JSON text every tool answers with: no indentation, no space after
     the separators, non-ASCII text as is. Clients parse it the same, and an
@@ -212,7 +192,6 @@ TOOL_CAPS: dict[str, ToolCap] = {
     "doc_outline": ToolCap(
         hint="search_docs(query) finds one section; file_at_ref reads a line range."
     ),
-    "doc_refs": ToolCap(hint="Use a more specific symbol name."),
     "domain_map": ToolCap(hint="Lower limit_per_role or use a more specific keyword."),
     "endpoints": ToolCap(hint="Filter with path_pattern or method."),
     "find_callees": ToolCap(hint="Lower max_depth."),
@@ -223,21 +202,11 @@ TOOL_CAPS: dict[str, ToolCap] = {
         max_bytes=FILE_SUMMARY_MAX_BYTES,
         hint="symbol_lookup(name) for one symbol, or Read a line range.",
     ),
-    "find_dead_code": ToolCap(hint="Scope it with file_path (a file or a directory)."),
     "findings": ToolCap(
         hint="Filter with file_path, key_prefix or severity, or lower limit."
     ),
     "fts_search": ToolCap(hint="Lower limit or filter with kind."),
-    "hotspots": ToolCap(hint="Lower limit."),
-    "impact_of": ToolCap(
-        hint=(
-            "Lower max_depth, keep one area with focus, or pass max_tokens "
-            "for an explicit budget."
-        )
-    ),
     "impact_report": ToolCap(hint="Pass fewer changed_files per call."),
-    "import_cycles": ToolCap(hint="Lower limit."),
-    "imports_of": ToolCap(hint="subgraph(file_path, max_tokens=...) sets a budget."),
     "indexed_files": ToolCap(hint="Filter with pattern or path, or lower limit."),
     "knowledge_list": ToolCap(
         hint=(
@@ -247,10 +216,8 @@ TOOL_CAPS: dict[str, ToolCap] = {
     ),
     "knowledge_search": ToolCap(hint="Lower limit or filter with kind."),
     "knowledge_terms": ToolCap(hint="Raise min_count."),
-    "memory_list": ToolCap(hint="Filter with kind, or use memory_search(query)."),
     "memory_search": ToolCap(hint="Lower limit or filter with kind."),
     "packages": ToolCap(hint="Filter with name, or lower limit."),
-    "path_between": ToolCap(hint="Pick closer endpoints."),
     # pattern_search fits its own answer to this ceiling, `more` and
     # `top_dirs` included; this entry only catches what a wrapper adds after.
     "pattern_search": ToolCap(
@@ -258,8 +225,6 @@ TOOL_CAPS: dict[str, ToolCap] = {
         hint="Narrow the pattern, pass a glob, or use count_only=True.",
         keys=("files",),
     ),
-    "plan_list": ToolCap(hint="Lower limit or pass agent_only, or use plan_search."),
-    "plan_search": ToolCap(hint="Lower limit."),
     "pr_overlap": ToolCap(hint="Lower limit."),
     "rationale": ToolCap(hint="Filter with target or tag, or lower limit."),
     "resume": ToolCap(
@@ -273,16 +238,12 @@ TOOL_CAPS: dict[str, ToolCap] = {
         ),
     ),
     "search_docs": ToolCap(hint="Lower limit or use a more specific query."),
-    "search_fetched": ToolCap(hint="Lower limit."),
     "shared_types": ToolCap(hint="Filter with name, or lower limit."),
-    "subgraph": ToolCap(hint="Lower depth, or pass max_tokens for an explicit budget."),
     "symbol_lookup": ToolCap(hint="Filter with role or layer."),
     "tests_for": ToolCap(hint="Ask for a symbol instead of a whole file."),
-    "untested": ToolCap(hint="Filter with role or layer."),
     "visualize_graph": ToolCap(
         hint="Lower max_nodes, or pass file_path or symbol_name."
     ),
-    "who_knows": ToolCap(hint="Ask for one file."),
 }
 
 # Arguments through which a caller sets its own size budget. When one is
@@ -371,6 +332,9 @@ def cap_tool_answer(tool: str, result: Any, kwargs: dict[str, Any]) -> Any:
     if any(kwargs.get(arg) for arg in SIZE_ARGS):
         return result
     spec = TOOL_CAPS.get(tool, ToolCap())
+    if tool == "file_summary" and kwargs.get("imports"):
+        # The import list was asked for on its own: it gets the usual room.
+        spec = ToolCap(hint=spec.hint)
     if wire_bytes(result) <= spec.max_bytes:
         return result
     hint = (

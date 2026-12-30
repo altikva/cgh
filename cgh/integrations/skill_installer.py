@@ -77,7 +77,7 @@ than reading.
 - **Known-preference territory** (commit style, naming, workflow):
   1. `memory_search(query, kind="feedback")` BEFORE asking the user
 - **User hints at a past plan** (*"the refactor we planned"*):
-  1. `plan_search(query)`
+  1. `context_for_task(task)`, it lists the matching plan files
 - **Problem that might have been solved before**:
   1. `knowledge_search(query)`, notes saved in earlier sessions (not the
      code: for code use the tools above)
@@ -126,19 +126,15 @@ same `pattern_search`. What changes is the response shape:
   know which working tree to pass to `Read`, child symbols live under
   the child's path, not the parent's.
 - **Cross-repo edges are NOT inferred**. `find_callers("foo")` in
-  subrepo A won't list callers from subrepo B. `subgraph` import edges
-  stop at repo boundaries. Treat each scope as an independent island.
+  subrepo A won't list callers from subrepo B, and import edges stop at
+  repo boundaries. Treat each scope as an independent island.
   When tracing a call chain across repos, run the tool once per scope
   (the federation already does this, but interpret results accordingly).
-- **`find_dead_code` is per-scope**. A symbol marked dead in scope X may
-  actually be called from scope Y. The response has an explicit `note`
-  field reminding you. Never delete based on a single-scope dead verdict
-  in a federated workspace.
 - **Partial results**: if a child DB is locked (its own owner is
   reindexing) or schema-mismatched, the response has `partial: true` and
   `warnings: [{scope, error}]`. Results are useful but incomplete for
   that scope. Re-query in a moment if you need full coverage.
-- **NOT federated**: `knowledge_*`, `memory_*`, `plan_*`. Each project
+- **NOT federated**: `knowledge_*` and `memory_*`. Each project
   keeps its own. `knowledge_search` from the parent only sees the
   parent's stored entries, to learn from a child's knowledge, you'd
   need to switch context to that child or import explicitly.
@@ -157,7 +153,7 @@ shrinks and reload it after.
   1. Proactively call `knowledge_record(title, body, kind, tags)` for
      every non-trivial insight, decision, or pattern learned this session
      that is NOT already captured. Better to over-record than to lose.
-  2. Call `compact_session(session_id, title, digest, tags)` to persist
+  2. Call `checkpoint(session_id, digest, title, tags)` to persist
      a structured summary of the full session into knowledge.
   3. These survive compaction, raw conversation context does not.
 
@@ -180,7 +176,7 @@ shrinks and reload it after.
      from its next step; `resume(section="digests")` has the full checkpoint.
   2. Otherwise: `knowledge_list(limit=20)` for recent learnings,
      `knowledge_search(query)` for the current task, `memory_search(query)`
-     for preferences and feedback, `plan_search(query)` for an active plan.
+     for preferences and feedback, `context_for_task(task)` for an active plan.
   3. This is CRITICAL: without this step you restart from zero. With it,
      you resume with full cross-session continuity.
 

@@ -107,7 +107,7 @@ So cgh makes finding code cheaper and quicker, and with the full ticket setup a 
 |------|-------------|----------|
 | Find where `process_data` is defined | Read 3-5 files (~2,000 tokens) | `symbol_lookup` (< 50 tokens) |
 | Find all callers of `save_record` | Read every candidate file | `find_callers` (< 50 tokens) |
-| Understand blast radius of `utils.py` | Read imports manually | `subgraph` (< 100 tokens) |
+| Understand blast radius of `utils.py` | Read imports manually | `file_summary` lists its importers (2 KB at most) |
 | Find docs about reconciliation | Read all `.md` files | `search_docs` (< 50 tokens) |
 | Build context for a task | 5-10 file reads (~5,000 tokens) | `context_for_task` (< 200 tokens) |
 

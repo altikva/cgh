@@ -17,7 +17,7 @@
 #              it (read with git, never checked out). At query
 #              time: the reference edges seen as callers / callees, and the
 #              block-precise blast radius of a change, for find_callers,
-#              find_callees, impact_of and cgh impact.
+#              find_callees and cgh impact.
 
 from __future__ import annotations
 

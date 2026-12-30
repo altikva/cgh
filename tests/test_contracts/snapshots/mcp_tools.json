@@ -31,10 +31,6 @@
     },
     "required": []
   },
-  "call_stats": {
-    "properties": {},
-    "required": []
-  },
   "check_action": {
     "properties": {
       "action": {
@@ -54,7 +50,15 @@
       "digest": {
         "type": "string"
       },
+      "file_refs": {
+        "default": "",
+        "type": "string"
+      },
       "session_id": {
+        "type": "string"
+      },
+      "tags": {
+        "default": "",
         "type": "string"
       },
       "title": {
@@ -83,32 +87,6 @@
       }
     },
     "required": []
-  },
-  "compact_session": {
-    "properties": {
-      "digest": {
-        "type": "string"
-      },
-      "file_refs": {
-        "default": "",
-        "type": "string"
-      },
-      "session_id": {
-        "type": "string"
-      },
-      "tags": {
-        "default": "",
-        "type": "string"
-      },
-      "title": {
-        "type": "string"
-      }
-    },
-    "required": [
-      "digest",
-      "session_id",
-      "title"
-    ]
   },
   "context_for_task": {
     "properties": {
@@ -164,16 +142,6 @@
       "file_path"
     ]
   },
-  "doc_refs": {
-    "properties": {
-      "symbol_name": {
-        "type": "string"
-      }
-    },
-    "required": [
-      "symbol_name"
-    ]
-  },
   "domain_map": {
     "properties": {
       "keyword": {
@@ -204,24 +172,6 @@
       }
     },
     "required": []
-  },
-  "fetch_and_index": {
-    "properties": {
-      "force": {
-        "default": false,
-        "type": "boolean"
-      },
-      "ttl_hours": {
-        "default": 24.0,
-        "type": "number"
-      },
-      "url": {
-        "type": "string"
-      }
-    },
-    "required": [
-      "url"
-    ]
   },
   "file_at_ref": {
     "properties": {
@@ -257,6 +207,10 @@
     "properties": {
       "file_path": {
         "type": "string"
+      },
+      "imports": {
+        "default": false,
+        "type": "boolean"
       }
     },
     "required": [
@@ -291,19 +245,6 @@
       "fn_name"
     ]
   },
-  "find_dead_code": {
-    "properties": {
-      "file_path": {
-        "default": "",
-        "type": "string"
-      },
-      "include_private": {
-        "default": false,
-        "type": "boolean"
-      }
-    },
-    "required": []
-  },
   "findings": {
     "properties": {
       "file_path": {
@@ -325,20 +266,6 @@
     },
     "required": []
   },
-  "force_index": {
-    "properties": {
-      "confirmed": {
-        "default": false,
-        "type": "boolean"
-      },
-      "paths": {
-        "type": "array[string]"
-      }
-    },
-    "required": [
-      "paths"
-    ]
-  },
   "fts_search": {
     "properties": {
       "kind": {
@@ -357,41 +284,6 @@
       "query"
     ]
   },
-  "graph_stats": {
-    "properties": {},
-    "required": []
-  },
-  "hotspots": {
-    "properties": {
-      "limit": {
-        "default": 20,
-        "type": "integer"
-      }
-    },
-    "required": []
-  },
-  "impact_of": {
-    "properties": {
-      "focus": {
-        "default": "",
-        "type": "string"
-      },
-      "max_depth": {
-        "default": 3,
-        "type": "integer"
-      },
-      "max_tokens": {
-        "default": 0,
-        "type": "integer"
-      },
-      "symbol_or_file": {
-        "type": "string"
-      }
-    },
-    "required": [
-      "symbol_or_file"
-    ]
-  },
   "impact_report": {
     "properties": {
       "changed_files": {
@@ -402,33 +294,10 @@
       "changed_files"
     ]
   },
-  "import_cycles": {
-    "properties": {
-      "limit": {
-        "default": 50,
-        "type": "integer"
-      }
-    },
-    "required": []
-  },
-  "imports_of": {
-    "properties": {
-      "file_path": {
-        "type": "string"
-      }
-    },
-    "required": [
-      "file_path"
-    ]
-  },
   "incremental_reindex": {
-    "properties": {},
-    "required": []
-  },
-  "index_changed_files": {
     "properties": {
       "since": {
-        "default": "HEAD~1",
+        "default": "",
         "type": "string"
       }
     },
@@ -450,24 +319,6 @@
       }
     },
     "required": []
-  },
-  "knowledge_diagnose": {
-    "properties": {
-      "limit": {
-        "default": 8,
-        "type": "integer"
-      },
-      "namespace": {
-        "default": "",
-        "type": "string"
-      },
-      "symptom": {
-        "type": "string"
-      }
-    },
-    "required": [
-      "symptom"
-    ]
   },
   "knowledge_forget": {
     "properties": {
@@ -656,6 +507,7 @@
         "type": "string"
       },
       "query": {
+        "default": "",
         "type": "string"
       },
       "scope": {
@@ -667,9 +519,7 @@
         "type": "string"
       }
     },
-    "required": [
-      "query"
-    ]
+    "required": []
   },
   "knowledge_terms": {
     "properties": {
@@ -684,19 +534,6 @@
     "properties": {},
     "required": []
   },
-  "memory_list": {
-    "properties": {
-      "kind": {
-        "default": "",
-        "type": "string"
-      }
-    },
-    "required": []
-  },
-  "memory_rescan": {
-    "properties": {},
-    "required": []
-  },
   "memory_search": {
     "properties": {
       "kind": {
@@ -708,12 +545,11 @@
         "type": "integer"
       },
       "query": {
+        "default": "",
         "type": "string"
       }
     },
-    "required": [
-      "query"
-    ]
+    "required": []
   },
   "packages": {
     "properties": {
@@ -731,24 +567,6 @@
       }
     },
     "required": []
-  },
-  "path_between": {
-    "properties": {
-      "dst": {
-        "type": "string"
-      },
-      "edge": {
-        "default": "CALLS",
-        "type": "string"
-      },
-      "src": {
-        "type": "string"
-      }
-    },
-    "required": [
-      "dst",
-      "src"
-    ]
   },
   "pattern_search": {
     "properties": {
@@ -790,37 +608,6 @@
     },
     "required": [
       "pattern"
-    ]
-  },
-  "plan_list": {
-    "properties": {
-      "agent_only": {
-        "default": false,
-        "type": "boolean"
-      },
-      "limit": {
-        "default": 50,
-        "type": "integer"
-      }
-    },
-    "required": []
-  },
-  "plan_rescan": {
-    "properties": {},
-    "required": []
-  },
-  "plan_search": {
-    "properties": {
-      "limit": {
-        "default": 10,
-        "type": "integer"
-      },
-      "query": {
-        "type": "string"
-      }
-    },
-    "required": [
-      "query"
     ]
   },
   "pr_overlap": {
@@ -931,20 +718,6 @@
       "query"
     ]
   },
-  "search_fetched": {
-    "properties": {
-      "limit": {
-        "default": 10,
-        "type": "integer"
-      },
-      "query": {
-        "type": "string"
-      }
-    },
-    "required": [
-      "query"
-    ]
-  },
   "search_symbols": {
     "properties": {
       "format": {
@@ -1024,24 +797,6 @@
     },
     "required": []
   },
-  "subgraph": {
-    "properties": {
-      "depth": {
-        "default": 1,
-        "type": "integer"
-      },
-      "file_path": {
-        "type": "string"
-      },
-      "max_tokens": {
-        "default": 0,
-        "type": "integer"
-      }
-    },
-    "required": [
-      "file_path"
-    ]
-  },
   "symbol_lookup": {
     "properties": {
       "format": {
@@ -1074,19 +829,6 @@
       "symbol_or_file"
     ]
   },
-  "untested": {
-    "properties": {
-      "layer": {
-        "default": "",
-        "type": "string"
-      },
-      "role": {
-        "default": "",
-        "type": "string"
-      }
-    },
-    "required": []
-  },
   "visualize_graph": {
     "properties": {
       "file_path": {
@@ -1111,15 +853,5 @@
       }
     },
     "required": []
-  },
-  "who_knows": {
-    "properties": {
-      "file_path": {
-        "type": "string"
-      }
-    },
-    "required": [
-      "file_path"
-    ]
   }
 }

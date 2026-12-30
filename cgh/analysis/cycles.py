@@ -7,7 +7,7 @@
 # Description: Import cycles in the File->File IMPORTS graph. tarjan_scc
 #              finds strongly connected components iteratively (no
 #              recursion limit on big graphs); find_import_cycles keeps the
-#              ones that are real cycles. Shared by the import_cycles MCP
+#              ones that are real cycles. Used by the architecture
 #              tool and the architecture report.
 
 from __future__ import annotations

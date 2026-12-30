@@ -228,7 +228,7 @@ class TestLifecycleHooks:
         )
         cmd_hook_resume_header(Namespace())
         out = capsys.readouterr().out
-        assert "compact_session" in out and "NO" in out
+        assert "checkpoint" in out and "NO" in out
 
         # Record a real model-written digest for session "sc"
         knowledge_record(
@@ -246,7 +246,7 @@ class TestLifecycleHooks:
         )
         cmd_hook_resume_header(Namespace())
         out = capsys.readouterr().out
-        assert "compact_session" not in out
+        assert "NO " not in out
 
 
 class TestHookSpecs:

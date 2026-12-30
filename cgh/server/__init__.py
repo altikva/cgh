@@ -104,23 +104,14 @@ _GRAPH_TOOLS = frozenset(
         "architecture_report",
         "communities",
         "context_for_task",
-        "doc_refs",
         "domain_map",
         "endpoints",
         "file_summary",
         "find_callees",
         "find_callers",
-        "find_dead_code",
-        "hotspots",
-        "impact_of",
-        "import_cycles",
-        "imports_of",
-        "path_between",
         "search_symbols",
-        "subgraph",
         "symbol_lookup",
         "tests_for",
-        "untested",
     }
 )
 
@@ -163,18 +154,14 @@ _FEDERATED_TOOLS = frozenset(
         "architecture_report",
         "communities",
         "doc_outline",
-        "doc_refs",
         "domain_map",
         "endpoints",
         "find_callees",
         "find_callers",
-        "find_dead_code",
         "fts_search",
-        "imports_of",
         "pattern_search",
         "search_docs",
         "search_symbols",
-        "subgraph",
         "symbol_lookup",
     }
 )
@@ -386,7 +373,7 @@ mcp = FastMCP(
 # _meta key is Claude-Code-specific and ignored by other clients (no-op), and
 # this wraps the registration decorator so every core tool is marked in one
 # place, from the same CORE_TOOLS that [tools] expose = "core" uses.
-from cgh.core.tool_exposure import CORE_TOOLS as _CORE_TOOLS
+from cgh.core.tool_exposure import CORE_TOOLS, LOADED_ON_DEMAND
 
 _orig_tool = mcp.tool
 
@@ -394,7 +381,7 @@ _orig_tool = mcp.tool
 def _tool_marking_core(name_or_fn=None, **kwargs):
     def _mark(fn):
         name = kwargs.get("name") or getattr(fn, "__name__", None)
-        if name in _CORE_TOOLS:
+        if name in CORE_TOOLS - LOADED_ON_DEMAND:
             kwargs["meta"] = {
                 **(kwargs.get("meta") or {}),
                 "anthropic/alwaysLoad": True,
@@ -418,9 +405,7 @@ mcp.tool = _tool_marking_core
 from cgh.server.tools_arch import register as _register_arch
 from cgh.server.tools_decision import register as _register_decision
 from cgh.server.tools_docs import register as _register_docs
-from cgh.server.tools_fetch import register as _register_fetch
 from cgh.server.tools_findings import register as _register_findings
-from cgh.server.tools_history import register as _register_history
 from cgh.server.tools_index import register as _register_index
 from cgh.server.tools_insight import register as _register_insight
 from cgh.server.tools_knowledge import (
@@ -428,7 +413,6 @@ from cgh.server.tools_knowledge import (
 )
 from cgh.server.tools_memory import register as _register_memory
 from cgh.server.tools_meta import register as _register_meta
-from cgh.server.tools_plans import register as _register_plans
 from cgh.server.tools_prs import register as _register_prs
 from cgh.server.tools_query import register as _register_query
 from cgh.server.tools_session import register as _register_session
@@ -438,20 +422,17 @@ from cgh.server.tools_viz import register as _register_viz
 # architecture_overview / _report, domain_map, communities, endpoints: FIRST
 _register_arch(mcp)
 _register_query(mcp)
-_register_insight(mcp)  # file_summary, impact_of, path_between, import_cycles
-_register_tests(mcp)  # tests_for, impact_report, untested
+_register_insight(mcp)  # file_summary, shared_types
+_register_tests(mcp)  # tests_for, impact_report
 _register_prs(mcp)  # pr_overlap
 _register_docs(mcp)
 _register_index(mcp)
 _register_viz(mcp)
 _register_meta(mcp)
 _register_memory(mcp)
-_register_plans(mcp)
 _register_knowledge(mcp)
 _register_decision(mcp)  # check_action, decide
-_register_history(mcp)  # hotspots, who_knows
 _register_findings(mcp)  # scanner findings (pii, secrets, summaries, ...)
-_register_fetch(mcp)  # fetch_and_index, search_fetched
 _register_session(mcp)  # checkpoint / resume session continuity
 
 # [tools] expose: narrows the tools/list response only. tools/call does not

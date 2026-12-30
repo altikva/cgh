@@ -4,12 +4,20 @@
 # __copyright__ = "Copyright 2026 ALTIKVA."
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
-# Description: MCP meta tools: fts_search, dead_code, context_for_task, call_stats.
+# Description: MCP meta tools: fts_search, semantic_search, context_for_task,
+#              session_reset.
 
 from __future__ import annotations
 
 from cgh.core.utils import short_path as _short_path
 from cgh.server._budget import dumps_answer
+
+# Said when context_for_task left out what this session was already given.
+# Without it the agent sees a thin answer and cannot tell why.
+_HIDDEN_HINT = (
+    "Already given earlier in this session. New task, or you no longer have "
+    "them: session_reset(session_id), then ask again."
+)
 
 
 def register(mcp) -> None:
@@ -162,84 +170,6 @@ def register(mcp) -> None:
 
     @mcp.tool()
     @_logged_tool
-    def find_dead_code(
-        file_path: str = "",
-        include_private: bool = False,
-    ) -> str:
-        """
-        Find potentially unused functions, classes, and Terraform resources.
-        A symbol is flagged when no CALLS / INHERITS / TF_DEPENDS edge points
-        to it and it is not a known entry-point name.
-
-        FEDERATION CAVEAT: results are computed per scope (parent + each
-        subrepo). A symbol "dead" in subrepo X may actually be called from
-        the parent or another subrepo, we don't infer cross-repo edges.
-        Treat the results as a per-scope candidate list, not a hard verdict.
-        """
-        from cgh.analysis.dead_code import find_dead_code as _find_dead
-        from cgh.analysis.federation import for_each_child_graphdb
-
-        all_dead: list[dict] = []
-        warnings: list[dict] = []
-
-        try:
-            parent = _find_dead(
-                _get_conn(),
-                include_private=include_private,
-                file_filter=file_path if file_path else None,
-            )
-            for d in parent:
-                all_dead.append(
-                    {
-                        "scope": "parent",
-                        "kind": d.kind,
-                        "name": d.name,
-                        "file": d.file_path,
-                        "lines": f"{d.start_line}-{d.end_line}",
-                        "reason": d.reason,
-                    }
-                )
-        except Exception as exc:
-            warnings.append(
-                {"scope": "parent", "error": f"{type(exc).__name__}: {exc}"}
-            )
-
-        if _srv._root is not None:
-            for scoped in for_each_child_graphdb(
-                _srv._root,
-                lambda c, _r: _find_dead(
-                    c,
-                    include_private=include_private,
-                    file_filter=file_path if file_path else None,
-                ),
-            ):
-                if scoped.error:
-                    warnings.append({"scope": scoped.scope, "error": scoped.error})
-                    continue
-                for d in scoped.payload or []:
-                    all_dead.append(
-                        {
-                            "scope": scoped.scope,
-                            "kind": d.kind,
-                            "name": d.name,
-                            "file": d.file_path,
-                            "lines": f"{d.start_line}-{d.end_line}",
-                            "reason": d.reason,
-                        }
-                    )
-
-        out: dict = {
-            "dead_symbols": all_dead,
-            "count": len(all_dead),
-            "note": "per-scope analysis, a symbol may be live via cross-repo callers",
-        }
-        if warnings:
-            out["partial"] = True
-            out["warnings"] = warnings
-        return dumps_answer(out)
-
-    @mcp.tool()
-    @_logged_tool
     def context_for_task(
         task: str,
         max_nodes: int = 10,
@@ -276,8 +206,8 @@ def register(mcp) -> None:
         files (at most 3), `related` the next five, and `next` the one call
         or ranged Read to make next. Matching memory, plans and knowledge
         entries come as one-line pointers (a title, plus the plan file or
-        the knowledge id): memory_search, plan_search or knowledge_search
-        brings their text. In a federated workspace the subrepos are
+        the knowledge id): memory_search, knowledge_search or a Read of
+        the plan brings their text. In a federated workspace the subrepos are
         searched too: their symbols show their scope, and their files read
         `<scope>:<path>`, the path relative to that subrepo's root. When the
         served functions and classes carry rationale comments (WHY:, NOTE:,
@@ -298,6 +228,7 @@ def register(mcp) -> None:
         warnings = _federate_nodes(ctx, task, max_nodes)
 
         # Session-scoped dedup
+        hidden = 0
         if session_id and not include_shown:
             from cgh.state.activity import log as _activity_log
 
@@ -310,7 +241,7 @@ def register(mcp) -> None:
             all_entities = served_nodes + served_mem + served_plans + served_know
 
             unseen = set(filter_unseen(session_id, all_entities, repo_root=_srv._root))
-            before = len(ctx.nodes) + len(ctx.memory_docs) + len(ctx.plan_docs)
+            before = len(all_entities)
 
             ctx.nodes = [
                 n
@@ -331,12 +262,13 @@ def register(mcp) -> None:
                 + len(ctx.plan_docs)
                 + len(ctx.knowledge_docs)
             )
-            if before != after:
+            hidden = before - after
+            if hidden:
                 try:
                     _activity_log(
                         _srv._root,
                         "session_dedup",
-                        f"{session_id} hid {before - after}",
+                        f"{session_id} hid {hidden}",
                     )
                 except Exception:
                     pass
@@ -364,6 +296,9 @@ def register(mcp) -> None:
                 record_mentions(session_id, now_served, repo_root=_srv._root)
 
         payload = _context_payload(ctx, session_id, subsystem, task)
+        if hidden:
+            payload["hidden"] = hidden
+            payload["hidden_hint"] = _HIDDEN_HINT
         if warnings:
             payload["partial"] = True
             payload["warnings"] = warnings
@@ -477,6 +412,7 @@ def register(mcp) -> None:
 
         # Room for the truncated, dropped and hint keys added when cut.
         budget = CONTEXT_MAX_BYTES - len(TOOL_CAPS["context_for_task"].hint) - 80
+        budget -= len(_HIDDEN_HINT) + 40 if session_id else 0
         dropped = 0
         while answer_bytes(_context_payload(ctx, session_id, subsystem, task)) > budget:
             for attr, floor in _CONTEXT_TRIM:
@@ -536,24 +472,11 @@ def register(mcp) -> None:
     @_logged_tool
     def session_reset(session_id: str) -> str:
         """
-        Clear the dedup cache for a session, subsequent `context_for_task`
-        calls with this session_id will be allowed to re-surface previously
-        shown entities. Useful at the start of a new task within the same
-        client session.
+        Let context_for_task show again what it already gave this session. Call
+        it when you start another task, or when an answer says `hidden` and you
+        no longer have those entries. cgh does it itself after a compaction.
         """
         from cgh.state.call_log import clear_session
 
         removed = clear_session(session_id, repo_root=_srv._root)
         return dumps_answer({"session_id": session_id, "cleared": removed})
-
-    @mcp.tool()
-    @_logged_tool
-    def call_stats() -> str:
-        """
-        Show cgh usage statistics: total calls, per-tool breakdown,
-        latency percentiles, error rate, and recent calls.
-        """
-        from cgh.state.call_log import get_stats
-
-        stats = get_stats(_srv._root)
-        return dumps_answer(stats)

@@ -433,7 +433,7 @@ class CghConfig:
     # as "[section] key" labels for the deprecation notice.
     dead_keys: list[str] = field(default_factory=list)
 
-    # Network fetch (fetch_and_index): off unless set to true. Private
+    # Network fetch (`cgh fetch`): off unless set to true. Private
     # and loopback hosts are refused regardless (SSRF), and every fetch
     # is audited.
     allow_fetch: bool = False
@@ -731,7 +731,7 @@ ignore_dirs = [
 ignore_patterns = ["*.min.js", "*.bundle.js", "*.map"]
 # Skip files larger than this (KB)
 max_file_size_kb = 500
-# Let fetch_and_index (MCP) and `cgh fetch` reach the network. Off by
+# Let `cgh fetch` reach the network. Off by
 # default; private and loopback hosts stay refused and every fetch is
 # logged. cgh does not restrict what your agent reads: use the agent's
 # own permission rules for that.
@@ -813,7 +813,7 @@ reindex_on_start = true
 # tool. A hidden tool stays callable by name, but an agent only calls what
 # it sees listed.
 # expose = "auto"
-# extra = ["find_callees", "impact_of"]
+# extra = ["find_callees", "impact_report"]
 
 [hooks]
 # Before a Bash command runs, the Claude Code hook checks it against the rule

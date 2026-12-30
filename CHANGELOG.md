@@ -100,6 +100,22 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   Off, answers are unchanged. See "Search by meaning" in docs/MEMORY.md.
 
 ### Fixed
+- **The JavaScript and TypeScript graph matches the compiler's far more often.**
+  Four causes: `require()` was ignored, so a CommonJS repo had no import edge at
+  all; `res.send = function () {}` was not a function, so a lookup of `send`
+  found nothing; a `tsconfig.json` path such as `"@vue/*": ["./packages/*/src"]`
+  did not resolve; and a call to a name the file neither defines nor imports
+  (`test`, `emit`, a parameter) was linked to any function of that name. Nuxt
+  projects and `auto-imports.d.ts` keep that last link, since names are imported
+  for them. Existing indexes are parsed again once.
+- **Go calls link to the right package and type.** A Go call was linked to every
+  function of that name in the repo. The parser now records the package a call
+  names, or the type of its receiver when the file declares it (parameters,
+  locals, struct fields, type switches), and a name is looked up in that package
+  only. Checked against the Go compiler on hugo, 90% of the call edges are right,
+  up from 12%, and 94% of the real calls are found, down from 96%. Imports
+  resolve when `go.mod` sits below the repo root, and across modules joined by
+  `go.work` or a local `replace`. Struct embedding is recorded as a base.
 - **`knowledge_search` without a question no longer says that nothing is
   recorded.** It points to `knowledge_list` (#683).
 - **Claude Code sees every cgh tool again.** `[tools] expose = "auto"` lists the

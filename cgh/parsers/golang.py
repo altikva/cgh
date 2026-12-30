@@ -16,7 +16,7 @@ import tree_sitter_go as tsg
 from tree_sitter import Language, Node, Parser
 
 from . import register_parser
-from .base import BaseParser, ClassDef, FileIndex, ImportRef, SymbolDef
+from .base import BaseParser, CallRef, ClassDef, FileIndex, ImportRef, SymbolDef
 
 GO_LANGUAGE = Language(tsg.language())
 _parser = Parser(GO_LANGUAGE)
@@ -36,29 +36,334 @@ def _strip_quotes(s: str) -> str:
     return s.strip().strip("\"'`")
 
 
-def _collect_calls(node: Node, src: bytes) -> list[str]:
-    """Walk a Go function body, return called function names (deduped)."""
-    calls: list[str] = []
-    visited: set[int] = set()
+_BLOCKS = frozenset(
+    {
+        *("block", "func_literal", "if_statement", "for_statement"),
+        *("expression_case", "default_case", "type_case", "communication_case"),
+        *("expression_switch_statement", "type_switch_statement"),
+    }
+)
+_VERSION = re.compile(r"v\d+")
 
-    def walk(n: Node) -> None:
-        if id(n) in visited:
+# A type as the resolver needs it: "T" for a type of this package, "pkg.T" for
+# one of an imported package, "" when unknown. A leading "[]" marks a slice,
+# array, map or channel of that type.
+_ELEM = "[]"
+# The type of a value that has no method of the repo: a string, a func...
+_BUILTIN = "!"
+_BUILTIN_TYPES = frozenset(
+    {
+        *("string", "bool", "byte", "rune", "error", "any", "uintptr"),
+        *("int", "int8", "int16", "int32", "int64", "float32", "float64"),
+        *("uint", "uint8", "uint16", "uint32", "uint64"),
+        *("complex64", "complex128"),
+    }
+)
+
+
+def _type_name(node: Node | None, src: bytes) -> str:
+    if node is None:
+        return ""
+    kind = node.type
+    if kind == "type_identifier":
+        name = _ident(node, src)
+        return _BUILTIN if name in _BUILTIN_TYPES else name
+    if kind == "qualified_type":
+        return _ident(node, src)
+    if kind == "generic_type":
+        return _type_name(node.child_by_field_name("type"), src)
+    if kind in ("pointer_type", "parenthesized_type"):
+        return _type_name(node.named_child(0), src)
+    if kind in ("slice_type", "array_type", "implicit_length_array_type"):
+        return _ELEM + _type_name(node.child_by_field_name("element"), src)
+    if kind in ("map_type", "channel_type"):
+        return _ELEM + _type_name(node.child_by_field_name("value"), src)
+    if kind in ("function_type", "interface_type", "struct_type"):
+        return _BUILTIN if kind == "function_type" else ""
+    return ""
+
+
+def _import_name(module: str) -> str:
+    """The name a package is used by when the import gives none: the last part
+    of its path, without a major version and the usual go- prefix."""
+    parts = module.split("/")
+    if len(parts) > 1 and _VERSION.fullmatch(parts[-1]):
+        parts.pop()
+    name = re.sub(r"\.v\d+$", "", parts[-1])
+    return name.removeprefix("go-").removesuffix("-go").removesuffix(".go")
+
+
+class _GoFile:
+    """What the declarations of one file say about types."""
+
+    def __init__(self, root: Node, src: bytes, imports: dict[str, str]) -> None:
+        self.src = src
+        self.imports = imports
+        self.fields: dict[tuple[str, str], str] = {}
+        self.results: dict[str, list[str]] = {}
+        self.vars: dict[str, str] = {}
+        for node in root.children:
+            if node.type == "type_declaration":
+                for spec in node.children:
+                    body = spec.child_by_field_name("type")
+                    if body is not None and body.type == "struct_type":
+                        self._struct(
+                            _ident(spec.child_by_field_name("name"), src), body
+                        )
+            elif node.type in ("function_declaration", "method_declaration"):
+                self._results(node)
+        for node in root.children:
+            if node.type == "var_declaration":
+                _Scope(self, self.vars).walk(node)
+
+    def _struct(self, name: str, body: Node) -> None:
+        for field in _descend(body, "field_declaration", stop="struct_type"):
+            ftype = _type_name(field.child_by_field_name("type"), self.src)
+            names = field.children_by_field_name("name")
+            for n in names:
+                self.fields[(name, _ident(n, self.src))] = ftype
+            if not names and ftype:
+                self.fields[(name, ftype.rsplit(".", 1)[-1])] = ftype
+
+    def _results(self, node: Node) -> None:
+        name = _ident(node.child_by_field_name("name"), self.src)
+        recv = _receiver_type(node, self.src)
+        out: list[str] = []
+        result = node.child_by_field_name("result")
+        if result is not None and result.type == "parameter_list":
+            for p in result.named_children:
+                if p.type == "parameter_declaration":
+                    count = len(p.children_by_field_name("name")) or 1
+                    out += [_type_name(p.child_by_field_name("type"), self.src)] * count
+        elif result is not None:
+            out = [_type_name(result, self.src)]
+        self.results[f"{recv}.{name}" if recv else name] = out
+
+
+def _descend(node: Node, kind: str, stop: str) -> list[Node]:
+    """The nodes of ``kind`` under ``node``, not looking inside a ``stop``."""
+    out = []
+    for child in node.children:
+        if child.type == kind:
+            out.append(child)
+        elif child.type != stop:
+            out += _descend(child, kind, stop)
+    return out
+
+
+def _receiver_type(method: Node, src: bytes) -> str | None:
+    """The base type name of a method's receiver:
+    ``func (g *Greeter) Hello()`` and ``func (l *List[T]) Len()`` give
+    ``Greeter`` and ``List``."""
+    recv = method.child_by_field_name("receiver")
+    for child in recv.children if recv is not None else ():
+        if child.type == "parameter_declaration":
+            return _type_name(child.child_by_field_name("type"), src) or None
+    return None
+
+
+class _Scope:
+    """Walk a function body in order, keeping the type of each variable in
+    scope, and record the calls it makes."""
+
+    def __init__(self, file: _GoFile, names: dict[str, str]) -> None:
+        self.file = file
+        self.src = file.src
+        self.names = names
+        self.refs: dict[tuple[str, ...], CallRef] = {}
+
+    # -- types of expressions -------------------------------------------------
+
+    def types(self, node: Node, count: int = 1) -> list[str]:
+        """The types of the ``count`` values an expression gives."""
+        if node.type == "call_expression":
+            out = self._call_types(node)
+        elif node.type == "type_assertion_expression":
+            out = [_type_name(node.child_by_field_name("type"), self.src), _BUILTIN]
+        else:
+            out = [self.type(node), _BUILTIN]
+        return (out + [""] * count)[:count]
+
+    def type(self, node: Node | None) -> str:
+        if node is None:
+            return ""
+        kind = node.type
+        if kind == "identifier":
+            name = _ident(node, self.src)
+            return self.names.get(name, self.file.vars.get(name, ""))
+        if kind in ("composite_literal", "type_conversion_expression"):
+            return _type_name(node.child_by_field_name("type"), self.src)
+        if kind in ("unary_expression", "parenthesized_expression"):
+            operand = node.child_by_field_name("operand") or node.named_child(0)
+            op = node.child_by_field_name("operator")
+            found = self.type(operand)
+            if op is not None and op.type == "<-":
+                return found[len(_ELEM) :] if found.startswith(_ELEM) else ""
+            return found
+        if kind == "selector_expression":
+            owner = self.type(node.child_by_field_name("operand"))
+            name = _ident(node.child_by_field_name("field"), self.src)
+            return self.file.fields.get((owner, name), "")
+        if kind == "index_expression":
+            found = self.type(node.child_by_field_name("operand"))
+            return found[len(_ELEM) :] if found.startswith(_ELEM) else ""
+        if kind == "slice_expression":
+            return self.type(node.child_by_field_name("operand"))
+        if kind in ("call_expression", "type_assertion_expression"):
+            return self.types(node)[0]
+        if kind == "func_literal" or kind.endswith("_literal"):
+            return _BUILTIN
+        return ""
+
+    def _call_types(self, node: Node) -> list[str]:
+        fn = node.child_by_field_name("function")
+        if fn is None:
+            return []
+        if fn.type == "identifier":
+            name = _ident(fn, self.src)
+            if name in ("new", "make"):
+                args = node.child_by_field_name("arguments")
+                return [_type_name(args.named_child(0) if args else None, self.src)]
+            if name in self.names:
+                return []
+            return self.file.results.get(name, [])
+        if fn.type == "selector_expression":
+            owner = self.type(fn.child_by_field_name("operand"))
+            name = _ident(fn.child_by_field_name("field"), self.src)
+            return self.file.results.get(f"{owner}.{name}", []) if owner else []
+        return []
+
+    # -- statements -----------------------------------------------------------
+
+    def declare(self, params: Node | None) -> None:
+        for p in params.named_children if params is not None else ():
+            ptype = _type_name(p.child_by_field_name("type"), self.src)
+            if p.type == "variadic_parameter_declaration":
+                ptype = _ELEM + ptype
+            for name in p.children_by_field_name("name"):
+                self.names[_ident(name, self.src)] = ptype
+
+    def walk(self, node: Node) -> None:
+        kind = node.type
+        if kind in _BLOCKS:
+            outer = self.names
+            self.names = dict(outer)
+            if kind == "func_literal":
+                self.declare(node.child_by_field_name("parameters"))
+                self.declare(_params(node.child_by_field_name("result")))
+            elif kind == "type_switch_statement":
+                alias = node.child_by_field_name("alias")
+                for name in alias.named_children if alias is not None else ():
+                    self.names[_SWITCH] = _ident(name, self.src)
+            elif kind == "type_case" and _SWITCH in self.names:
+                cases = node.children_by_field_name("type")
+                one = _type_name(cases[0], self.src) if len(cases) == 1 else ""
+                self.names[self.names[_SWITCH]] = one
+            self._children(node)
+            self.names = outer
             return
-        visited.add(id(n))
-        if n.type == "call_expression":
-            fn = n.child_by_field_name("function")
-            if fn:
-                name = _ident(fn, src)
-                # `pkg.Func` or `obj.Method` -> last segment
-                if "." in name:
-                    name = name.split(".")[-1]
-                if re.match(r"^\w+$", name, re.UNICODE):
-                    calls.append(name)
-        for child in n.children:
-            walk(child)
+        self._children(node)
+        if kind == "call_expression":
+            self._call(node)
+        elif kind in ("short_var_declaration", "range_clause"):
+            left = node.child_by_field_name("left")
+            right = node.child_by_field_name("right")
+            if left is None or right is None:
+                return
+            names = [n for n in left.children if n.is_named]
+            if kind == "range_clause":
+                found = self.type(right)
+                elem = found[len(_ELEM) :] if found.startswith(_ELEM) else ""
+                self._assign(names, ["", elem])
+            else:
+                self._assign(names, self._values(right, len(names)))
+        elif kind == "var_spec":
+            names = node.children_by_field_name("name")
+            declared = node.child_by_field_name("type")
+            value = node.child_by_field_name("value")
+            if declared is not None:
+                self._assign(names, [_type_name(declared, self.src)] * len(names))
+            elif value is not None:
+                self._assign(names, self._values(value, len(names)))
 
-    walk(node)
-    return list(dict.fromkeys(calls))
+    def _children(self, node: Node) -> None:
+        for child in node.children:
+            self.walk(child)
+
+    def _values(self, right: Node, count: int) -> list[str]:
+        values = [n for n in right.children if n.is_named]
+        if len(values) == 1:
+            return self.types(values[0], count)
+        return [self.type(v) for v in values]
+
+    def _assign(self, names: list[Node], types: list[str]) -> None:
+        for name, found in zip(names, types, strict=False):
+            if name.type == "identifier":
+                self.names[_ident(name, self.src)] = found
+
+    # -- calls ----------------------------------------------------------------
+
+    def _record(self, name: str, receiver: str = "", module: str = "") -> None:
+        symbol = receiver.removesuffix("()") if receiver.endswith("()") else ""
+        ref = CallRef(name, receiver, module, symbol if module else "")
+        self.refs.setdefault((name, receiver, module), ref)
+
+    def _call(self, node: Node) -> None:
+        fn = node.child_by_field_name("function")
+        while fn is not None and fn.type == "parenthesized_expression":
+            fn = fn.named_child(0)
+        if fn is not None and fn.type == "index_expression":
+            fn = fn.child_by_field_name("operand")  # F[int](x)
+        if fn is None:
+            return
+        if fn.type == "identifier":
+            name = _ident(fn, self.src)
+            if name not in self.names and name not in self.file.vars:
+                self._record(name)
+            return
+        if fn.type != "selector_expression":
+            return
+        name = _ident(fn.child_by_field_name("field"), self.src)
+        operand = fn.child_by_field_name("operand")
+        if operand.type == "identifier":
+            pkg = _ident(operand, self.src)
+            if pkg not in self.names and pkg not in self.file.vars:
+                module = self.file.imports.get(pkg)
+                if module:
+                    self._record(name, pkg, module)
+                    return
+        found = self.type(operand)
+        if found.startswith((_BUILTIN, _ELEM)):
+            return
+        if not found:
+            self._record(name, "?")
+            return
+        pkg, dot, cls = found.rpartition(".")
+        if not dot:
+            self._record(name, f"{cls}()")
+        elif pkg in self.file.imports:
+            self._record(name, f"{cls}()", self.file.imports[pkg])
+
+
+_SWITCH = "<switch>"
+
+
+def _params(node: Node | None) -> Node | None:
+    return node if node is not None and node.type == "parameter_list" else None
+
+
+def _calls(fn_node: Node, file: _GoFile) -> list[CallRef]:
+    """The calls of a function or method, each with the package or the type
+    it is made on when the file says so."""
+    body = fn_node.child_by_field_name("body")
+    if body is None:
+        return []
+    scope = _Scope(file, {})
+    scope.declare(fn_node.child_by_field_name("receiver"))
+    scope.declare(fn_node.child_by_field_name("parameters"))
+    scope.declare(_params(fn_node.child_by_field_name("result")))
+    scope.walk(body)
+    return list(scope.refs.values())
 
 
 @register_parser(".go")
@@ -83,8 +388,7 @@ class GoParser(BaseParser):
         def _emit_function(fn_node: Node, receiver: str | None) -> None:
             name_node = fn_node.child_by_field_name("name")
             name = _ident(name_node, src) if name_node else "?"
-            body_node = fn_node.child_by_field_name("body")
-            calls = _collect_calls(body_node, src) if body_node else []
+            refs = _calls(fn_node, file)
             fn_id = (
                 f"{path_str}::{receiver}.{name}" if receiver else f"{path_str}::{name}"
             )
@@ -97,29 +401,11 @@ class GoParser(BaseParser):
                     end_line=fn_node.end_point[0] + 1,
                     docstring="",
                     class_name=receiver,
-                    calls=calls,
+                    calls=list(dict.fromkeys(r.name for r in refs)),
+                    call_refs=refs,
                     kind="method" if receiver else "function",
                 )
             )
-
-        def _receiver_type(method_node: Node) -> str | None:
-            """Pull the receiver's base type name out of a method_declaration.
-
-            ``func (g *Greeter) Hello() ...`` -> ``Greeter``.
-            """
-            recv = method_node.child_by_field_name("receiver")
-            if not recv:
-                return None
-            for child in recv.children:
-                if child.type == "parameter_declaration":
-                    t = child.child_by_field_name("type")
-                    if not t:
-                        continue
-                    if t.type == "pointer_type":
-                        inner = t.child(1)
-                        return _ident(inner, src) if inner else None
-                    return _ident(t, src)
-            return None
 
         def _emit_type_decl(type_spec: Node) -> None:
             name_node = type_spec.child_by_field_name("name")
@@ -128,6 +414,15 @@ class GoParser(BaseParser):
             kind = "struct"
             if kind_node and kind_node.type == "interface_type":
                 kind = "interface"
+            bases: list[str] = []
+            if kind_node is not None and kind_node.type == "struct_type":
+                for f in _descend(kind_node, "field_declaration", stop="struct_type"):
+                    if not f.children_by_field_name("name"):
+                        bases.append(_type_name(f.child_by_field_name("type"), src))
+            elif kind == "interface":
+                for e in kind_node.named_children:
+                    if e.type == "type_elem" and e.named_child_count == 1:
+                        bases.append(_type_name(e.named_child(0), src))
             index.classes.append(
                 ClassDef(
                     id=f"{path_str}::{name}",
@@ -136,34 +431,27 @@ class GoParser(BaseParser):
                     start_line=type_spec.start_point[0] + 1,
                     end_line=type_spec.end_point[0] + 1,
                     docstring="",
-                    bases=[],
+                    bases=[b for b in bases if b and b != _BUILTIN],
                     kind=kind,
                 )
             )
 
-        for node in root.children:
-            if node.type == "import_declaration":
-                for child in node.children:
-                    if child.type == "import_spec_list":
-                        for spec in child.children:
-                            if spec.type == "import_spec":
-                                path_node = spec.child_by_field_name("path")
-                                if path_node:
-                                    mod = _strip_quotes(_text(path_node, src))
-                                    if mod:
-                                        index.imports.append(
-                                            ImportRef(source_module=mod, symbols=[])
-                                        )
-                    elif child.type == "import_spec":
-                        path_node = child.child_by_field_name("path")
-                        if path_node:
-                            mod = _strip_quotes(_text(path_node, src))
-                            if mod:
-                                index.imports.append(
-                                    ImportRef(source_module=mod, symbols=[])
-                                )
+        imports: dict[str, str] = {}
+        for decl in root.children:
+            if decl.type != "import_declaration":
+                continue
+            for spec in _descend(decl, "import_spec", stop="import_spec"):
+                path_node = spec.child_by_field_name("path")
+                mod = _strip_quotes(_text(path_node, src)) if path_node else ""
+                if mod:
+                    index.imports.append(ImportRef(source_module=mod, symbols=[]))
+                    alias = spec.child_by_field_name("name")
+                    name = _ident(alias, src) if alias else _import_name(mod)
+                    imports[name] = mod
+        file = _GoFile(root, src, imports)
 
-            elif node.type == "type_declaration":
+        for node in root.children:
+            if node.type == "type_declaration":
                 for child in node.children:
                     if child.type == "type_spec":
                         _emit_type_decl(child)
@@ -172,6 +460,6 @@ class GoParser(BaseParser):
                 _emit_function(node, None)
 
             elif node.type == "method_declaration":
-                _emit_function(node, _receiver_type(node))
+                _emit_function(node, _receiver_type(node, src))
 
         return index

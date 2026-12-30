@@ -369,6 +369,59 @@ def _requires(root: Node, src: bytes) -> tuple[list[ImportRef], Bindings]:
     return refs, bindings
 
 
+def _exported_value(statement: Node, src: bytes) -> Node | None:
+    """The value of ``module.exports = <value>`` (or ``exports = module.exports
+    = <value>``) and of ``export default <value>``."""
+    if statement.type == "export_statement":
+        if not any(c.type == "default" for c in statement.children):
+            return None
+        return statement.child_by_field_name("value") or statement.child_by_field_name(
+            "declaration"
+        )
+    if statement.type != "expression_statement" or not statement.named_children:
+        return None
+    node, found = statement.named_children[0], False
+    while node is not None and node.type == "assignment_expression":
+        left = node.child_by_field_name("left")
+        found = found or (left is not None and _text(left, src) == "module.exports")
+        node = node.child_by_field_name("right")
+    return node if found else None
+
+
+def module_export(path: str) -> tuple[str, str]:
+    """(module, name) of what a file exports as itself: ("", "f") for a
+    function of the file, ("./m", "") when it is what ``./m`` exports, and
+    ("", "") for anything else."""
+    src = Path(path).read_bytes()
+    if b"module.exports" not in src and b"export default" not in src:
+        return "", ""
+    parser = _tsx_parser if path.lower().endswith((".tsx", ".jsx")) else _ts_parser
+    root = parser.parse(src).root_node
+    value = None
+    for statement in root.children:
+        value = _exported_value(statement, src) or value
+    if value is None:
+        return "", ""
+    if value.type in _FUNCTION_NODES:
+        name = _fn_name(value, src)
+        return "", "" if name == "<anonymous>" else name
+    if module := _required_module(value, src):
+        return module, ""
+    if value.type != "identifier":
+        return "", ""
+    name = _ident(value, src)
+    bindings = _requires(root, src)[1]
+    for statement in root.children:
+        if statement.type == "import_statement":
+            source = statement.child_by_field_name("source")
+            module = _text(source, src).strip("\"'") if source else ""
+            bindings.update(_import_bindings(statement, module, src))
+    module, symbol = bindings.get(name, ("", ""))
+    if not module:
+        return "", name
+    return (module, "") if symbol in ("", "default") else ("", "")
+
+
 def _type_decl(node: Node, src: bytes, path_str: str) -> ClassDef | None:
     """A TypeScript ``interface`` or object ``type`` alias as a ClassDef
     (kind "interface" / "type"), so shapes are found by name like classes.

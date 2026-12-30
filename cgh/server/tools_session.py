@@ -245,6 +245,7 @@ def _collect_sections(
     if scope == "all" and repo_root is not None:
         from cgh.analysis.federation import resolve_children
         from cgh.state.call_log import knowledge_search_ro
+        from cgh.state.knowledge_recall import recorded_at
 
         federated: list[dict] = []
         for child in resolve_children(repo_root):
@@ -252,6 +253,8 @@ def _collect_sections(
                 state_dir_for(child) / "call_log.db", task or "", limit=5
             ):
                 row["scope"] = child.name
+                row["recorded"] = recorded_at(row)
+                row.pop("origin_ts", None)
                 federated.append(row)
         sections.append(("federated_knowledge", federated))
 
@@ -427,6 +430,7 @@ def resume_summary(repo_root, session_id: str = "", task: str = "") -> dict:
         knowledge_list,
         knowledge_search,
     )
+    from cgh.state.knowledge_recall import recorded_at
 
     instructions = knowledge_list(
         kind="standing_instruction", limit=20, repo_root=repo_root
@@ -443,6 +447,15 @@ def resume_summary(repo_root, session_id: str = "", task: str = "") -> dict:
         }
         if session_id:
             last["own"] = (d.get("session_id") or "") == session_id
+        # A short digest saved last must not hide a fuller one before it.
+        earlier = [
+            {"id": e["id"], "recorded": recorded_at(e)}
+            for e in digests[1:]
+            if last["session_id"] and e.get("session_id") == last["session_id"]
+        ]
+        if earlier:
+            last["earlier_digests"] = earlier
+            last["read_earlier"] = "knowledge_list(entry_id=<id>)"
 
     dead_ends = [
         _clip(item.get("title") or item.get("file") or "", 100)
@@ -511,6 +524,38 @@ def _digest_tags(caller_tags: str) -> str:
     return final
 
 
+def save_digest(
+    root,
+    session_id: str,
+    digest: str,
+    title: str = "",
+    tags: str = "",
+    file_refs: str = "",
+    replace: bool = True,
+) -> int:
+    """Store a session digest and return its id. ``replace`` retires the last
+    digest of the same session."""
+    from cgh.state.call_log import knowledge_list, knowledge_record
+
+    previous = (
+        knowledge_list(
+            tag="session-digest", session_id=session_id, limit=1, repo_root=root
+        )
+        if replace
+        else []
+    )
+    return knowledge_record(
+        title=title or f"Session digest {session_id}",
+        body=digest,
+        kind="note",
+        tags=_digest_tags(tags),
+        file_refs=file_refs,
+        session_id=session_id,
+        repo_root=root,
+        supersedes=previous[0]["id"] if previous else 0,
+    )
+
+
 def register(mcp) -> None:
     """Register the session continuity tools."""
     import cgh.server as _srv
@@ -531,21 +576,7 @@ def register(mcp) -> None:
         checkpoint with the same session_id replaces the earlier one. tags and
         file_refs are comma-separated.
         """
-        from cgh.state.call_log import knowledge_list, knowledge_record
-
-        previous = knowledge_list(
-            tag="session-digest", session_id=session_id, limit=1, repo_root=_srv._root
-        )
-        entry_id = knowledge_record(
-            title=title or f"Session digest {session_id}",
-            body=digest,
-            kind="note",
-            tags=_digest_tags(tags),
-            file_refs=file_refs,
-            session_id=session_id,
-            repo_root=_srv._root,
-            supersedes=previous[0]["id"] if previous else 0,
-        )
+        entry_id = save_digest(_srv._root, session_id, digest, title, tags, file_refs)
         return dumps_answer({"id": entry_id, "session_id": session_id})
 
     @mcp.tool()
@@ -562,9 +593,10 @@ def register(mcp) -> None:
         """
         Call once at session start or after a context clear. Returns the standing
         instructions (follow them; read in full any marked clipped before
-        acting), the last session's goal and next step, and known dead ends (do
-        not retry them). Pass session_id to get your own checkpoint first, and
-        task to list matching notes.
+        acting), the last session's goal and next step (continue from it only
+        when `own` is true), and known dead ends (do not retry them). Pass
+        session_id to get your own checkpoint first, and task to list matching
+        notes.
 
         detail=True returns everything, capped at budget_kb. section= returns
         one part: instructions, digests, dead_ends, knowledge, plans, summaries

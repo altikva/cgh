@@ -144,12 +144,12 @@ def resolve_expose(expose: str, client_name: str | None = None) -> str:
     search, which keeps the core set loaded via anthropic/alwaysLoad and
     defers the rest; for any other client it lists only the core set, since
     those clients ignore alwaysLoad and would otherwise see the whole tail.
-    Claude Code is the tool-search client today, matched on its reported
-    client name. ``all`` and ``core`` pass through unchanged.
+    Claude Code is the tool-search client today, matched on its exact name:
+    other Claude clients report others. ``all`` and ``core`` pass unchanged.
     """
     if expose != "auto":
         return expose
-    if client_name and "claude" in client_name.lower():
+    if (client_name or "").strip().lower() == "claude-code":
         return "all"
     return "core"
 

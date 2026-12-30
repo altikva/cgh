@@ -179,7 +179,12 @@ HELPERS = "function one() {}\nfunction two() {}\nfunction run() { format(); }\n"
         f"module.exports = {NAMED};\n",
         f"const o = {{ print: {NAMED} }};\n",
         f"const print = {NAMED};\n",
+        f"let print = {NAMED};\n",
+        f"var print = {NAMED};\n",
         f"on({NAMED});\n",
+        f"exports.format = ({NAMED});\n",
+        f"exports.format = async {NAMED};\n",
+        "exports.format = function* format() { two(); };\n",
     ],
 )
 @pytest.mark.parametrize("declared_first", [True, False])
@@ -209,9 +214,16 @@ def test_a_named_expression_alone_keeps_its_id(tmp_path, alone):
     assert calls("a.js::run") == {"a.js::format"}
 
 
-@pytest.mark.parametrize("binding", ["const format = ", "let format;\nformat = "])
-def test_a_variable_of_the_same_name_declares_the_function(tmp_path, binding):
-    other = "const o = { format: function () { one(); } };\n"
-    calls, _ = _index(tmp_path, {"a.js": f"{HELPERS}{binding}{NAMED};\n{other}"})
+@pytest.mark.parametrize(
+    "binding",
+    ["const format = ", "let format = ", "var format = ", "let format;\nformat = "],
+)
+@pytest.mark.parametrize("bound_first", [True, False])
+def test_a_variable_of_the_same_name_declares_the_function(
+    tmp_path, binding, bound_first
+):
+    parts = [f"{binding}{NAMED};\n", "on(function format() { one(); });\n"]
+    text = HELPERS + "".join(parts if bound_first else parts[::-1])
+    calls, _ = _index(tmp_path, {"a.js": text})
     assert len(_formats(tmp_path)) == 1
     assert calls("a.js::format") == {"a.js::two"}

@@ -32,45 +32,52 @@ that connects:
 
 ## Search by meaning
 
-`knowledge_search` matches words. It can also compare meanings, with the neural
-embedder of `cgh semantic`, and merge both rankings. This is **off by default**:
-no similarity threshold has been measured on the model yet.
+`knowledge_search` matches words. It can also add the notes closest in meaning,
+so a question worded otherwise than the note, or asked in another language,
+still finds it. This is **off by default**: the model takes about 640 MB of
+memory in the server.
 
-To try it, install the `neural` extra, have the model cached on the machine
-(cgh never downloads it for a knowledge search), and give the server a
-threshold: `CGH_KNOWLEDGE_SEMANTIC=0.7`. `CGH_KNOWLEDGE_SEMANTIC=off` turns it
-off, whatever the default becomes. With it off, or without a cached model, the
-answers are exactly those of the word search.
+To turn it on:
+
+1. Install the `neural` extra: `pip install 'cgh[neural]'`.
+2. Download the model once (about 250 MB). cgh never does it by itself:
+   `python -c "from fastembed import TextEmbedding; TextEmbedding('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2')"`.
+   It goes to `FASTEMBED_CACHE_PATH`, by default a folder in the system's
+   temporary directory, which the system may empty. Set the variable to a
+   lasting folder, for the download and for the server.
+3. Give the server `CGH_KNOWLEDGE_SEMANTIC=on`, or your own similarity threshold
+   between 0 and 1. `on` means 0.4.
+
+Without a cached model, the answers are exactly those of the word search. Your
+notes and questions never leave the machine.
 
 When it is on:
 
+- Word hits keep their rank and their number. Up to three notes come after them,
+  with `match: "meaning"` and a `low` confidence.
+- A dead end, a corrected or a superseded entry is never added.
 - Only this repo's notes, only in the `knowledge_search` tool. Shared and
   federated stores, `resume`, `decide`, `check_action` and the `cgh` commands
   keep matching words.
-- Both rankings are merged by reciprocal rank, then outcomes and age apply on
-  top. A dead end or a corrected entry is never brought or lifted by its
-  meaning, and a superseded entry never comes back.
-- A hit that is there, or graded higher, because of its meaning carries
-  `match: "meaning"`; the three closest count as `medium` confidence.
+- The model reads 128 tokens, so a long note is cut in pieces and its best piece
+  counts.
 - Vectors are computed at search time and kept in the `knowledge_vec` table of
-  `.cgh/call_log.db`, redone when a note's text or the model changes.
-- A search waits two seconds for the model at most, then answers by words.
-  Notes are encoded in small batches and each batch is kept, so a large store
-  catches up over a few searches. Meaning is used only once every note searched
-  has a vector: a half-encoded store would favour the notes already done.
-- The model is `bge-small-en-v1.5`, trained on English: expect little from it on
-  French.
+  `.cgh/call_log.db`, redone when a note's text or the model changes. A search
+  waits two seconds at most, then answers by words, and a large store catches up
+  over a few searches.
 
-The model cache is `FASTEMBED_CACHE_PATH`, by default a folder in the system's
-temporary directory, which the system may empty. The search then goes back to
-words.
+Measured with fastembed 0.10.0 on 92 invented notes. Right note found, out of 80
+questions that do not reuse the note's words:
 
-To measure it on the invented question set, from a checkout:
+| Half | Words | Words and meaning | Off-topic questions answered by meaning |
+|---|---|---|---|
+| to choose the threshold | 21 | 45 | 2 of 20 |
+| kept aside, to judge it | 23 | 48 | 2 of 20 |
+
+About one added note in four is the right one on the half kept aside, and French
+questions on English notes gain the least (2 of 20). It says nothing of your own
+notes. A search takes about 13 ms more. To run it again, from a checkout:
 `HF_HUB_OFFLINE=1 uv run --extra neural python tests/test_state/measure_knowledge_recall.py`.
-It chooses a threshold on one half of the set and judges it on the other: more
-English questions found than by words, not one French question fewer in total,
-and at most 2 of the 20 off-topic questions answered by meaning. It prints the
-counts per family and names every question lost, even when the totals pass.
 
 ## Shared knowledge across the fleet
 

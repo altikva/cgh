@@ -51,20 +51,10 @@ from a future data-collection project. The same set re-validates the neural
 embedder against FTS5; if neural does not clearly win there, the 90 MB
 dependency is itself up for review.
 
-## Note, 2026-12-27: the knowledge store
+## Note, 2026-12-30: the knowledge store
 
-This record is about searching code. The knowledge store later got its own
-merge of word and meaning rankings, which this gate would also call hybrid. It
-ships off by default: it has no `call_log` evaluation set, only 280 invented
-questions (240 with an answer, 40 without), and no measure on the model yet. It
-is turned on by default only if a measure shows more English questions finding
-their note in the top five and not one French question fewer in total. The gate
-above still holds for code search.
-
-## Consequences
-
-- The retrieval chantier is done for now; the moat is the graph
-  (find_callers, impact_report, dead-code, federation), and the maintainer's
-  time is protected for it.
-- The roadmap item reads "decided with evidence", not "incomplete".
-- The decision is reversible the day the eval set lands.
+This record is about searching code. The knowledge store can now add notes close
+in meaning after its word hits, off by default. The two rankings are not merged:
+a first attempt that merged them lost French questions the words had answered
+(issue 547). It met a rule written before the measure, on invented questions.
+The gate above still holds for code search.

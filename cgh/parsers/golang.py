@@ -196,9 +196,16 @@ class GoFile:
         self.results[name] = out
 
 
+# The last file GoParser read: its declarations are asked for right after.
+_last_parsed: GoFile | None = None
+
+
 def go_declarations(path: str) -> GoFile:
     """The declarations of a Go file, its function bodies left aside."""
     src = Path(path).read_bytes()
+    last = _last_parsed
+    if last is not None and last.src == src:
+        return last
     return GoFile(_parser.parse(src).root_node, src)
 
 
@@ -544,7 +551,8 @@ class GoParser(BaseParser):
                 )
             )
 
-        file = GoFile(root, src)
+        global _last_parsed
+        file = _last_parsed = GoFile(root, src)
         index.imports += [ImportRef(source_module=m, symbols=[]) for m in file.modules]
 
         for node in root.children:

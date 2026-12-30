@@ -273,13 +273,18 @@ def _reexport(node: Node, src: bytes) -> ImportRef | None:
     return ImportRef(source_module=module, symbols=symbols, kind=IMPORT_REEXPORT)
 
 
+# `import(`, with what may stand between the two.
+_DYNAMIC_IMPORT = re.compile(rb"\bimport\s*(?:\(|/[/*])")
+
+
 def _dynamic_imports(root: Node, src: bytes) -> list[ImportRef]:
     """Every ``import('<literal>')`` in the file, wherever it sits (module
     level or inside a function body). A specifier built at run time (a
     template string, a variable) names no module the indexer can resolve
     and is skipped."""
     out: list[ImportRef] = []
-    stack = [root]
+    # Most files have none: a look at the text spares a walk of the tree.
+    stack = [root] if _DYNAMIC_IMPORT.search(src) else []
     while stack:
         node = stack.pop()
         if node.type == "call_expression":
@@ -340,7 +345,7 @@ def _requires(root: Node, src: bytes) -> tuple[list[ImportRef], Bindings]:
     ``import()``, and is marked the same way."""
     refs: list[ImportRef] = []
     bindings: Bindings = {}
-    stack = [(root, False)]
+    stack = [(root, False)] if b"require" in src else []
     while stack:
         node, inside = stack.pop()
         module = _required_module(node, src)

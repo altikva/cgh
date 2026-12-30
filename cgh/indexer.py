@@ -485,7 +485,7 @@ def _resolve_inbound_calls(
     calls on ``classes`` (the classes the file defines now or defined
     before) and on their subclasses are resolved again too.
     """
-    from cgh.analysis.call_rules import Site, needs_imports, real, subclasses
+    from cgh.analysis.call_rules import subclasses
 
     names = {fn.name for fn in functions} | set(old_names)
     if classes:
@@ -496,6 +496,21 @@ def _resolve_inbound_calls(
     rows = conn.call_sites_into(sorted(names), sorted(ids), file_path)
     if not rows:
         return
+    _link_rows(conn, rows, ids, root, replace=file_path)
+
+
+def _link_rows(
+    conn: GraphDB,
+    rows: list[tuple[str, ...]],
+    ids: set[str],
+    root: Path | None,
+    replace: str | None,
+) -> None:
+    """Link recorded call sites (call_sites_into rows): by the rules, or to
+    their exact target when it is one of ``ids``. ``replace``: see
+    _link_call_sites."""
+    from cgh.analysis.call_rules import Site, needs_imports, real
+
     exact = [(r[0], r[3]) for r in rows if r[3] and r[3] in ids]
     sites = [Site(r[0], r[1], r[2], r[4], r[5], r[6]) for r in rows if not r[3]]
     callers = sorted({s.file_path for s in sites if needs_imports(s.kind)})
@@ -503,14 +518,45 @@ def _resolve_inbound_calls(
     for src, dst in conn.name_refs_from(CALLS_IMPORT, callers) if callers else ():
         imported.setdefault(src, set()).add(real(dst))
     _link_call_sites(
-        conn,
-        sites,
-        root,
-        {k: frozenset(v) for k, v in imported.items()},
-        replace=file_path,
+        conn, sites, root, {k: frozenset(v) for k, v in imported.items()}, replace
     )
     if exact:
         conn.ensure_edges("CALLS", exact)
+
+
+# True during a first build: the calls are linked at its end.
+_CALLS_WAIT: ContextVar[bool] = ContextVar("calls_wait", default=False)
+# Function names linked in one round at the end of a first build.
+_NAMES_PER_ROUND = 2000
+
+
+@contextmanager
+def _calls_linked_once(root: Path, first: bool) -> Iterator[None]:
+    """With ``first``, link the calls when every file is in the graph, instead
+    of trying those to a name again each time a file defines it. Only for a
+    first_build: killed halfway it keeps nothing, so no file can be left
+    recorded as done without its calls."""
+    if not first:
+        yield
+        return
+    token = _CALLS_WAIT.set(True)
+    try:
+        yield
+    finally:
+        _CALLS_WAIT.reset(token)
+        _link_all_calls(get_connection(root), root)
+
+
+def _link_all_calls(conn: GraphDB, root: Path) -> None:
+    ids_of: dict[str, list[str]] = {}
+    for fn in conn.find_nodes("Function", return_fields=["id", "name"]):
+        ids_of.setdefault(fn["name"], []).append(fn["id"])
+    names = sorted(ids_of)
+    for start in range(0, len(names), _NAMES_PER_ROUND):
+        chunk = names[start : start + _NAMES_PER_ROUND]
+        ids = {i for name in chunk for i in ids_of[name]}
+        rows = conn.call_sites_into(chunk, sorted(ids), "")
+        _link_rows(conn, rows, ids, root, replace=None)
 
 
 # During a scan, the files that changed what they say about Go types, and None
@@ -548,10 +594,13 @@ def _go_links_once(root: Path) -> Iterator[None]:
     files. The types are read from the files on disk, so the calls the scan
     itself records are right already: only those recorded before count."""
     older = bool(get_connection(root).go_typed_site_names())
+    from cgh.imports.resolver import imports_looked_up_once
+
     changed: set[str] = set()
     token = _GO_CHANGED.set(changed)
     try:
-        yield
+        with imports_looked_up_once():
+            yield
     finally:
         _GO_CHANGED.reset(token)
     if older and changed:
@@ -1583,16 +1632,17 @@ def _index_file(
     # CALLS last: the call rules read the recorded base classes and imports.
     # Then the calls of other files to the names this file defines now or
     # defined before.
-    for rows, imported in pending_calls:
-        _resolve_calls(conn, idx, root, rows, imported)
-    _resolve_inbound_calls(
-        conn,
-        str(path),
-        idx.functions,
-        old_names,
-        root,
-        old_classes | {c.name for c in idx.classes},
-    )
+    if not _CALLS_WAIT.get():
+        for rows, imported in pending_calls:
+            _resolve_calls(conn, idx, root, rows, imported)
+        _resolve_inbound_calls(
+            conn,
+            str(path),
+            idx.functions,
+            old_names,
+            root,
+            old_classes | {c.name for c in idx.classes},
+        )
     if go_types != old_go_types:
         _go_types_changed(conn, str(path), root)
 
@@ -2575,7 +2625,11 @@ def _index_repo(
     # ------------------------------------------------------------------
     # Index loop (shared across all methods)
     # ------------------------------------------------------------------
-    with first_build(repo_root), _go_links_once(repo_root):
+    with (
+        first_build(repo_root) as first,
+        _calls_linked_once(repo_root, first),
+        _go_links_once(repo_root),
+    ):
         for full_path in parseable:
             try:
                 rel = str(full_path.relative_to(repo_root))

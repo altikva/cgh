@@ -75,6 +75,62 @@ def test_first_build_gives_the_same_graph_as_direct_writes(repo, monkeypatch):
         assert built[table], table
 
 
+@pytest.mark.parametrize("per_round", [1, 2000])
+def test_calls_linked_at_the_end_are_those_linked_file_by_file(
+    repo, monkeypatch, per_round
+):
+    """Go types, a method both files define, a JS module that is a function,
+    and a call each way between two files."""
+    sources = {
+        "go.mod": "module example.com/m\n",
+        "a/a.go": "package a\n\ntype DB struct{}\n\nfunc Open() *DB { return nil }\n\n"
+        "func (d *DB) Get() int { return 1 }\n",
+        "b/b.go": 'package b\n\nimport "example.com/m/a"\n\ntype C struct{}\n\n'
+        "func (c C) Get() int { return a.Open().Get() }\n\nfunc Use() { C{}.Get() }\n",
+        "one.js": "const two = require('./two');\nfunction ping() { two(); }\n"
+        "exports.ping = ping;\n",
+        "two.js": "function create() { require('./one').ping(); }\n"
+        "module.exports = create;\n",
+    }
+    for name, text in sources.items():
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text(text)
+    monkeypatch.setattr(indexer, "_NAMES_PER_ROUND", per_round)
+    indexer.index_repo(repo)
+    built = _dump(repo)
+    calls = " ".join(built["edge_calls"])
+    for link in ("::Use", "a.go::Open", "a.go::DB.Get", "two.js::create"):
+        assert link in calls, link
+    _wipe(repo)
+    monkeypatch.setattr(db, "first_build", lambda root: nullcontext(False))
+    indexer.index_repo(repo)
+    assert built == _dump(repo)
+
+
+def test_an_interrupted_build_links_the_calls_it_read(repo):
+    def stop(path, status, stats):
+        if path.name == "lib.py":
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        indexer.index_repo(repo, on_file=stop)
+    assert any("helper" in row and "run" in row for row in _dump(repo)["edge_calls"])
+
+
+def test_where_a_go_import_leads_is_forgotten_after_the_scan(repo):
+    from cgh.imports.resolver import imports_looked_up_once, resolve_go
+
+    (repo / "go.mod").write_text("module example.com/m\n")
+    importer = repo / "main.go"
+    package = repo / "a" / "a.go"
+    with imports_looked_up_once():
+        assert resolve_go("example.com/m/a", importer, repo) is None
+        package.parent.mkdir()
+        package.write_text("package a\n")
+        assert resolve_go("example.com/m/a", importer, repo) is None
+    assert resolve_go("example.com/m/a", importer, repo) == package.resolve()
+
+
 def test_only_an_empty_duckdb_graph_is_staged(repo, monkeypatch):
     with db.first_build(repo) as staged:
         assert staged

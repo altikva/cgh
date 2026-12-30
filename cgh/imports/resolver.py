@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 # Extensions to try when a JS/TS import has no explicit extension.
@@ -557,7 +559,39 @@ def _go_package_file(pkg_dir: Path) -> Path | None:
     return None
 
 
+# During a scan, the Go packages already looked up: (module, importer's folder,
+# root) -> file. Every file of a package imports the same few others, and the
+# files of the repo are not expected to move while it is read.
+_GO_FOUND: ContextVar[dict[tuple[str, str, str], Path | None] | None] = ContextVar(
+    "go_found", default=None
+)
+
+
+@contextmanager
+def imports_looked_up_once() -> Iterator[None]:
+    """Remember for the length of a scan where each Go import leads."""
+    token = _GO_FOUND.set({})
+    try:
+        yield
+    finally:
+        _GO_FOUND.reset(token)
+
+
 def resolve_go(source_module: str, importer_path: Path, repo_root: Path) -> Path | None:
+    """Resolve a Go import to a file of this repo; see _resolve_go."""
+    found = _GO_FOUND.get()
+    if found is None:
+        return _resolve_go(source_module, importer_path, repo_root)
+    folder = os.path.dirname(os.path.realpath(importer_path))
+    key = (source_module, folder, str(repo_root))
+    if key not in found:
+        found[key] = _resolve_go(source_module, importer_path, repo_root)
+    return found[key]
+
+
+def _resolve_go(
+    source_module: str, importer_path: Path, repo_root: Path
+) -> Path | None:
     """Resolve a Go import to a file of this repo.
 
     Only the packages of the repo's modules resolve: an import is `<module>/<dir>`,

@@ -15,6 +15,9 @@
 #                HF_HUB_OFFLINE=1 uv run --extra neural \
 #                  python tests/test_state/measure_knowledge_recall.py
 #
+#              Add a number (500, 5000) to put as many other notes in the store:
+#              more of them compete for the same places.
+#
 #              It never downloads the model. Not a test, pytest does not
 #              collect it.
 
@@ -28,10 +31,15 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
+from knowledge_eval_filler import filler
 from knowledge_eval_fresh import OFF_TOPIC, QUESTIONS
 from knowledge_eval_set import CHOOSE, JUDGE, NOTES, half
 
-from cgh.core.embedder import MULTILINGUAL_MODEL, cached_multilingual_model
+from cgh.core.embedder import (
+    MULTILINGUAL_MODEL,
+    cached_multilingual_model,
+    multilingual_model_dir,
+)
 from cgh.state import knowledge_vectors as kv
 from cgh.state.call_log import (
     _get_conn,
@@ -110,6 +118,10 @@ def report(answers: dict[str, list[Answer]], off: list[Answer]) -> float | None:
     for t in THRESHOLDS:
         s = score(answers, off, CHOOSE, t)
         print(f"  {t:.2f} {'pass' if holds(s) else '    '} {show(s)}")
+    shipped = kv.MEASURED_THRESHOLD
+    print(f"at {shipped}, the threshold of cgh, both halves:")
+    for number in (CHOOSE, JUDGE):
+        print(f"  {show(score(answers, off, number, shipped))}")
     chosen = choose(answers, off)
     if chosen is None:
         print("no threshold meets the rule on the first half: keep it off")
@@ -123,14 +135,15 @@ def report(answers: dict[str, list[Answer]], off: list[Answer]) -> float | None:
     return chosen
 
 
-def main() -> int:
+def main(others: int = 0) -> int:
     import resource  # not on Windows, where the tests still import this file
 
     if not kv.model_available():
         print(
             "No cached model. Fetch it once, on purpose, then run this again:\n"
             '  uv run --extra neural python -c "from fastembed import TextEmbedding; '
-            f"TextEmbedding('{MULTILINGUAL_MODEL}')\""
+            f"TextEmbedding('{MULTILINGUAL_MODEL}', "
+            f"cache_dir='{multilingual_model_dir()}')\""
         )
         return 2
     folder = cached_multilingual_model()
@@ -146,10 +159,14 @@ def main() -> int:
             key: knowledge_record(title, body, tags=tags, repo_root=root)
             for key, (title, tags, body) in NOTES.items()
         }
+        for title, body in filler(others):
+            knowledge_record(title, body, repo_root=root)
         os.environ[kv.ENV_VAR] = "0.01"
         start = time.perf_counter()
         kv.meaning_for("warm up", repo_root=root)
-        print(f"load and encode {len(ids)} notes: {time.perf_counter() - start:.2f} s")
+        print(
+            f"load and encode {len(ids) + others} notes: {time.perf_counter() - start:.2f} s"
+        )
         spent: list[float] = []
 
         def ask(question: str, key: str | None) -> Answer:
@@ -171,11 +188,11 @@ def main() -> int:
         print(f"memory: +{used / (1e6 if sys.platform == 'darwin' else 1e3):.0f} MB")
         sql = "SELECT SUM(LENGTH(vector)) FROM knowledge_vec"
         total = _get_conn(root).execute(sql).fetchone()[0]
-        print(f"vectors: {total / len(ids):.0f} bytes per note")
+        print(f"vectors: {total / (len(ids) + others):.0f} bytes per note")
         reset_for_tests()
     report(answers, off)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(int(sys.argv[1]) if len(sys.argv) > 1 else 0))

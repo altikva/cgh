@@ -555,6 +555,24 @@ def test_a_cached_model_is_recognised(store):
     assert core_embedder.cached_multilingual_model() == folder
 
 
+def test_the_model_folder_is_the_users_not_the_temporary_one(store, monkeypatch):
+    monkeypatch.delenv("FASTEMBED_CACHE_PATH")
+    assert core_embedder.multilingual_model_dir() == store / "home/.cgh/models"
+    monkeypatch.setenv("FASTEMBED_CACHE_PATH", str(store / "mine"))
+    assert core_embedder.multilingual_model_dir() == store / "mine"
+
+
+def test_off_does_not_look_at_the_model_folder(store, monkeypatch):
+    _seed(store)
+    before = _tool()("owner lock")
+
+    def _never():
+        raise AssertionError("looked for the model")
+
+    monkeypatch.setattr(core_embedder, "multilingual_model_dir", _never)
+    assert _tool()("owner lock") == before
+
+
 def test_the_model_is_only_read_from_disk(monkeypatch):
     calls = []
     fake = types.ModuleType("fastembed")
@@ -562,8 +580,49 @@ def test_the_model_is_only_read_from_disk(monkeypatch):
     fake.TextEmbedding = lambda name, **kwargs: calls.append((name, kwargs))
     monkeypatch.setitem(sys.modules, "fastembed", fake)
     embedder = core_embedder.MultilingualEmbedder()
-    assert calls == [(core_embedder.MULTILINGUAL_MODEL, {"local_files_only": True})]
+    where = str(core_embedder.multilingual_model_dir())
+    options = {"cache_dir": where, "local_files_only": True}
+    assert calls == [(core_embedder.MULTILINGUAL_MODEL, options)]
     assert embedder.model.endswith("@fastembed-9.9")
+
+
+# -- the size of an answer -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("drop_hits", [True, False])
+def test_added_notes_go_before_the_text_of_a_word_hit(drop_hits):
+    from cgh.server._budget import answer_bytes
+    from cgh.server.tools_knowledge import _fit_search_answer
+
+    words = [{"id": i, "title": "w", "body": "word " * 60} for i in range(3)]
+    added = [
+        {"id": 10 + i, "title": "m" * 60, "body": "near " * 60, "match": "meaning"}
+        for i in range(3)
+    ]
+    alone = json.loads(json.dumps({"hits": words}))
+    payload = json.loads(json.dumps({"hits": words + added}))
+    # Room for the word hits and the count, not for an added note.
+    _fit_search_answer(payload, drop_hits, answer_bytes(alone) + 40)
+    assert payload["hits"] == alone["hits"]
+    assert payload["meaning_dropped"] == 3
+    assert "dropped" not in payload
+
+
+def test_added_notes_lose_their_text_before_their_place():
+    from cgh.server._budget import answer_bytes
+    from cgh.server.tools_knowledge import _fit_search_answer
+
+    payload = {
+        "hits": [
+            {"id": 1, "title": "w", "body": "word " * 60},
+            {"id": 2, "title": "m", "body": "near " * 60, "match": "meaning"},
+        ]
+    }
+    _fit_search_answer(payload, True, answer_bytes(payload) - 50)
+    assert [h["id"] for h in payload["hits"]] == [1, 2]
+    assert payload["hits"][0]["body"] == "word " * 60
+    assert payload["hits"][1]["body_clipped"] and "body" not in payload["hits"][1]
+    assert "meaning_dropped" not in payload
 
 
 # -- the measurement command ------------------------------------------------------
@@ -606,6 +665,17 @@ def test_a_note_the_words_found_is_not_a_gain(monkeypatch):
     assert result.words["para_en"] == 1
     assert not any(result.gained.values())
     assert result.extras == 1
+
+
+def test_the_filler_notes_are_distinct_and_leave_the_answers_alone(monkeypatch):
+    monkeypatch.syspath_prepend(str(HERE))
+    from knowledge_eval_filler import filler
+    from knowledge_eval_set import NOTES
+
+    titles = [title for title, _ in filler(5000)]
+    assert len(set(titles)) == 5000
+    assert filler(500) == filler(5000)[:500]
+    assert not set(titles) & {title for title, _, _ in NOTES.values()}
 
 
 def test_the_fresh_questions_cover_both_halves(monkeypatch):

@@ -97,6 +97,9 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   place, and a dead end, corrected or superseded entry is never added. On 80
   invented questions kept aside, the right note was found for 48 instead of 23.
   Nothing is downloaded or sent, and the model takes about 640 MB of memory.
+  The model is read from `~/.cgh/models`. When an answer is too large, the added
+  notes go first and `meaning_dropped` counts them. On a store of 500 notes or
+  more, it also brings notes for questions that have no answer there.
   Off, answers are unchanged. See "Search by meaning" in docs/MEMORY.md.
 
 ### Fixed

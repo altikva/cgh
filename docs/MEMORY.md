@@ -40,11 +40,16 @@ memory in the server.
 To turn it on:
 
 1. Install the `neural` extra: `pip install 'cgh[neural]'`.
-2. Download the model once (about 250 MB). cgh never does it by itself:
-   `python -c "from fastembed import TextEmbedding; TextEmbedding('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2')"`.
-   It goes to `FASTEMBED_CACHE_PATH`, by default a folder in the system's
-   temporary directory, which the system may empty. Set the variable to a
-   lasting folder, for the download and for the server.
+2. Put the model in `~/.cgh/models`, once (about 250 MB). cgh never downloads it
+   by itself:
+
+   ```bash
+   python -c "import pathlib, fastembed; fastembed.TextEmbedding('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2', cache_dir=str(pathlib.Path.home() / '.cgh' / 'models'))"
+   ```
+
+   On a machine without network access, copy that folder from another one. To
+   keep it elsewhere, set `FASTEMBED_CACHE_PATH` for the server and use the same
+   path in the command.
 3. Give the server `CGH_KNOWLEDGE_SEMANTIC=on`, or your own similarity threshold
    between 0 and 1. `on` means 0.4.
 
@@ -55,6 +60,8 @@ When it is on:
 
 - Word hits keep their rank and their number. Up to three notes come after them,
   with `match: "meaning"` and a `low` confidence.
+- When the answer is too large, the notes added by meaning go before any text of
+  a word hit. `meaning_dropped` says how many were left out.
 - A dead end, a corrected or a superseded entry is never added.
 - Only this repo's notes, only in the `knowledge_search` tool. Shared and
   federated stores, `resume`, `decide`, `check_action` and the `cgh` commands
@@ -76,8 +83,25 @@ questions that do not reuse the note's words:
 
 About one added note in four is the right one on the half kept aside, and French
 questions on English notes gain the least (2 of 20). It says nothing of your own
-notes. A search takes about 13 ms more. To run it again, from a checkout:
-`HF_HUB_OFFLINE=1 uv run --extra neural python tests/test_state/measure_knowledge_recall.py`.
+notes. A search takes about 13 ms more.
+
+A larger store costs more noise. The same questions, with other invented notes
+added to the store, both halves together:
+
+| Notes in the store | Words | Words and meaning | Off-topic questions answered by meaning |
+|---|---|---|---|
+| 92 | 44 of 160 | 93 of 160 | 4 of 40 |
+| 592 | 30 of 160 | 76 of 160 | 15 of 40 |
+| 5,092 | 28 of 160 | 64 of 160 | 21 of 40 |
+
+Meaning still doubles what the words find. Past a few hundred notes it also
+answers many questions that have no answer in the store, and no threshold met
+the rule of the measure there. That is one more reason to leave it off by
+default. On a large store, try a higher threshold such as 0.46: fewer
+notes are found and fewer are wrong.
+
+To run it again, from a checkout, with a number to add other notes:
+`HF_HUB_OFFLINE=1 uv run --extra neural python tests/test_state/measure_knowledge_recall.py 500`.
 
 ## Shared knowledge across the fleet
 

@@ -36,7 +36,9 @@ def _fit_search_answer(
     target: int = SEARCH_TARGET_BYTES,
     spare_dates: bool = True,
 ) -> None:
-    """Bring a shaped knowledge_search answer near ``target`` bytes: first
+    """Bring a shaped knowledge_search answer near ``target`` bytes. The notes
+    added by meaning go first, their body heads then the notes themselves,
+    counted in ``meaning_dropped``: they never cost a word hit its text. Then
     the body heads of the briefs go, from the last one up, then (with
     ``drop_hits``, i.e. the caller kept the default limit) the last briefs,
     then the first hit's body is clipped further. The first hit always stays.
@@ -52,6 +54,18 @@ def _fit_search_answer(
     def size() -> int:
         dates = sum("recorded" in h for h in hits) if spare_dates else 0
         return answer_bytes(payload) - _DATE_BYTES * dates
+
+    added = [h for h in hits[1:] if h.get("match") == "meaning"]
+    for h in reversed(added):
+        if (answer_bytes(payload) if drop_hits else size()) <= target:
+            break
+        if h.pop("body", None):
+            h["body_clipped"] = True
+    for h in reversed(added):
+        if (answer_bytes(payload) if drop_hits else size()) <= target:
+            break
+        hits.remove(h)
+        payload["meaning_dropped"] = payload.get("meaning_dropped", 0) + 1
 
     for h in reversed(hits[1:]):
         if size() <= target:

@@ -51,6 +51,14 @@ from a future data-collection project. The same set re-validates the neural
 embedder against FTS5; if neural does not clearly win there, the 90 MB
 dependency is itself up for review.
 
+## Consequences
+
+- The retrieval chantier is done for now; the moat is the graph
+  (find_callers, impact_report, dead-code, federation), and the maintainer's
+  time is protected for it.
+- The roadmap item reads "decided with evidence", not "incomplete".
+- The decision is reversible the day the eval set lands.
+
 ## Note, 2026-12-30: the knowledge store
 
 This record is about searching code. The knowledge store can now add notes close

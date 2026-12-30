@@ -601,16 +601,24 @@ def _recover_owner(repo_root: str | Path | None, watch: bool) -> int | None:
 CLIENT_HEADER = "X-Cgh-Client"
 
 
+# Where a message names its client: `initialize` up to protocol 2025-11-25, and
+# since 2026-07-28 the metadata of every message, with no `initialize` at all.
+_CLIENT_INFO_META = "io.modelcontextprotocol/clientInfo"
+
+
 def _client_name_of(line: str) -> str | None:
-    """``clientInfo.name`` of an ``initialize`` message, safe to send as an
-    HTTP header value. None for any other message or an unusable name."""
-    if '"initialize"' not in line:
+    """The client's name when this message gives it, safe to send as an HTTP
+    header value. None for any other message or an unusable name."""
+    if '"initialize"' not in line and _CLIENT_INFO_META not in line:
         return None
     try:
         message = json.loads(line)
-        if message["method"] != "initialize":
-            return None
-        name = message["params"]["clientInfo"]["name"]
+        params = message["params"]
+        if message["method"] == "initialize":
+            info = params["clientInfo"]
+        else:
+            info = params["_meta"][_CLIENT_INFO_META]
+        name = info["name"]
     except (ValueError, KeyError, TypeError):
         return None
     if not isinstance(name, str):

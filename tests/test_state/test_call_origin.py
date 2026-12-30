@@ -122,6 +122,32 @@ def test_stdio_proxy_repeats_the_client_name(monkeypatch, header_owner):
     assert header_owner.clients == [None, "claude-codeX-Evil:", "claude-codeX-Evil:"]
 
 
+def test_stdio_proxy_reads_the_name_of_a_client_that_never_initializes(
+    monkeypatch, header_owner
+):
+    # What Claude Code 2.1.358 sends first. From protocol 2026-07-28 a server
+    # that answers it gets no initialize at all.
+    info = {"name": "claude-code", "title": "Claude Code", "version": "2.1.358"}
+    discover = {
+        "jsonrpc": "2.0",
+        "id": "server-discover-probe-1",
+        "method": "server/discover",
+        "params": {"_meta": {"io.modelcontextprotocol/clientInfo": info}},
+    }
+    lines = "".join(json.dumps(m) + "\n" for m in (discover, _TOOL_CALL))
+    monkeypatch.setattr("sys.stdin", io.StringIO(lines))
+    monkeypatch.setattr("sys.stdout", io.StringIO())
+    assert ipc.proxy_stdio_to_http(header_owner.server_address[1]) == 0
+    assert header_owner.clients == ["claude-code", "claude-code"]
+
+
+@pytest.mark.parametrize("info", [None, "claude-code", {}, {"name": 3}])
+def test_metadata_without_a_usable_name_is_ignored(info):
+    params = {"_meta": {"io.modelcontextprotocol/clientInfo": info}}
+    line = json.dumps({"method": "tools/list", "params": params})
+    assert ipc._client_name_of(line) is None
+
+
 @pytest.mark.parametrize("params", [None, [], {}, {"clientInfo": {"name": 3}}])
 def test_a_client_without_a_usable_name_is_not_announced(params):
     line = json.dumps({"method": "initialize", "params": params})

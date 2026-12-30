@@ -10,8 +10,11 @@
 
 from __future__ import annotations
 
+import argparse
+
 import pytest
 
+from cgh.cli.commands_ensurepath import cmd_ensurepath
 from cgh.state import ensurepath as ep
 
 
@@ -119,3 +122,25 @@ class TestAppendToProfile:
 
         assert ep.append_to_profile(profile, "/opt/bin") == "already"
         assert profile.read_bytes() == before + separator + line
+
+    def test_leaves_a_utf16_profile_alone(self, tmp_path, monkeypatch, capsys):
+        """UTF-8 lines at the end of a UTF-16 file would damage it. The command
+        then fails, since the PATH is not set, and gives the line to add."""
+        profile = tmp_path / ".zshrc"
+        before = "export FOO=1\r\n".encode("utf-16")
+        profile.write_bytes(before)
+        monkeypatch.setattr(ep, "scripts_dir", lambda: "/opt/cgh-bin")
+        monkeypatch.setattr(ep, "is_on_path", lambda _dir: False)
+        monkeypatch.setattr(ep, "detect_env", lambda: "linux")
+        monkeypatch.setattr(ep, "shell_profile", lambda: profile)
+
+        with pytest.raises(SystemExit) as stopped:
+            cmd_ensurepath(argparse.Namespace(yes=True))
+
+        captured = capsys.readouterr()
+        assert stopped.value.code == 1
+        assert profile.read_bytes() == before
+        assert f"left {profile} as it was" in captured.err
+        assert 'export PATH="$PATH:/opt/cgh-bin"' in captured.out
+        assert "added" not in captured.out.replace(ep.MARKER, "")
+        assert "Already" not in captured.out

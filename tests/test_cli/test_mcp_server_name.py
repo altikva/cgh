@@ -693,3 +693,83 @@ def test_codex_setup_keeps_comments_inside_its_own_entry(tmp_path, no_cli_on_pat
 
     _install_integration(tmp_path, "codex")
     assert path.read_bytes() == after
+
+
+def test_codex_config_with_a_utf8_mark_is_left_alone_and_named(
+    tmp_path, no_cli_on_path, capsys
+):
+    from cgh.cli.commands_init import _install_integration
+
+    before = b'\xef\xbb\xbfmodel = "o3"\r\n'
+    path = _codex_config(tmp_path, before)
+
+    _install_integration(tmp_path, "codex")
+    assert path.read_bytes() == before
+    assert f"left {path} as it was" in capsys.readouterr().err
+
+
+def test_codex_setup_updates_an_inline_entry_in_place(tmp_path, no_cli_on_path):
+    import tomllib
+
+    from cgh.cli.commands_init import _install_integration
+
+    head = b'[mcp_servers]\r\nother = { command = "x" } # mine\r\n'
+    path = _codex_config(
+        tmp_path,
+        head
+        + b'cgh = { command = "old", args = ["serve"], startup_timeout_sec = 90 }\r\n',
+    )
+
+    _install_integration(tmp_path, "codex")
+    after = path.read_bytes()
+    assert after.startswith(head + b"cgh = { command = ")
+    entry = tomllib.loads(after.decode())["mcp_servers"]["cgh"]
+    assert entry["command"] != "old"
+    assert entry["startup_timeout_sec"] == 90
+
+    _install_integration(tmp_path, "codex")
+    assert path.read_bytes() == after
+
+
+def test_codex_setup_with_nothing_to_change_does_not_write(
+    tmp_path, no_cli_on_path, monkeypatch
+):
+    from tomlkit import TOMLFile
+
+    from cgh.cli.commands_init import _install_integration
+
+    _install_integration(tmp_path, "codex")
+    path = tmp_path / ".codex" / "config.toml"
+    after, stamp = path.read_bytes(), path.stat().st_mtime_ns
+
+    def refused(*_args):
+        raise AssertionError("config.toml was written again")
+
+    monkeypatch.setattr(TOMLFile, "write", refused)
+    _install_integration(tmp_path, "codex")
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == (after, stamp)
+
+
+def test_codex_entry_under_the_old_name_moves_with_its_comments(
+    tmp_path, no_cli_on_path
+):
+    import tomllib
+
+    from cgh.cli.commands_init import _install_integration
+
+    path = _codex_config(
+        tmp_path,
+        b"[mcp_servers.codegraph]\r\n# slow disk\r\nstartup_timeout_sec = 90\r\n"
+        b'command = "old"\r\nargs = ["serve"]\r\n\r\n[tui]\r\ntheme = "dark"\r\n',
+    )
+
+    _install_integration(tmp_path, "codex")
+    after = path.read_bytes()
+    data = tomllib.loads(after.decode())
+    assert list(data["mcp_servers"]) == ["cgh"]
+    assert data["mcp_servers"]["cgh"]["startup_timeout_sec"] == 90
+    assert data["tui"] == {"theme": "dark"}
+    assert b"# slow disk\r\n" in after
+
+    _install_integration(tmp_path, "codex")
+    assert path.read_bytes() == after

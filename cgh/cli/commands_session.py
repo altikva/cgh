@@ -91,8 +91,8 @@ def cmd_hook_checkpoint(args: argparse.Namespace) -> None:
 
 
 def cmd_hook_resume_header(args: argparse.Namespace) -> None:
-    """The SessionStart header: two or three plain lines on stdout that
-    the agent cannot miss, full bundle on demand via the resume tool.
+    """The SessionStart header: a few plain lines on stdout that the agent
+    cannot miss (the titles of the repo's notes, then the counts), full bundle on demand via the resume tool.
     Prints nothing when the store is empty, so fresh repos stay silent."""
     try:
         payload = json.loads(sys.stdin.read() or "{}")
@@ -166,6 +166,34 @@ def previous_session_recap(root: Path, current_session: str) -> str:
     return "\n".join(lines)
 
 
+# What the header shows of the notes: the newest of the kinds an agent has to
+# respect, one line each, so a full list stays near 1 KB.
+_HEADER_KINDS = ("standing_instruction", "decision", "style", "pattern", "gotcha")
+_HEADER_NOTES = 10
+_HEADER_TITLE = 90
+
+
+def note_lines(root: Path) -> list[str]:
+    """The titles of this repo's notes, for the SessionStart header. Counts
+    alone gave an agent no reason to look: it could not tell that one of the
+    notes was about its task. A note found wrong is left out."""
+    from cgh.state.call_log import knowledge_list
+    from cgh.state.decision import AGAINST_STATUS, DIGEST_TAG, status_of
+
+    lines: list[str] = []
+    for kind in _HEADER_KINDS:
+        for e in knowledge_list(
+            kind=kind, limit=_HEADER_NOTES, exclude_tag=DIGEST_TAG, repo_root=root
+        ):
+            if status_of(e) in AGAINST_STATUS:
+                continue
+            title = " ".join(str(e["title"]).split())
+            if len(title) > _HEADER_TITLE:
+                title = title[: _HEADER_TITLE - 3].rstrip() + "..."
+            lines.append(f"- #{e['id']} {kind.replace('_', ' ')}: {title}")
+    return lines[:_HEADER_NOTES]
+
+
 def print_resume_header(root: Path, payload: dict) -> str:
     """Print the resume header for ``root``; shared by the Claude Code and
     Bob SessionStart hooks. Prints nothing when the store is empty. Returns
@@ -231,8 +259,16 @@ def print_resume_header(root: Path, payload: dict) -> str:
             )
             notice += ". Send a message to pick it up, or start something new."
 
-    if not (instructions or digests):
+    notes = note_lines(root)
+    if not (instructions or digests or notes):
         return notice
+    if notes:
+        print("Notes kept from earlier sessions in this repo:")
+        print("\n".join(notes))
+        print(
+            "When one bears on the task, read it first with the cgh "
+            "`knowledge_list` tool (entry_id=<number>)."
+        )
     print(
         "cgh holds a resume bundle for this project: "
         f"{instructions} standing instruction(s), {digests} session "

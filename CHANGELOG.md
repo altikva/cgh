@@ -38,6 +38,11 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   list shows these names: a client may refuse one before cgh gets it (#683).
 
 ### Changed
+- **A new session sees the titles of the repo's notes.** The session start header
+  only gave counts of instructions and digests, and said nothing of a decision
+  recorded earlier, so an agent had no reason to look for it. It now lists up to
+  ten titles (standing instructions, decisions, styles, patterns, gotchas),
+  about 1 KB at most. A note marked as a dead end or corrected is left out.
 - **Agents see 35 tools instead of 68.** 45 stay registered. Ten of them serve
   the command line or a person more than an agent (`architecture_report`,
   `communities`, `impact_report`, `indexed_files`, `live_graph_stats`,

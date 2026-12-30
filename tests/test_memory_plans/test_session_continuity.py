@@ -209,6 +209,33 @@ class TestLifecycleHooks:
         out = capsys.readouterr().out
         assert "resume bundle" in out and "1 standing instruction" in out
 
+    def test_the_header_names_the_notes(self, repo, monkeypatch, capsys):
+        from cgh.cli.commands_session import cmd_hook_resume_header
+        from cgh.state.call_log import knowledge_outcome_record
+
+        def header() -> str:
+            monkeypatch.setattr("sys.stdin", self._payload(repo))
+            cmd_hook_resume_header(Namespace())
+            out = capsys.readouterr().out
+            return json.loads(out)["hookSpecificOutput"]["additionalContext"]
+
+        # A decision alone is enough for the header to speak.
+        kept = knowledge_record("Use argon2", "x", kind="decision", repo_root=repo)
+        knowledge_record("Just a note", "x", kind="note", repo_root=repo)
+        assert f"- #{kept} decision: Use argon2" in header()
+        assert "Just a note" not in header()
+
+        wrong = knowledge_record("Restart it", "x", kind="gotcha", repo_root=repo)
+        assert "Restart it" in header()
+        knowledge_outcome_record("dead_end", entry_id=wrong, repo_root=repo)
+        assert "Restart it" not in header()
+
+        for i in range(20):
+            knowledge_record(f"Rule {i} {'x' * 200}", "x", kind="style", repo_root=repo)
+        lines = [x for x in header().splitlines() if x.startswith("- #")]
+        assert len(lines) == 10 and lines[0].endswith("Use argon2")
+        assert max(map(len, lines)) < 120
+
     def test_hook_resume_header_nudges_after_compact(self, repo, monkeypatch, capsys):
         from cgh.cli.commands_session import cmd_hook_resume_header
 

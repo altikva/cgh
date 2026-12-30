@@ -12,8 +12,9 @@ that connects:
   of it: `instructions`, `digests`, `dead_ends`, `knowledge`, `plans` or
   `summaries`.
 - **Automatic in Claude Code**: hooks record a checkpoint marker at
-  compaction and session end, and a two-line header at session start
-  announces the bundle; the full bundle loads only when used.
+  compaction and session end, and a header at session start gives the
+  titles of up to ten notes and announces the bundle, which loads only
+  when used.
 - **Standing instructions**: durable rules recorded with
   `knowledge_record(kind="standing_instruction", ...)` lead every
   bundle. Entries can supersede older ones, and `cgh memory review`

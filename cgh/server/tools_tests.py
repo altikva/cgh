@@ -7,9 +7,8 @@
 # Description: Test-to-code mapping MCP tools, computed on the fly from the
 #              existing IMPORTS / CALLS edges plus File.role. No TESTS edge
 #              type and no schema change. tests_for(symbol_or_file) surfaces
-#              the test files that exercise a target; untested(role, layer)
-#              lists source files no test imports. Both federate across
-#              parent + subrepos and return JSON strings. impact_report
+#              the test files that exercise a target, across parent + subrepos.
+#              impact_report
 #              (parent only) serves `cgh impact` while an owner runs.
 
 from __future__ import annotations
@@ -18,9 +17,6 @@ import os
 
 from cgh.analysis import impact as _impact
 from cgh.server._budget import dumps_answer
-
-# Cap untested output so a large repo cannot produce an unbounded list.
-_UNTESTED_CAP = 200
 
 # Shared caveat: this mapping is inferred from import / call edges, not from
 # running a coverage tool. Keep the wording in one place.
@@ -114,7 +110,7 @@ def register(mcp) -> None:
         files that transitively import them (by role / layer), endpoints
         touched and tests to run. Same payload as `cgh impact --json`, which
         calls this tool while an owner holds the graph. For one symbol or
-        file prefer `impact_of` / `tests_for`.
+        file prefer `find_callers` / `tests_for`.
 
         Args:
           changed_files: repo-relative paths, e.g. from `git diff --name-only`.
@@ -131,62 +127,3 @@ def register(mcp) -> None:
             _get_conn(), str(_srv._root), list(changed_files)
         )
         return dumps_answer(report)
-
-    @mcp.tool()
-    @_logged_tool
-    def untested(role: str = "", layer: str = "") -> str:
-        """
-        List non-test source files that NO test file imports. Optionally
-        filter by File.role (e.g. "service", "router") or File.layer (e.g.
-        "application", "domain"). Test and doc files are never reported.
-
-        Args:
-          role:  optional File.role filter (exact match).
-          layer: optional File.layer filter (exact match).
-
-        Returns JSON `{untested: [{file, role, layer, scope}], count, note}`,
-        capped at 200 with a truncation note. Inferred from import edges, not
-        coverage (see `note`). Federated across parent + subrepos.
-        """
-
-        def query(conn):
-            rows, _trunc = _impact.untested_files(
-                conn, role=role, layer=layer, cap=_UNTESTED_CAP
-            )
-            if _trunc and rows:
-                rows[-1] = {**rows[-1], "_trunc": True}
-            return rows
-
-        results, warnings = _federate(query)
-
-        truncated = False
-        untested_rows: list[dict] = []
-        for row in results:
-            if row.pop("_trunc", False):
-                truncated = True
-            scope = row.get("scope", "parent")
-            untested_rows.append(
-                {
-                    "file": row.get("file", ""),
-                    "role": row.get("role", ""),
-                    "layer": row.get("layer", ""),
-                    "scope": scope,
-                }
-            )
-
-        if len(untested_rows) > _UNTESTED_CAP:
-            untested_rows = untested_rows[:_UNTESTED_CAP]
-            truncated = True
-
-        payload: dict = {
-            "untested": untested_rows,
-            "count": len(untested_rows),
-            "note": _INFER_NOTE,
-        }
-        if truncated:
-            payload["truncated"] = True
-            payload["truncation_note"] = f"capped at {_UNTESTED_CAP} files per scope"
-        if warnings:
-            payload["partial"] = True
-            payload["warnings"] = warnings
-        return dumps_answer(payload)

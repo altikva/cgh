@@ -9,7 +9,7 @@
 #              target, name for a match on the callee's name with one
 #              definition, ambiguous with several, interface through an
 #              implemented interface method. Checked on both backends,
-#              through callers_of, find_callees, impact_of, path_between and
+#              through callers_of, find_callees and
 #              the CLI markers.
 
 from __future__ import annotations
@@ -157,24 +157,6 @@ def test_tools_carry_resolution(repo):
     assert {c["resolution"] for c in callees} == {"ambiguous"}
     callees = json.loads(tools["find_callees"]("run"))["callees"]
     assert [(c["callee"], c["resolution"]) for c in callees] == [("fetch", "resolved")]
-
-    impact = json.loads(tools["impact_of"]("DiskSink.push"))
-    by_node = {
-        r["node"].rsplit("::", 1)[-1]: r["resolution"] for r in impact["impacted"]
-    }
-    assert by_node["Job.go"] == "interface"
-    impact = json.loads(tools["impact_of"]("helper"))
-    assert {r["resolution"] for r in impact["impacted"]} == {"resolved"}
-
-    path = json.loads(tools["path_between"]("unknown_single", "persist"))
-    assert path["found"] is True
-    assert [h["resolution"] for h in path["hops"]] == ["name"]
-    imports = json.loads(
-        tools["path_between"](
-            str(repo / "app/a.py"), str(repo / "app/util.py"), edge="IMPORTS"
-        )
-    )
-    assert "hops" not in imports
 
 
 def test_cli_marks_guessed_rows(repo, capsys, monkeypatch):

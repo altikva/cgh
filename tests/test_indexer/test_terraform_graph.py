@@ -9,7 +9,7 @@
 #              module directory, local module linking (inputs and outputs,
 #              never a remote source), and the query tools answering from
 #              those edges (symbol_lookup, find_callers, find_callees,
-#              impact_of, cgh impact). Also the text side: .tfvars entries
+#              cgh impact). Also the text side: .tfvars entries
 #              and contracts/ YAML entries in the FTS.
 
 from __future__ import annotations
@@ -235,25 +235,18 @@ def test_find_callers_and_callees_tools(repo):
     assert {c["callee"] for c in callees["callees"]} == {"var.region", "var.project_id"}
 
 
-def test_impact_of_a_tf_file_and_an_address(repo):
-    tools = _tools()
-    target = str(repo / "modules/iam/outputs.tf")
-    out = json.loads(tools["impact_of"](target, max_depth=1))
-    assert out["direction"] == "importers"
-    assert {_rel(repo, r["node"]) for r in out["impacted"]} == {"env/main.tf"}
-    # Further out, block by block: only the reader block uses the output and
-    # nothing references the reader, so env/outputs.tf (which uses the
-    # bucket, another block of env/main.tf) is not reached.
-    out = json.loads(tools["impact_of"](target, max_depth=2))
-    assert {_rel(repo, r["node"]) for r in out["impacted"]} == {"env/main.tf"}
-    out = json.loads(tools["impact_of"](str(repo / "env/main.tf"), max_depth=2))
-    assert {_rel(repo, r["node"]) for r in out["impacted"]} == {"env/outputs.tf"}
-    out = json.loads(tools["impact_of"]("var.project_id", max_depth=2))
-    nodes = {_rel(repo, r["node"]) for r in out["impacted"]}
-    assert "env/main.tf::google_storage_bucket.data" in nodes
-    # Two hops: the bucket's own dependents.
-    assert "env/outputs.tf::output.bucket" in nodes
-    assert {r["node_kind"] for r in out["impacted"]} == {"tf_block"}
+def test_impact_of_a_tf_file(repo):
+    conn = get_connection(repo)
+
+    def impacted(rel: str) -> set[str]:
+        report = build_impact_report(conn, str(repo), [rel])
+        return {r["file"] for r in report["impacted"]}
+
+    # Block by block: only the reader block uses the output and nothing
+    # references the reader, so env/outputs.tf (which uses the bucket, another
+    # block of env/main.tf) is not reached.
+    assert impacted("modules/iam/outputs.tf") == {"env/main.tf"}
+    assert impacted("env/main.tf") == {"env/outputs.tf"}
 
 
 def test_cgh_impact_report_on_a_tf_change(repo):

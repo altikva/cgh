@@ -22,11 +22,12 @@ About the CODE:
   - Files around a feature ......... domain_map(keyword)
   - What a file holds .............. file_summary(path)
   - Markdown docs .................. search_docs(query)
-  - What breaks, what to test ...... impact_report(files), tests_for(path)
+  - What breaks, what to test ...... find_callers(name), tests_for(path)
 
 Notes from earlier sessions, NOT code:
   - knowledge_search(query): was this problem already solved? An empty
     result says nothing about the code.
-  - memory_search / plan_search: the user's agent memory and plans.
+  - memory_search(query): the user's agent memory. context_for_task also
+    lists the matching plans.
   - resume(): once at session start, reloads the last session.
 """

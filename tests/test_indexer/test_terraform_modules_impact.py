@@ -382,9 +382,8 @@ def test_whole_file_change_still_covers_every_block(repo):
 
 
 def test_impact_of_a_tf_path_is_block_precise(repo):
-    tools = _tools()
-    out = json.loads(tools["impact_of"](str(repo / "env/third.tf")))
-    assert out["impacted"] == []
+    report = build_impact_report(get_connection(repo), str(repo), ["env/third.tf"])
+    assert report["impacted"] == []
 
 
 def test_cli_reads_changed_lines_from_git(repo):

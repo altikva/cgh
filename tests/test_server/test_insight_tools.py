@@ -4,8 +4,8 @@
 # __copyright__ = "Copyright 2026 ALTIKVA."
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
-# Description: Tests for the graph-insight MCP tools (file_summary, impact_of,
-#              path_between, import_cycles). Builds a tiny indexed repo in a
+# Description: Tests for the graph-insight MCP tools (file_summary and
+#              the lookups beside it). Builds a tiny indexed repo in a
 #              tmp_path, registers the tools on a fake mcp that captures the
 #              closures, then asserts on the parsed JSON each tool returns.
 
@@ -90,95 +90,6 @@ def test_file_summary_accepts_relative_path(insight_tools):
     out = json.loads(tools["file_summary"]("rel.py"))
     assert out["found"] is True
     assert {f["name"] for f in out["functions"]} == {"only"}
-
-
-def test_import_cycles_finds_two_file_cycle(insight_tools):
-    root = insight_tools
-    (root / "a.py").write_text(
-        "import b\n\ndef fa():\n    return 1\n", encoding="utf-8"
-    )
-    (root / "b.py").write_text(
-        "import a\n\ndef fb():\n    return 2\n", encoding="utf-8"
-    )
-    index_file(root / "a.py", root)
-    index_file(root / "b.py", root)
-
-    tools = _register("insight")
-    out = json.loads(tools["import_cycles"]())
-
-    assert out["count"] == 1
-    cycle = set(out["cycles"][0])
-    assert any(c.endswith("a.py") for c in cycle)
-    assert any(c.endswith("b.py") for c in cycle)
-
-
-def test_impact_of_finds_importer(insight_tools):
-    root = insight_tools
-    (root / "lib.py").write_text("def helper():\n    return 1\n", encoding="utf-8")
-    (root / "app.py").write_text(
-        "import lib\n\ndef run():\n    return 1\n", encoding="utf-8"
-    )
-    index_file(root / "lib.py", root)
-    index_file(root / "app.py", root)
-
-    tools = _register("insight")
-    out = json.loads(tools["impact_of"](str(root / "lib.py")))
-
-    assert out["direction"] == "importers"
-    impacted = {row["node"] for row in out["impacted"]}
-    assert any(p.endswith("app.py") for p in impacted)
-
-
-def test_impact_of_callers_carries_note(insight_tools):
-    root = insight_tools
-    # Same-file chain so CALLS edges resolve (cross-file CALLS are not linked).
-    (root / "chain.py").write_text(
-        "def leaf():\n    return 1\n\n\n"
-        "def mid():\n    return leaf()\n\n\n"
-        "def top():\n    return mid()\n",
-        encoding="utf-8",
-    )
-    index_file(root / "chain.py", root)
-
-    tools = _register("insight")
-    out = json.loads(tools["impact_of"]("leaf"))
-
-    assert out["direction"] == "callers"
-    assert "note" in out  # CALLS over-count caveat
-    nodes = {row["node"] for row in out["impacted"]}
-    assert any(n.endswith("::mid") for n in nodes)
-    assert any(n.endswith("::top") for n in nodes)
-
-
-def test_path_between_finds_two_hop_call_path(insight_tools):
-    root = insight_tools
-    (root / "chain.py").write_text(
-        "def leaf():\n    return 1\n\n\n"
-        "def mid():\n    return leaf()\n\n\n"
-        "def top():\n    return mid()\n",
-        encoding="utf-8",
-    )
-    index_file(root / "chain.py", root)
-
-    tools = _register("insight")
-    out = json.loads(tools["path_between"]("top", "leaf"))
-
-    assert out["found"] is True
-    assert out["length"] == 2
-    assert out["path"][0].endswith("::top")
-    assert out["path"][-1].endswith("::leaf")
-
-
-def test_path_between_no_path(insight_tools):
-    root = insight_tools
-    (root / "iso.py").write_text(
-        "def x():\n    return 1\n\n\ndef y():\n    return 2\n", encoding="utf-8"
-    )
-    index_file(root / "iso.py", root)
-
-    tools = _register("insight")
-    out = json.loads(tools["path_between"]("x", "y"))
-    assert out["found"] is False
 
 
 def test_search_symbols_role_filter(insight_tools):

@@ -77,14 +77,9 @@ Once connected, Claude Code can use:
 - `find_callees(fn_name, max_depth?)`: what does this function call? Pass `max_depth>1` to trace the whole forward call chain in one call instead of chaining hops.
 - `context_for_task(task)`: build ranked context for any task
 - `doc_outline(file)`: markdown heading tree
-- `doc_refs(symbol)`: find docs referencing a symbol
 - `fts_search(query)`: BM25 full-text search
-- `visualize_graph(scope)`: generate Mermaid diagrams
+- `incremental_reindex()`: re-index what changed
 - `scan_repo()`: full re-index
-- `index_changed_files(since)`: incremental index
-- `force_index(paths, confirmed)`: bypass .gitignore
-- `graph_stats()`: node/edge counts
-- `call_stats()`: tool usage statistics
 
 ## Best practices
 

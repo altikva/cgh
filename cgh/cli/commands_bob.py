@@ -37,7 +37,7 @@ _WRITE_TOOLS = frozenset(
 )
 _COMMAND_TOOLS = frozenset({"execute_command"})
 # cgh MCP tools that count as the model saving its own work.
-_SAVE_TOOLS = frozenset({"checkpoint", "compact_session", "knowledge_record"})
+_SAVE_TOOLS = frozenset({"checkpoint", "knowledge_record"})
 
 _NUDGE_EVERY = 40  # tool calls since the last save before a prompt is nudged
 _JOURNAL_COMMANDS = 15  # commands kept in a digest
@@ -159,7 +159,7 @@ def cmd_bob_session_start(args: argparse.Namespace) -> None:
         _save_state(root, session_id, {"calls": 0, "since_save": 0, "gated_at": 0})
         print(
             f"cgh session id for this Bob task: {session_id}. Pass it as "
-            "session_id to the cgh checkpoint and compact_session tools. "
+            "session_id to the cgh checkpoint tool. "
             "Bob compacts long tasks without warning, so checkpoint after each "
             "finished step."
         )

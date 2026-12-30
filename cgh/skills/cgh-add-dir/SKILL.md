@@ -46,7 +46,6 @@ The MCP-tool path is preferred because it avoids the restart step.
 ## Verifying it worked
 
 After adding, you can confirm:
-- `mcp__cgh__graph_stats`: node counts should have increased
 - `mcp__cgh__search_symbols` with a symbol from the new dir: should return a hit
 
 ## Don't

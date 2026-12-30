@@ -28,17 +28,16 @@ cgh federate up                            # optional: children that OUTLIVE the
 | MCP tool | Behavior |
 |---|---|
 | `symbol_lookup`, `search_symbols`, `find_callers`, `find_callees` | Concat results, each tagged with `scope` |
-| `imports_of`, `subgraph` | Concat. Cross-repo IMPORTS edges are NOT inferred (each scope's graph is canonical for its own files) |
+| `file_summary` | Concat. Cross-repo IMPORTS edges are NOT inferred (each scope's graph is canonical for its own files) |
 | `pattern_search` | Runs ripgrep in each scope's tree |
 | `fts_search` | Concat then sort by score (BM25 not renormalized across repos) |
-| `search_docs`, `doc_outline`, `doc_refs` | Concat |
+| `search_docs`, `doc_outline` | Concat |
 | `architecture_overview` | Returns `{by_scope: {parent: {...}, child1: {...}}}` when subrepos are present |
 | `domain_map`, `endpoints` | Concat with per-result scope tag |
-| `find_dead_code` | **Per-scope analysis**. A symbol "dead" in scope X may be called from scope Y. The response carries an explicit `note` field reminding you not to delete blindly. |
 
 ### What's NOT federated
 
-`knowledge_*`, `memory_*`, `plan_*`, all write-side tools (`index`, `force_index`, `incremental_reindex`, `add_directory`), and `context_for_task` stay parent-local. Each project keeps its own knowledge / memory / plans store.
+`knowledge_*`, `memory_*`, all write-side tools (`index`, `incremental_reindex`, `add_directory`), and `context_for_task` stay parent-local. Each project keeps its own knowledge / memory / plans store.
 
 ### Resilience
 

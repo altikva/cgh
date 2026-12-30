@@ -19,7 +19,7 @@ an outside hook never could do reliably.
 cgh itself sends nothing over the network unless you turn it on.
 Installed plugins can, as described for each one below.
 
-- **Network fetch** (`fetch_and_index` MCP tool, `cgh fetch`): refused
+- **Network fetch** (`cgh fetch`): refused
   unless `.cgh/config.toml` sets `allow_fetch = true` under
   `[cgh]`. Even then only `http`/`https` URLs on public hosts are
   fetched (private, loopback and link-local addresses are refused,

@@ -4,7 +4,7 @@
 # __copyright__ = "Copyright 2026 ALTIKVA."
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
-# Description: MCP visualization tools: visualize_graph, graph_stats.
+# Description: MCP visualization tools: visualize_graph, live_graph_stats.
 #              Thin MCP facade over cgh.viz.graphviews (one
 #              implementation shared with the `cgh graph` CLI).
 
@@ -118,27 +118,6 @@ def register(mcp) -> None:
 
     @mcp.tool()
     @_logged_tool
-    def graph_stats() -> str:
-        """
-        Return counts of all node types in the index.
-        Useful to confirm the index is populated.
-        """
-        conn = _get_conn()
-        stats = {
-            label: conn.count_nodes(label)
-            for label in (
-                "File",
-                "Function",
-                "Class",
-                "TFResource",
-                "TFVar",
-                "MdSection",
-            )
-        }
-        return dumps_answer(stats)
-
-    @mcp.tool()
-    @_logged_tool
     def live_graph_stats() -> str:
         """
         Lightweight snapshot of the index: node counts, FTS symbol count,
@@ -146,8 +125,6 @@ def register(mcp) -> None:
         for polling, call it repeatedly to watch the graph change during
         an ongoing scan or watcher burst.
 
-        Differs from graph_stats: also includes scan_status and FTS count
-        so you don't need multiple tool calls to assess the index health.
         `edges` holds the count per edge type, non-empty types only.
         """
         from cgh.core.fts import get_fts_conn

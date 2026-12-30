@@ -1684,7 +1684,7 @@ _BOB_MCP_TIMEOUT_MS = 120_000
 # Tools that keep Bob's confirmation prompt: deleting a knowledge entry, a
 # network fetch, and indexing a directory outside the repo. Everything else
 # reads the graph or writes only to the repo's own .cgh store.
-_BOB_CONFIRM_TOOLS = frozenset({"knowledge_forget", "fetch_and_index", "add_directory"})
+_BOB_CONFIRM_TOOLS = frozenset({"knowledge_forget", "add_directory"})
 
 
 def _bob_always_allow() -> list[str]:

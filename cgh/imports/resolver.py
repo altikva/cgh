@@ -18,7 +18,8 @@ from collections.abc import Iterable
 from pathlib import Path
 
 # Extensions to try when a JS/TS import has no explicit extension.
-_JS_TS_EXTS = (".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte")
+# .d.ts last: next to a .js, it only describes the code that runs.
+_JS_TS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".d.ts")
 
 # Index files to try when an import resolves to a directory.
 _JS_TS_INDEX = ("index.ts", "index.tsx", "index.js", "index.jsx", "index.mjs")
@@ -306,15 +307,28 @@ def _js_source_roots(importer_dir: Path, repo_root: Path) -> tuple[Path, ...]:
 
 
 def _resolve_target_with_exts(target: Path) -> Path | None:
-    """Given a bare path, try common JS/TS extensions and directory index files."""
+    """Given a bare path, try common JS/TS extensions, then a directory's index
+    file or the "main" of its package.json (``require('..')`` in the tests of a
+    package)."""
     if target.is_file():
         return target
-    with_ext = [target.with_suffix(ext) for ext in _JS_TS_EXTS]
-    if hit := _try_paths(with_ext):
+    with_ext = [target.with_name(target.name + ext) for ext in _JS_TS_EXTS]
+    if target.suffix in (".js", ".jsx", ".mjs", ".cjs"):
+        # `./a.js` in TypeScript names the file a.ts compiles to.
+        with_ext += [target.with_suffix(ext) for ext in _JS_TS_EXTS]
+    if target.name and (hit := _try_paths(with_ext)):
         return hit
-    if target.is_dir() and (hit := _try_paths([target / idx for idx in _JS_TS_INDEX])):
+    if not target.is_dir():
+        return None
+    if hit := _try_paths([target / idx for idx in _JS_TS_INDEX]):
         return hit
-    return None
+    from cgh.imports.workspaces import _read_json
+
+    main = _read_json(target / "package.json").get("main")
+    if not isinstance(main, str) or not main:
+        return None
+    entry = (target / main).resolve()
+    return _try_paths([entry, *(Path(f"{entry}{ext}") for ext in _JS_TS_EXTS)])
 
 
 def resolve_js_ts(

@@ -85,11 +85,11 @@ COMMON_METHODS = frozenset(
         *("get_nowait", "start", "stop", "run", "is_alive", "text"),
         # logging
         *("debug", "info", "warning", "warn", "error", "exception", "critical"),
-        *("log",),
+        *("log", "trace", "fatal"),
         # JS arrays, maps, promises, events
         *("push", "shift", "unshift", "slice", "splice", "map", "reduce"),
         *("forEach", "findIndex", "includes", "indexOf", "some", "every"),
-        *("concat", "entries", "then", "catch", "finally", "toString", "trim"),
+        *("concat", "entries", "from", "then", "catch", "finally", "toString", "trim"),
         *("toLowerCase", "toUpperCase", "startsWith", "endsWith", "has", "set"),
         *("emit", "on", "off", "once"),
     }

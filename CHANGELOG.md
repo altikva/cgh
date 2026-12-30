@@ -170,6 +170,13 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   link to `AGENTS.md`, the link stays and the file keeps one block, with the
   full text. A UTF-16 file, a link out of the repo or a file with unpaired cgh
   marks is left alone and named (#678).
+- **`cgh hooks install` and `cgh init` leave your git hooks as you wrote them.**
+  A hook that is not UTF-8 no longer stops the command, and only cgh's block
+  changes. A hook that was not executable is no longer made executable, since
+  that turned on a hook you had turned off: cgh names it, and its block does not
+  run until you make the file executable. A hook with Windows line endings keeps
+  them, and cgh says when its first line stops it from starting on macOS or
+  Linux (#678).
 
 ## [0.21.1] - 2026-12-19
 

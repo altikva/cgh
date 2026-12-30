@@ -42,6 +42,7 @@ def edit_block(
     within: Path,
     header: str = "",
     add: bool = True,
+    newline: str | None = None,
 ) -> Outcome:
     """Make ``block`` the only cgh block between the ``start`` and ``end``
     marks of ``path``, or remove that block when ``block`` is None. ``block``
@@ -49,9 +50,12 @@ def edit_block(
 
     Bytes outside the block never change. An existing block is replaced where
     it is. A new one goes at the end, after one blank line, which stays when
-    the block is removed. It takes the most frequent line ending of the file.
-    A missing file is created with ``header`` first. With ``add`` False, only
-    a block already there is replaced: none is added, no file is created. The
+    the block is removed. It takes the most frequent line ending of the file,
+    or ``newline`` when given: a shell only reads a line feed.
+    A missing file is created with ``header`` first; a ``header`` that is a
+    "#!" line also goes on top of a script without one when the block is
+    added, since Windows cannot run it otherwise. With ``add`` False, only a
+    block already there is replaced: none is added, no file is created. The
     file keeps its mode, and a link stays a link: its target is edited.
 
     Returns "written", "unchanged" (nothing to do, nothing written), "absent"
@@ -73,7 +77,8 @@ def edit_block(
         if old is None and not add:
             return "absent"
         base = header.encode() if old is None else old
-        new = _splice(base, start, end, block, add)
+        eol = newline.encode() if newline else None
+        new = _splice(base, start, end, block, header if add else None, eol)
         if new is None:
             return "absent"
         if new == old:
@@ -96,17 +101,25 @@ def leave_alone(shown: str, why: str) -> None:
 
 
 def _splice(
-    data: bytes, start: str, end: str, block: str | None, add: bool
+    data: bytes,
+    start: str,
+    end: str,
+    block: str | None,
+    header: str | None,
+    newline: bytes | None,
 ) -> bytes | None:
     """``data`` with its block set to ``block``; None when it holds no block
-    and none is to be added."""
+    and none is to be added (``header`` is None). ``newline`` is the line
+    ending of the block, that of ``data`` when None."""
     if b"\0" in data or data.startswith(_WIDE_BOMS):
         raise _Skip("it is not in an encoding cgh can add text to (UTF-16?)")
     starts, ends = _marks(data, start), _marks(data, end)
     if not starts and not ends:
-        if block is None or not add:
+        if block is None or header is None:
             return None
-        newline = _newline(data)
+        newline = newline or _newline(data)
+        if header.startswith("#!") and not data.startswith(b"#!"):
+            data = header.encode().replace(b"\n", newline) + data
         tail = data.removeprefix(_BOM).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
         missing = 0 if not tail or tail.endswith(b"\n\n") else 2 - tail.endswith(b"\n")
         return data + newline * missing + block.encode().replace(b"\n", newline)
@@ -114,7 +127,7 @@ def _splice(
         raise _Skip(f"it does not hold exactly one pair of {start} and {end}")
     before, after = data[: starts[0].start()], data[ends[0].end() :]
     around = before + after
-    newline = _newline(around if re.search(rb"[\r\n]", around) else data)
+    newline = newline or _newline(around if re.search(rb"[\r\n]", around) else data)
     return before + (block or "").encode().replace(b"\n", newline) + after
 
 

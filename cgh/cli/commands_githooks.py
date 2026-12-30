@@ -61,6 +61,9 @@ def _install(root: Path, allow_shared: bool = False) -> None:
         return
 
     written = install_git_hooks(root)
+    if not written:
+        console.print("[yellow]No git hook was installed.[/yellow]")
+        return
     console.print("[green]Installed git hooks[/green] for code-graph refresh:")
     for event in written:
         console.print(f"  [green]+[/green] {event}")
@@ -73,7 +76,7 @@ def _install(root: Path, allow_shared: bool = False) -> None:
 def _uninstall(root: Path) -> None:
     touched = uninstall_git_hooks(root)
     if not touched:
-        console.print("[dim]No cgh git hooks were installed.[/dim]")
+        console.print("[dim]No cgh git hooks were removed.[/dim]")
         return
     console.print("[green]Removed cgh git hooks:[/green]")
     for event in touched:

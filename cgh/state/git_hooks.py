@@ -14,10 +14,13 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 from pathlib import Path
 
-from cgh.core.utils import naming_path, quiet_subprocess_kwargs
+from cgh.core.managed_block import Outcome, edit_block
+from cgh.core.utils import quiet_subprocess_kwargs
 
 # post-merge   fires after `git pull` and `git merge`.
 # post-checkout fires after `git checkout <branch>` / `git switch` (and file
@@ -27,6 +30,9 @@ HOOK_EVENTS = ("post-merge", "post-checkout", "post-rewrite")
 
 _MARKER_BEGIN = "# >>> cgh reindex >>>"
 _MARKER_END = "# <<< cgh reindex <<<"
+
+# What is left of a hook that held nothing but cgh's block.
+_EMPTY_HOOKS = (b"", b"#!/bin/sh", b"#!/usr/bin/env sh")
 
 
 def _git_dir(repo_root: Path) -> Path | None:
@@ -122,21 +128,24 @@ def _reindex_block(event: str) -> str:
     )
 
 
-def _strip_block(text: str) -> str:
-    """Remove any existing cgh-managed block from a hook file's text."""
-    lines = text.splitlines(keepends=True)
-    out: list[str] = []
-    skipping = False
-    for line in lines:
-        if line.strip() == _MARKER_BEGIN:
-            skipping = True
-            continue
-        if line.strip() == _MARKER_END:
-            skipping = False
-            continue
-        if not skipping:
-            out.append(line)
-    return "".join(out)
+def _has_block(hook_path: Path) -> bool:
+    return hook_path.exists() and _MARKER_BEGIN.encode() in hook_path.read_bytes()
+
+
+def _edit_hook(root: Path, hook_path: Path, block: str | None) -> Outcome:
+    """Set or remove cgh's block in a hook. The hook may be a link to a script
+    of the repo, or sit in a hooks directory outside it (a linked worktree, a
+    shared core.hooksPath)."""
+    in_repo = Path(os.path.realpath(hook_path)).is_relative_to(os.path.realpath(root))
+    return edit_block(
+        hook_path,
+        _MARKER_BEGIN,
+        _MARKER_END,
+        block,
+        within=root if in_repo else hook_path.parent,
+        header="#!/bin/sh\n\n",
+        newline="\n",
+    )
 
 
 def install_git_hooks(
@@ -146,9 +155,10 @@ def install_git_hooks(
 
     Chains onto an existing hook instead of clobbering it: the cgh block is
     appended below whatever is already there, between markers. Re-running is
-    idempotent (the old block is stripped first). Returns the events whose
-    hooks were written. Returns [] when the repo has no hooks dir (not a git
-    repo).
+    idempotent (an existing block is replaced where it is). A hook that was
+    there keeps its mode: one that is not executable was turned off, so it is
+    named instead of being turned on. Returns the events whose hooks hold the
+    block, [] when the repo has no hooks dir (not a git repo).
     """
     root = Path(repo_root)
     hooks_dir = _hooks_dir(root)
@@ -159,17 +169,23 @@ def install_git_hooks(
     written: list[str] = []
     for event in events:
         hook_path = hooks_dir / event
-        existing = ""
-        if hook_path.exists():
-            existing = _strip_block(hook_path.read_text(encoding="utf-8")).rstrip("\n")
-        if not existing:
-            existing = "#!/bin/sh"
-        elif not existing.startswith("#!"):
-            existing = "#!/bin/sh\n\n" + existing
-        body = existing + "\n\n" + _reindex_block(event)
-        with naming_path(hook_path):
-            hook_path.write_text(body, encoding="utf-8")
-        hook_path.chmod(0o755)
+        is_new = not hook_path.exists()
+        if _edit_hook(root, hook_path, _reindex_block(event)) == "skipped":
+            continue
+        if is_new:
+            hook_path.chmod(0o755)
+        elif not os.access(hook_path, os.X_OK):
+            print(
+                f"cgh: {hook_path} is not executable, so git does not run it, "
+                "cgh's block included",
+                file=sys.stderr,
+            )
+        if hook_path.read_bytes().partition(b"\n")[0].endswith(b"\r"):
+            print(
+                f"cgh: the first line of {hook_path} has a Windows line ending, "
+                "so the hook cannot start on macOS or Linux, cgh's block included",
+                file=sys.stderr,
+            )
         written.append(event)
     return written
 
@@ -184,17 +200,11 @@ def uninstall_git_hooks(repo_root: Path | str) -> list[str]:
     touched: list[str] = []
     for event in HOOK_EVENTS:
         hook_path = hooks_dir / event
-        if not hook_path.exists():
+        if not _has_block(hook_path) or _edit_hook(root, hook_path, None) != "written":
             continue
-        text = hook_path.read_text(encoding="utf-8")
-        if _MARKER_BEGIN not in text:
-            continue
-        stripped = _strip_block(text).strip()
-        if stripped in ("", "#!/bin/sh", "#!/usr/bin/env sh"):
+        left = hook_path.read_bytes().strip()
+        if not hook_path.is_symlink() and left in _EMPTY_HOOKS:
             hook_path.unlink()
-        else:
-            hook_path.write_text(stripped + "\n", encoding="utf-8")
-            hook_path.chmod(0o755)
         touched.append(event)
     return touched
 
@@ -207,9 +217,5 @@ def git_hooks_status(repo_root: Path | str) -> dict[str, bool]:
     if hooks_dir is None:
         return status
     for event in HOOK_EVENTS:
-        hook_path = hooks_dir / event
-        if hook_path.exists() and _MARKER_BEGIN in hook_path.read_text(
-            encoding="utf-8"
-        ):
-            status[event] = True
+        status[event] = _has_block(hooks_dir / event)
     return status

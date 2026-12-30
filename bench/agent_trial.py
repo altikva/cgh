@@ -115,7 +115,9 @@ def passing_tests(task: dict[str, Any], tree: Path, venv: Path) -> set[str]:
         text=True,
         timeout=300,
     )
-    return set(re.findall(r"^PASSED (.+?)$", proc.stdout, re.M))
+    # A parametrized id can hold the checkout's path, which differs in each run.
+    out = proc.stdout.replace(str(tree), "<tree>")
+    return set(re.findall(r"^PASSED (.+?)$", out, re.M))
 
 
 def required_tests(task: dict[str, Any], venv: Path) -> tuple[set[str], set[str]]:

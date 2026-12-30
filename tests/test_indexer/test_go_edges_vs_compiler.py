@@ -182,3 +182,44 @@ def test_modules_below_the_root(tmp_path, files):
     )
     calls = _index(tmp_path, files)
     assert calls(f"{at}/main.go::run") == {f"{lib}::Do"}
+
+
+def test_a_switch_without_a_variable_leaves_the_outer_one_alone(tmp_path):
+    calls = _index(
+        tmp_path,
+        _main(
+            "type A struct{}\nfunc (a *A) Save() {}\n"
+            "func run(x any, y any) {\nswitch d := x.(type) {\ncase *A:\n"
+            "switch y.(type) {\ncase *store.DB:\nd.Save()\n}\n}\n}"
+        ),
+    )
+    assert calls("main.go::run") == {"main.go::A.Save"}
+
+
+@pytest.mark.parametrize("how", ["replace", "use", "link"])
+def test_a_module_outside_the_repo_is_not_read(tmp_path, how):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "go.mod").write_text("module example.com/lib\n", encoding="utf-8")
+    (outside / "l.go").write_text("package lib\n\nfunc Do() {}\n", encoding="utf-8")
+    root = tmp_path / "repo"
+    files = {
+        "go.mod": "module example.com/app\n",
+        "main.go": (
+            'package main\n\nimport "example.com/lib"\n\nfunc run() { lib.Do() }\n'
+        ),
+    }
+    if how == "replace":
+        files["go.mod"] += "\nreplace example.com/lib => ../outside\n"
+    elif how == "use":
+        files["go.work"] = "use (\n\t.\n\t../outside\n)\n"
+    else:
+        root.mkdir()
+        (root / "linked").symlink_to(outside)
+        files["go.mod"] += "\nreplace example.com/lib => ./linked\n"
+    _index(root, files)
+    conn = get_connection(root)
+    rows = conn.find_neighbors(
+        "IMPORTS", src_key=f"{root}/main.go", return_dst=["path"]
+    )
+    assert not rows

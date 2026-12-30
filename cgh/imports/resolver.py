@@ -515,13 +515,17 @@ def _go_work(root: Path) -> tuple[Path, ...]:
 def go_modules(folder: Path, root: Path) -> list[tuple[str, Path]]:
     """(module path, directory) of the modules a file of ``folder`` can import
     from this repo: the one it is in, those above, those go.work lists, and
-    those a replace directive points to."""
+    those a replace directive points to. A directory outside ``root`` is left
+    out, links followed: the graph holds the files of the repo only."""
+
+    def inside(d: Path) -> bool:
+        return d.resolve().is_relative_to(root)
+
     found: dict[str, Path] = {}
-    folders = [d for d in (folder, *folder.parents) if d == root or root in d.parents]
-    for d in (*folders, *_go_work(root)):
+    for d in filter(inside, (folder, *folder.parents, *_go_work(root))):
         module, replaces = _go_mod(d)
         for name, where in ((module, d), *replaces):
-            if name:
+            if name and inside(where):
                 found.setdefault(name, where)
     return sorted(found.items(), key=lambda m: -len(m[0]))
 
@@ -550,11 +554,11 @@ def resolve_go(source_module: str, importer_path: Path, repo_root: Path) -> Path
         return None
     root = repo_root.resolve()
     for module, where in go_modules(importer_path.resolve().parent, root):
-        if source_module == module:
-            return _go_package_file(where)
-        if source_module.startswith(module + "/"):
-            rel = source_module[len(module) + 1 :].strip("/")
-            return _go_package_file(where.joinpath(*rel.split("/"))) if rel else None
+        if source_module != module and not source_module.startswith(module + "/"):
+            continue
+        rel = source_module[len(module) + 1 :].strip("/")
+        found = _go_package_file(where.joinpath(*rel.split("/")) if rel else where)
+        return found if found and found.is_relative_to(root) else None
     return None
 
 

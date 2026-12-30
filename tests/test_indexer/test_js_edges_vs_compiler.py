@@ -136,3 +136,24 @@ def test_a_test_runner_global_is_not_a_repo_function(tmp_path):
         },
     )
     assert calls("src/a.test.ts::suite1") == set()
+
+
+DECLARED = "function format() { one(); }\n"
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "const o = { format: function () { two(); } };\n",
+        "const o = { format() { two(); } };\n",
+        "exports.format = () => two();\n",
+    ],
+)
+@pytest.mark.parametrize("declared_first", [True, False])
+def test_a_property_never_hides_a_declared_function(tmp_path, other, declared_first):
+    parts = [DECLARED, other] if declared_first else [other, DECLARED]
+    calls, _ = _index(
+        tmp_path,
+        {"a.js": "function one() {}\nfunction two() {}\n" + "".join(parts)},
+    )
+    assert calls("a.js::format") == {"a.js::one"}

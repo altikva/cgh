@@ -734,7 +734,7 @@ def test_codex_setup_updates_an_inline_entry_in_place(tmp_path, no_cli_on_path):
 def test_codex_setup_with_nothing_to_change_does_not_write(
     tmp_path, no_cli_on_path, monkeypatch
 ):
-    from tomlkit import TOMLFile
+    from tomlkit.toml_file import TOMLFile
 
     from cgh.cli.commands_init import _install_integration
 

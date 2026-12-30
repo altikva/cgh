@@ -168,31 +168,25 @@ def previous_session_recap(root: Path, current_session: str) -> str:
 
 
 # What the header shows of the notes: the newest of the kinds an agent has to
-# respect, one line each, so a full list stays near 1 KB. Each kind has places
-# of its own: with one limit for all, a repo with ten standing instructions
-# would never show a decision. The places that a kind leaves go to the others.
-_HEADER_KINDS = {
-    "standing_instruction": 3,
-    "decision": 3,
-    "style": 1,
-    "pattern": 1,
-    "gotcha": 2,
-}
-_HEADER_NOTES = sum(_HEADER_KINDS.values())
+# respect, one line each, so a full list stays near 1 KB.
+_HEADER_KINDS = ("standing_instruction", "decision", "style", "pattern", "gotcha")
+_HEADER_NOTES = 10
 _HEADER_TITLE = 90
-# Read before the wrong ones are left out, so that they do not hide older ones.
-_HEADER_READ = 50
+# Read of each kind before the wrong notes are left out, so that they do not
+# hide older ones.
+_HEADER_READ = 500
 
 
 def note_lines(root: Path) -> list[str]:
-    """The titles of this repo's notes, for the SessionStart header. Counts
-    alone gave an agent no reason to look: it could not tell that one of the
-    notes was about its task. A note found wrong is left out."""
+    """The titles of this repo's notes, for the SessionStart header, under a
+    line that says how many there are. Counts alone gave an agent no reason to
+    look: it could not tell that one of the notes was about its task. A note
+    found wrong is left out."""
     from cgh.state.call_log import knowledge_list
     from cgh.state.decision import AGAINST_STATUS, DIGEST_TAG, status_of
 
-    found = {
-        kind: [
+    found = [
+        [
             e
             for e in knowledge_list(
                 kind=kind, limit=_HEADER_READ, exclude_tag=DIGEST_TAG, repo_root=root
@@ -200,17 +194,22 @@ def note_lines(root: Path) -> list[str]:
             if status_of(e) not in AGAINST_STATUS
         ]
         for kind in _HEADER_KINDS
-    }
-    shown = {
-        kind: min(places, len(found[kind])) for kind, places in _HEADER_KINDS.items()
-    }
-    for kind, notes in found.items():
-        left = _HEADER_NOTES - sum(shown.values())
-        shown[kind] += min(left, len(notes) - shown[kind])
+    ]
+    total = sum(map(len, found))
+    if not total:
+        return []
+    # One of each kind in turn: with the kinds one after the other, a repo with
+    # ten standing instructions would never show a decision.
+    places = [0] * len(found)
+    while sum(places) < min(total, _HEADER_NOTES):
+        for i, notes in enumerate(found):
+            if places[i] < len(notes) and sum(places) < _HEADER_NOTES:
+                places[i] += 1
 
-    lines: list[str] = []
-    for kind, notes in found.items():
-        for e in notes[: shown[kind]]:
+    count = f"{sum(places)} of {total} notes" if total > _HEADER_NOTES else "Notes"
+    lines = [f"{count} kept from earlier sessions in this repo:"]
+    for kind, notes, shown in zip(_HEADER_KINDS, found, places, strict=True):
+        for e in notes[:shown]:
             title = " ".join(str(e["title"]).split())
             if len(title) > _HEADER_TITLE:
                 title = title[: _HEADER_TITLE - 3].rstrip() + "..."
@@ -287,7 +286,6 @@ def print_resume_header(root: Path, payload: dict) -> str:
     if not (instructions or digests or notes):
         return notice
     if notes:
-        print("Notes kept from earlier sessions in this repo:")
         print("\n".join(notes))
         print(
             "When one bears on the task, read it first with the cgh "

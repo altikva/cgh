@@ -157,3 +157,61 @@ def test_a_property_never_hides_a_declared_function(tmp_path, other, declared_fi
         {"a.js": "function one() {}\nfunction two() {}\n" + "".join(parts)},
     )
     assert calls("a.js::format") == {"a.js::one"}
+
+
+def _formats(root):
+    """Start line of each function called format."""
+    rows = get_connection(root).find_nodes(
+        "Function", where={"name": "format"}, return_fields=["start_line"]
+    )
+    return [r["start_line"] for r in rows]
+
+
+NAMED = "function format() { two(); }"
+HELPERS = "function one() {}\nfunction two() {}\nfunction run() { format(); }\n"
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        f"const o = {{ format: {NAMED} }};\n",
+        f"exports.format = {NAMED};\n",
+        f"module.exports = {NAMED};\n",
+        f"const o = {{ print: {NAMED} }};\n",
+        f"const print = {NAMED};\n",
+        f"on({NAMED});\n",
+    ],
+)
+@pytest.mark.parametrize("declared_first", [True, False])
+@pytest.mark.parametrize("name", ["a.js", "a.ts"])
+def test_a_named_expression_never_hides_a_declared_function(
+    tmp_path, other, declared_first, name
+):
+    parts = [DECLARED, other] if declared_first else [other, DECLARED]
+    calls, _ = _index(tmp_path, {name: HELPERS + "".join(parts)})
+    assert _formats(tmp_path) == [4 if declared_first else 5]
+    assert calls(f"{name}::format") == {f"{name}::one"}
+    assert calls(f"{name}::run") == {f"{name}::format"}
+
+
+@pytest.mark.parametrize(
+    "alone",
+    [
+        f"const o = {{ format: {NAMED} }};\n",
+        f"exports.format = {NAMED};\n",
+        f"const format = {NAMED};\n",
+    ],
+)
+def test_a_named_expression_alone_keeps_its_id(tmp_path, alone):
+    calls, _ = _index(tmp_path, {"a.js": HELPERS + alone})
+    assert _formats(tmp_path) == [4]
+    assert calls("a.js::format") == {"a.js::two"}
+    assert calls("a.js::run") == {"a.js::format"}
+
+
+@pytest.mark.parametrize("binding", ["const format = ", "let format;\nformat = "])
+def test_a_variable_of_the_same_name_declares_the_function(tmp_path, binding):
+    other = "const o = { format: function () { one(); } };\n"
+    calls, _ = _index(tmp_path, {"a.js": f"{HELPERS}{binding}{NAMED};\n{other}"})
+    assert len(_formats(tmp_path)) == 1
+    assert calls("a.js::format") == {"a.js::two"}

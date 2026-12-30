@@ -270,6 +270,8 @@ class TestLifecycleHooks:
         knowledge_record("Use argon2", "x", kind="decision", repo_root=repo)
         print_resume_header(repo, {})
         assert "only to continue earlier work" in capsys.readouterr().out
+        print_resume_header(repo, {"source": "compact"})
+        assert "before re-deriving anything" in capsys.readouterr().out
         knowledge_record("Rule", "x", kind="standing_instruction", repo_root=repo)
         print_resume_header(repo, {})
         assert "before re-deriving anything" in capsys.readouterr().out

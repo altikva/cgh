@@ -143,3 +143,16 @@ def test_a_pattern_already_excluded_is_not_added_again(repo_and_worktree, newlin
 
     _add_excludes(wt, ["/.claude/skills/cgh-x"])
     assert exclude.read_bytes() == before
+
+
+def test_a_utf16_info_exclude_is_left_alone_and_named(repo_and_worktree, capsys):
+    """UTF-8 lines at the end of a UTF-16 file would damage it."""
+    from cgh.integrations.worktree import hide_footprint
+
+    main, wt = repo_and_worktree
+    before = "*.log\r\n".encode("utf-16")
+    exclude = _exclude_with(main, wt, before)
+
+    assert hide_footprint(wt) == []
+    assert exclude.read_bytes() == before
+    assert "exclude as it was" in capsys.readouterr().err

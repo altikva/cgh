@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import time
 from argparse import Namespace
@@ -124,7 +125,7 @@ def test_an_old_release_is_brought_up_to_date(tmp_path, refresh):
     assert after["GEMINI.md"][0] == NEW_BLOCK.encode()
 
     code, out = refresh()
-    assert code == 0 and "All up to date." in out
+    assert code == 0 and "Installed texts are up to date." in out
     assert snapshot(tmp_path) == after
 
 
@@ -135,7 +136,7 @@ def test_a_replaced_file_keeps_its_line_endings_and_mode(tmp_path, refresh):
     assert refresh()[0] == 0
     expected = installer.CLAUDE_RULE_TEXT.replace("\n", "\r\n").encode()
     assert rule.read_bytes() == expected and rule.stat().st_mode == mode
-    assert "All up to date." in refresh()[1]
+    assert "Installed texts are up to date." in refresh()[1]
 
 
 @pytest.mark.parametrize(
@@ -191,10 +192,51 @@ def test_a_block_cgh_cannot_tell_apart_is_kept(tmp_path, refresh, raw, why):
     assert agents.read_bytes() == raw.encode()
 
 
+def test_two_old_blocks_of_one_file_are_both_updated(tmp_path, refresh, monkeypatch):
+    from cgh.integrations import text_refresh
+
+    start, end = text_refresh.marks("codegraph", "skills")
+    skills = f"{start}\n\n## Skills of an older version\n\n{end}\n"
+    released = {
+        kind: {text_refresh.digest(block.rstrip().encode()): "v0.0.1"}
+        for kind, block in (("usage", OLD_BLOCK), ("skills", skills))
+    }
+    listed = tmp_path / "released.json"
+    listed.write_text(json.dumps(released), encoding="utf-8")
+    monkeypatch.setattr(text_refresh, "RELEASED", listed)
+
+    agents = put(tmp_path, "AGENTS.md", f"# Mine\n\n{skills}\nMid.\n\n{OLD_BLOCK}")
+    assert "2 updated." in refresh()[1]
+    new_skills = installer._format_agents_md_section()[0]
+    expected = f"# Mine\n\n{new_skills}\nMid.\n\n{NEW_BLOCK}"
+    assert agents.read_bytes() == expected.encode()
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        OLD_BLOCK.replace("local code", "my code", 1),
+        OLD_BLOCK.replace(END, ""),
+        "# The block is gone\n",
+    ],
+)
+def test_a_block_changed_after_the_scan_is_kept(tmp_path, now):
+    from cgh.integrations.text_refresh import Scan
+
+    agents = put(tmp_path, "AGENTS.md", OLD_BLOCK)
+    scan = Scan(tmp_path)
+    assert scan.count("old") == 1
+    agents.write_bytes(now.encode())
+    scan.refresh()
+    assert agents.read_bytes() == now.encode()
+    (text,) = scan.texts
+    assert text.state == "kept" and "it changed" in text.why
+
+
 def test_the_exit_codes_of_a_dry_run(tmp_path, refresh, monkeypatch):
     rule = put(tmp_path, CLAUDE_RULE, installer.CLAUDE_RULE_TEXT)
     code, out = refresh(dry_run=True)
-    assert code == 0 and "All up to date. Nothing was written." in out
+    assert code == 0 and "Installed texts are up to date. Nothing was written." in out
 
     rule.write_text(OLD_RULE, encoding="utf-8")
     put(tmp_path, "AGENTS.md", OLD_BLOCK)
@@ -328,7 +370,6 @@ def test_every_text_of_today_is_in_the_released_list(tmp_path):
     spec = importlib.util.spec_from_file_location("released_texts", path)
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
-    import json
 
     listed = json.loads(script.RELEASED.read_text(encoding="utf-8"))
     today = script.install(REPO, "cgh.integrations.skill_installer", tmp_path / "work")

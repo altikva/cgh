@@ -81,6 +81,8 @@ class Text:
         try:
             if self.marks is None:
                 done = replace_file(self.path, self.old, _unix(self.new))
+            elif not self._block_is_unchanged(*self.marks):
+                done = False
             else:
                 start, end = self.marks
                 block, folder = self.new.decode(), self.path.parent
@@ -92,6 +94,16 @@ class Text:
             self.state, self.why = "error", f"cannot be written ({exc.strerror})"
             return
         self.state, self.why = ("updated", "") if done else ("kept", _CHANGED)
+
+    def _block_is_unchanged(self, start: str, end: str) -> bool:
+        """Whether the file still holds the block that was compared: edit_block
+        replaces whatever is between the marks. The rest of the file may have
+        changed, by the update of its other block for one."""
+        try:
+            block = read_block(self.path.read_bytes(), start, end)
+        except ValueError:
+            return False
+        return block is not None and block.rstrip(b"\r\n") == self.old
 
 
 class Scan:

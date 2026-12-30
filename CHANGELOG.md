@@ -8,6 +8,8 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-30
+
 ### Removed
 - **17 MCP tools that agents did not use.** Over eight months and 47 projects,
   10 tools made 95 % of the agent calls and 39 made none. What to use instead:
@@ -63,14 +65,13 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   and copies it over in one transaction, with the same rows. Later indexes
   write to DuckDB directly, as before. Stopping a first index with Ctrl-C keeps
   what it indexed; a killed process now starts over.
-- **cgh takes less room in every session.** Claude Code loads the 24 core tools
-  upfront, and their descriptions explained every field of every answer. They
-  now say when to use the tool and what to do with the answer: 22,400
-  characters down to 8,400. The detail moved to `docs/MCP_TOOLS.md`. The server
-  instructions go from 3,000 to 1,650 characters, so older Claude Code versions,
-  which cut them at 2,048, read them whole. In all, cgh
-  adds 30,200 characters to the first request of a session instead of 46,300. No
-  tool, argument or answer changed.
+- **cgh takes less room in every session.** The descriptions of the tools Claude
+  Code loads upfront explained every field of every answer. They now say when to
+  use the tool and what to do with the answer, and the detail moved to
+  `docs/MCP_TOOLS.md`. The server instructions go from 3,000 to 1,700
+  characters, so older Claude Code versions, which cut them at 2,048, read them
+  whole. With the shorter tool list, cgh adds 24,600 characters to the first
+  request of a session instead of 42,300.
 - **With hook answers on, a source file over 12 KB is answered with its
   outline.** A full Read of a source file of 12 to 32 KB used to get the outline
   beside the whole file, so the agent paid for both. It is now denied with the
@@ -3406,7 +3407,8 @@ Highlights from this line:
 
 First tagged release on PyPI.
 
-[Unreleased]: https://github.com/altikva/cgh/compare/v0.21.1...HEAD
+[Unreleased]: https://github.com/altikva/cgh/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/altikva/cgh/compare/v0.21.1...v0.22.0
 [0.21.1]: https://github.com/altikva/cgh/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/altikva/cgh/compare/v0.20.1...v0.21.0
 [0.20.1]: https://github.com/altikva/cgh/compare/v0.20.0...v0.20.1

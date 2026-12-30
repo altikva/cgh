@@ -283,3 +283,33 @@ def test_modules_that_export_each_other_end(tmp_path):
         },
     )
     assert calls("c.js::run") == set()
+
+
+def test_the_code_wins_over_the_types_that_describe_it(tmp_path):
+    calls, _ = _index(
+        tmp_path,
+        {
+            "package.json": '{"name": "app", "main": "app.js"}',
+            "app.js": "function create() {}\nmodule.exports = create;\n",
+            "app.d.ts": "declare function create(): void;\nexport default create;\n",
+            "test/a.js": "const app = require('../app');\nfunction run() { app(); }\n",
+            "test/b.js": "const app = require('..');\nfunction run() { app(); }\n",
+        },
+    )
+    assert calls("test/a.js::run") == {"app.js::create"}
+    assert calls("test/b.js::run") == {"app.js::create"}
+
+
+def test_a_dot_in_a_module_name_is_not_an_extension(tmp_path):
+    calls, _ = _index(
+        tmp_path,
+        {
+            "a.js": "exports.go = function () {};\n",
+            "a.helper.js": "exports.go = function () {};\n",
+            "b.js": "const h = require('./a.helper');\nfunction run() { h.go(); }\n",
+            "c.ts": "import { go } from './d.js';\nfunction run() { go(); }\n",
+            "d.ts": "export function go() {}\n",
+        },
+    )
+    assert calls("b.js::run") == {"a.helper.js::go"}
+    assert calls("c.ts::run") == {"d.ts::go"}

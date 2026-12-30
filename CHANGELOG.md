@@ -69,8 +69,17 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   through. Over the pinned bench repos, the outline and one symbol weigh a
   tenth of such a file. Files without an outline keep the 32 KB limit, and
   nothing changes with answers off, the default (#478).
+- **`recorded` in `knowledge_list` is now the date a note was first written.**
+  For a note promoted or shared from another checkout it gave the date of the
+  copy, so an old note shared yesterday looked new.
 
 ### Added
+- **Every `knowledge_search` hit says when it was `recorded`.** Only the first
+  one had a date, as an epoch number, so two notes that disagree could not be
+  told apart by age. At the default limit the answer keeps its size: the end of
+  a long first body makes room. A newer note worded otherwise can still be
+  missing from the answer (#664), so `knowledge_record` now asks to pass the old
+  note in `supersedes` when a value changes.
 - **`knowledge_search` can add notes close in meaning, off by default.** The
   store matched words only, so a question worded otherwise than the note, or in
   another language, missed it. With `CGH_KNOWLEDGE_SEMANTIC=on` and a

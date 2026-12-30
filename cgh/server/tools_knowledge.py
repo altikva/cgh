@@ -26,42 +26,61 @@ from cgh.server._budget import dumps_answer
 # step and leaves the rest one knowledge_list(entry_id=...) call away.
 SEARCH_TARGET_BYTES = 2_500
 
+# What the `recorded` date of one hit weighs in an answer, as received.
+_DATE_BYTES = 35
+
 
 def _fit_search_answer(
-    payload: dict, drop_hits: bool, target: int = SEARCH_TARGET_BYTES
+    payload: dict,
+    drop_hits: bool,
+    target: int = SEARCH_TARGET_BYTES,
+    spare_dates: bool = True,
 ) -> None:
     """Bring a shaped knowledge_search answer near ``target`` bytes: first
     the body heads of the briefs go, from the last one up, then (with
     ``drop_hits``, i.e. the caller kept the default limit) the last briefs,
-    then the first hit's body is clipped further. The first hit always stays."""
+    then the first hit's body is clipped further. The first hit always stays.
+
+    The dates of the hits cost no brief: with ``drop_hits`` the end of the
+    first body pays for them, and briefs go only when it is too short. A
+    larger page carries them on top of ``target``."""
     from cgh.server._budget import answer_bytes
     from cgh.state.knowledge_recall import clip
 
     hits: list[dict] = payload.get("hits") or []
+
+    def size() -> int:
+        dates = sum("recorded" in h for h in hits) if spare_dates else 0
+        return answer_bytes(payload) - _DATE_BYTES * dates
+
     for h in reversed(hits[1:]):
-        if answer_bytes(payload) <= target:
-            return
+        if size() <= target:
+            break
         if h.pop("body", None):
             h["body_clipped"] = True
     dropped = 0
-    while drop_hits and len(hits) > 1 and answer_bytes(payload) > target:
+    while drop_hits and len(hits) > 1 and size() > target:
         hits.pop()
         dropped += 1
     if dropped:
-        payload["dropped"] = dropped
+        payload["dropped"] = payload.get("dropped", 0) + dropped
         payload["hint"] = "Pass a larger limit for more hits."
     # Characters, not bytes, and escaping weighs more than one per quote or
     # line break: measure again after each cut.
     for _ in range(3):
-        excess = answer_bytes(payload) - target
+        excess = (answer_bytes(payload) if drop_hits else size()) - target
         if not hits or excess <= 0 or not isinstance(hits[0].get("body"), str):
             break
         body = hits[0]["body"]
         keep = max(300, len(body) - excess - 16)
         if keep >= len(body):
             break
-        hits[0]["body"], _ = clip(body, keep)
+        # A cut made for the dates alone stops at a word: the last line end
+        # can be hundreds of characters back.
+        hits[0]["body"], _ = clip(body, keep, at_line=size() > target)
         hits[0]["body_clipped"] = True
+    if drop_hits and size() < answer_bytes(payload) > target:
+        _fit_search_answer(payload, drop_hits, target, spare_dates=False)
 
 
 # Byte target for a knowledge_list answer at the default limit, for the same
@@ -453,7 +472,7 @@ def register(mcp) -> None:
               in its body makes check_action apply it, for instance
               `cgh-rule: refuse git.push branch=main|develop`.
         tags, file_refs: comma-separated.
-        supersedes: id of the entry this one replaces.
+        supersedes: id of the note replaced. When a value changes, find it first.
         contradicts: id of an entry this one overturns.
         namespace: "repo" (default) or a shared store's name.
         symptom: a raw error line, so a look-alike error recalls the entry.
@@ -579,7 +598,9 @@ def register(mcp) -> None:
         scope: "all" adds the federated subrepos.
 
         The first hit has its body, the others a brief: read one whole with
-        knowledge_list(entry_id=<id>).
+        knowledge_list(entry_id=<id>). `recorded` is when a note was first
+        written: compare dates when two hits disagree. A newer note worded
+        otherwise may be missing.
         """
         from cgh.state import knowledge_recall as _kr
         from cgh.state import knowledge_vectors as _kv

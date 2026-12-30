@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from cgh.state.call_log import (
     get_stats,
     knowledge_record,
     knowledge_search,
+    knowledge_search_ro,
     record_recall_outcome,
     reset_for_tests,
 )
@@ -311,10 +313,103 @@ def test_first_hit_keeps_its_body_others_are_briefs(tool, store):
     for h in rest:
         assert set(h) <= {
             "id", "title", "kind", "tags", "confidence", "body",
-            "body_clipped", "outcome", "scope",
+            "body_clipped", "outcome", "scope", "recorded",
         }  # fmt: skip
         assert len(h.get("body", "")) <= kr.BRIEF_BODY + len(" [...]")
+    assert all(h["recorded"].endswith("Z") for h in out["hits"])
     assert "knowledge_list(entry_id=" in out["read_more"]
+
+
+YEAR_AGO, WRITTEN = 1_700_000_000.0, "2023-11-14T22:13Z"
+
+
+@pytest.mark.parametrize("ns", ["repo", "org-platform"])
+def test_a_copied_note_shows_when_it_was_first_written(store, monkeypatch, ns):
+    """A note promoted or shared gets a new ts: its age is the original's."""
+    import cgh.server as _srv
+    from cgh.server.tools_knowledge import register
+
+    monkeypatch.setattr("cgh.core.config.GLOBAL_DIR", store / "home")
+    monkeypatch.setattr(_srv, "_root", store)
+    register(m := _FakeMcp())
+    copy = {"namespace": ns, "origin_ts": YEAR_AGO, "promoted_at": time.time()}
+    knowledge_record("Zebra quota", "Ten zebras.", repo_root=store, **copy)
+    found = json.loads(m.tools["knowledge_search"](query="zebra", namespace=ns))
+    listed = json.loads(m.tools["knowledge_list"](namespace=ns))
+    assert found["hits"][0]["recorded"] == WRITTEN
+    assert "origin_ts" not in found["hits"][0]
+    notes = [e for e in listed["entries"] if e["title"] == "Zebra quota"]
+    assert [e["recorded"] for e in notes] == [WRITTEN]
+
+
+def test_a_store_without_origin_dates_shows_its_own(tmp_path):
+    db = tmp_path / "old.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "CREATE TABLE knowledge(id INTEGER PRIMARY KEY, kind, title, body, "
+            "tags, file_refs, session_id, ts, superseded_by)"
+        )
+        conn.execute(
+            "INSERT INTO knowledge VALUES (1,'note','Zebra','x','','','',?,NULL)",
+            (YEAR_AGO,),
+        )
+    conn.close()
+    hits = knowledge_search_ro(db, "zebra", recall=True, with_provenance=True)
+    kr.shape_hits(hits)
+    assert [h["recorded"] for h in hits] == [WRITTEN]
+
+
+@pytest.mark.parametrize("origin", [None, "", "last year", 0, float("inf")])
+def test_an_unreadable_origin_date_falls_back(origin):
+    assert kr.recorded_at({"ts": YEAR_AGO, "origin_ts": origin}) == WRITTEN
+    assert kr.recorded_at({"origin_ts": origin}) is None
+    hits = [{"id": 1, "body": "x", "origin_ts": origin}]
+    kr.shape_hits(hits)
+    assert "recorded" not in hits[0]
+
+
+@pytest.mark.parametrize("first", ["word " * 290, "line of a note\n" * 95, "short"])
+def test_dates_cost_no_note_at_the_byte_target(first):
+    """The end of the first body pays for the dates, not the other notes."""
+    from cgh.server._budget import answer_bytes
+    from cgh.server.tools_knowledge import SEARCH_TARGET_BYTES, _fit_search_answer
+
+    def fitted(dated: bool, title: str) -> dict:
+        hits = [{"id": i, "title": title, "body": "brief " * 30} for i in range(5)]
+        hits[0]["body"] = first
+        for h in hits if dated else []:
+            h["recorded"] = WRITTEN
+        _fit_search_answer(payload := {"hits": hits}, drop_hits=True)
+        assert answer_bytes(payload) <= SEARCH_TARGET_BYTES
+        return payload
+
+    for size in range(1, 60):
+        before, after = fitted(False, "t" * size), fitted(True, "t" * size)
+        if first != "short":
+            old, new = before["hits"], after["hits"]
+            assert [h.get("body") for h in new[1:]] == [h.get("body") for h in old[1:]]
+            assert len(old[0]["body"]) - len(new[0]["body"]) <= 250
+    fitted(True, "t" * 500)  # nothing to take from a short body: briefs go
+
+
+@pytest.mark.parametrize("limit, cut", [(40, False), (50, True)])
+def test_a_large_page_holds_the_ceiling_and_says_what_it_cut(tool, store, limit, cut):
+    from cgh.server._budget import ANSWER_MAX_BYTES, wire_bytes
+
+    _bulky(store, 50)
+    raw = tool(query="stale lock owner", limit=limit)
+    out = json.loads(raw)
+    assert all("recorded" in h for h in out["hits"])
+    assert ("dropped" in out) is cut
+    assert len(out["hits"]) + out.get("dropped", 0) == limit
+    assert wire_bytes(raw) <= ANSWER_MAX_BYTES
+
+
+def test_symptom_answers_carry_no_recorded_date(tool, store):
+    line = "database is locked"
+    knowledge_record("Locked", "Close it.", symptom=line, repo_root=store)
+    hits = json.loads(tool(symptom=line))["hits"]
+    assert hits and all("date" in h and "recorded" not in h for h in hits)
 
 
 def test_default_answer_stays_under_the_target(tool, store):

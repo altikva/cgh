@@ -1830,6 +1830,7 @@ def knowledge_search_ro(
     like = f"%{query}%"
     base = "id, kind, title, body, tags, file_refs, session_id, ts"
     prov = ", origin_repo, origin_id, namespace"
+    origin = ", NULL"  # until the store is known to have origin_ts
 
     def _run(cols: str) -> list:
         sql = f"SELECT {cols} FROM knowledge WHERE superseded_by IS NULL "
@@ -1848,11 +1849,14 @@ def knowledge_search_ro(
 
     has_prov = with_provenance
     try:
+        columns = conn.execute("PRAGMA table_info(knowledge)").fetchall()
+        if any(c[1] == "origin_ts" for c in columns):
+            origin = ", origin_ts"
         try:
-            rows = _run(base + prov) if with_provenance else _run(base)
+            rows = _run(base + origin + (prov if with_provenance else ""))
         except sqlite3.Error:
             # A store without the provenance columns (an old child): retry bare.
-            rows = _run(base)
+            rows = _run(base + origin)
             has_prov = False
     except sqlite3.Error:
         return []
@@ -1868,10 +1872,12 @@ def knowledge_search_ro(
         hit = _knowledge_row_to_dict(row[:8], score=1.0 / (i + 1))
         if conf is not None:
             hit["confidence"] = conf
+        if row[8] is not None:
+            hit["origin_ts"] = row[8]
         if has_prov:
-            hit["origin_repo"] = row[8]
-            hit["origin_id"] = row[9]
-            hit["namespace"] = row[10]
+            hit["origin_repo"] = row[9]
+            hit["origin_id"] = row[10]
+            hit["namespace"] = row[11]
         out.append(hit)
     return out
 

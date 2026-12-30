@@ -60,7 +60,11 @@ detail is here.
 - **`knowledge_record`** with `contradicts` retires the other entry when their
   tags overlap (`superseded`); an entry alike by its tags only is suggested,
   never retired. A rule line is echoed in `rules`, its mistakes in
-  `rule_errors`.
+  `rule_errors`. When a value changes (a limit, a date, an owner), find the old
+  note and pass its id in `supersedes`: otherwise both stay, and a search may
+  show only the old one.
+- **`knowledge_search`** and `knowledge_list` say when each note was first
+  `recorded` (UTC), also for a copy promoted or shared later.
 - **`check_action`** gives the deciding `rule`, how the input was read
   (`actions`), and with `no_rule` the `related` standing instructions. Rules
   come from this repo's store only. It is a reminder for an agent acting in good

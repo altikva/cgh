@@ -43,10 +43,11 @@ _log = logging.getLogger(__name__)
 
 ENV_VAR = "CGH_KNOWLEDGE_SEMANTIC"
 
-# Lowest cosine similarity at which a note is close enough in meaning. None
-# keeps meaning search off by default: no value has been measured on the model
-# yet, and an untried threshold brings unrelated notes into answers. Setting a
-# measured number here turns it on for everyone who has the model cached.
+# Lowest similarity at which a note is close enough, chosen on one half of the
+# invented questions and confirmed on the other (measure_knowledge_recall.py).
+MEASURED_THRESHOLD = 0.4
+# The threshold when nothing is set. None keeps meaning off: the model costs
+# about 640 MB of memory, a choice left to the user.
 DEFAULT_THRESHOLD: float | None = None
 
 # The longest a search waits for the model before answering by words.
@@ -81,11 +82,13 @@ _unsaved: dict[tuple[str, int], tuple[str, str, bytes]] = {}
 
 def threshold() -> float | None:
     """The similarity threshold in force, None when meaning search is off.
-    CGH_KNOWLEDGE_SEMANTIC overrides the default: a number between 0 and 1
-    turns it on with that threshold, anything else ("off") turns it off."""
+    CGH_KNOWLEDGE_SEMANTIC overrides the default: "on" takes the measured
+    threshold, a number between 0 and 1 its own, anything else turns it off."""
     raw = os.environ.get(ENV_VAR, "").strip()
     if not raw:
         return DEFAULT_THRESHOLD
+    if raw.lower() == "on":
+        return MEASURED_THRESHOLD
     try:
         value = float(raw)
     except ValueError:

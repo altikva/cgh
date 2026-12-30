@@ -167,6 +167,14 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   such a message first. cgh only read `initialize`, so `expose = "auto"` would
   have shown it the core set once the server library answers that message
   (#685).
+- **`cgh setup` and `cgh init` no longer change your text around cgh's block.**
+  An `AGENTS.md`, `GEMINI.md`, `CLAUDE.md` or `.bobignore` that was not UTF-8
+  lost its accented letters, and Windows line endings were rewritten in the
+  whole file. Only the bytes of the block change now. It takes the line endings
+  of the file, and a failed write leaves the original. When `CLAUDE.md` is a
+  link to `AGENTS.md`, the link stays and the file keeps one block, with the
+  full text. A UTF-16 file, a link out of the repo or a file with unpaired cgh
+  marks is left alone and named (#678).
 
 ## [0.21.1] - 2026-12-19
 

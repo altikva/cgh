@@ -113,6 +113,34 @@ def test_a_repair_cut_halfway_leaves_the_old_config(tmp_path, monkeypatch):
 
 
 @both
+def test_a_swap_that_fails_leaves_the_old_config(tmp_path, monkeypatch, write):
+    path = _config(tmp_path, _CONFIG)
+    real = os.replace
+    refused = []
+
+    def refuse(src, dst, **kwargs):
+        if Path(dst) == path:
+            refused.append(Path(src).read_bytes())
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(dst))
+        return real(src, dst, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", refuse)
+        if write is _setup:
+            with pytest.raises(PermissionError):
+                write(tmp_path)
+        else:
+            assert [item.file for item in write(tmp_path).unreadable] == [
+                ".codex/config.toml"
+            ]
+    # The new config was whole, next to the old one, when the swap failed.
+    [staged] = refused
+    assert _servers(staged)["cgh"]["command"] != "cgh"
+    assert path.read_bytes() == _CONFIG
+    assert os.listdir(path.parent) == ["config.toml"]
+
+
+@both
 def test_only_the_values_of_the_entry_change(tmp_path, write):
     path = _config(tmp_path, _CONFIG)
     os.chmod(path, 0o640)

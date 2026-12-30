@@ -1,0 +1,181 @@
+# -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
+# __creation__ = 2026-12-30
+# __author__ = "jndjama (Joy Ndjama)"
+# __copyright__ = "Copyright 2026 ALTIKVA."
+# __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
+# -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
+# Description: Measures what meaning adds to word search on invented notes, with
+#              the real model, and advises a similarity threshold. It is chosen
+#              on one half of the questions and judged once on the other. The
+#              rule, written in issue 547 before any measure: a net gain in both
+#              languages, French questions that find English notes, at most 2 of
+#              20 off-topic questions answered by meaning. No word hit can be
+#              lost: meaning only adds after them. Run:
+#
+#                HF_HUB_OFFLINE=1 uv run --extra neural \
+#                  python tests/test_state/measure_knowledge_recall.py
+#
+#              It never downloads the model. Not a test, pytest does not
+#              collect it.
+
+from __future__ import annotations
+
+import importlib.metadata
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import NamedTuple
+
+from knowledge_eval_fresh import OFF_TOPIC, QUESTIONS
+from knowledge_eval_set import CHOOSE, JUDGE, NOTES, half
+
+from cgh.core.embedder import MULTILINGUAL_MODEL, cached_multilingual_model
+from cgh.state import knowledge_vectors as kv
+from cgh.state.call_log import (
+    _get_conn,
+    knowledge_record,
+    knowledge_search,
+    reset_for_tests,
+)
+
+THRESHOLDS = [round(0.30 + 0.02 * i, 2) for i in range(31)]
+ENGLISH = ("para_en", "cross_en_question")
+FRENCH = ("para_fr", "cross_fr_question")
+_NOISE_ALLOWED = 2
+
+
+class Answer(NamedTuple):
+    """One question: whether the words found its note, and the notes meaning
+    adds at any similarity, as (similarity, is the right one)."""
+
+    by_words: bool
+    extras: list[tuple[float, bool]]
+
+
+class Score(NamedTuple):
+    words: dict[str, int]  # family -> questions found by words
+    gained: dict[str, int]  # family -> questions found only thanks to meaning
+    noisy: int  # off-topic questions meaning answers
+    extras: int  # notes added over the questions that have an answer
+
+
+def score(
+    answers: dict[str, list[Answer]], off: list[Answer], number: int, floor: float
+) -> Score:
+    words, gained, extras = {}, {}, 0
+    for family, all_cases in answers.items():
+        cases = half(all_cases, number)
+        kept = [[right for s, right in a.extras if s >= floor] for a in cases]
+        words[family] = sum(a.by_words for a in cases)
+        gained[family] = sum(
+            any(k) and not a.by_words for a, k in zip(cases, kept, strict=True)
+        )
+        extras += sum(map(len, kept))
+    noisy = sum(any(s >= floor for s, _ in a.extras) for a in half(off, number))
+    return Score(words, gained, noisy, extras)
+
+
+def holds(s: Score) -> bool:
+    return (
+        sum(s.gained[f] for f in ENGLISH) > 0
+        and sum(s.gained[f] for f in FRENCH) > 0
+        and s.gained["cross_fr_question"] > 0
+        and s.noisy <= _NOISE_ALLOWED
+    )
+
+
+def choose(answers: dict[str, list[Answer]], off: list[Answer]) -> float | None:
+    """The threshold that finds the most on the first half within the rule."""
+    scores = {t: score(answers, off, CHOOSE, t) for t in THRESHOLDS}
+    passing = [t for t, s in scores.items() if holds(s)]
+    return max(
+        passing,
+        key=lambda t: (sum(scores[t].gained.values()), -scores[t].noisy, t),
+        default=None,
+    )
+
+
+def show(s: Score) -> str:
+    families = " ".join(f"{f} {s.words[f]}+{s.gained[f]}" for f in s.words)
+    right = sum(s.gained.values())
+    each = f"{s.extras / right:.1f}" if right else "no"
+    return f"{families} | off-topic {s.noisy}/20 | {s.extras} added, {each} per gain"
+
+
+def report(answers: dict[str, list[Answer]], off: list[Answer]) -> float | None:
+    """Print the measure; the threshold when the rule holds on both halves."""
+    print("\nfamily words+gained, 20 questions each. First half, to choose:")
+    for t in THRESHOLDS:
+        s = score(answers, off, CHOOSE, t)
+        print(f"  {t:.2f} {'pass' if holds(s) else '    '} {show(s)}")
+    chosen = choose(answers, off)
+    if chosen is None:
+        print("no threshold meets the rule on the first half: keep it off")
+        return None
+    judged = score(answers, off, JUDGE, chosen)
+    print(f"chosen: {chosen}\nsecond half, the judge:\n  {show(judged)}")
+    if not holds(judged):
+        print("the rule fails on the judged half: keep it off")
+        return None
+    print("the rule holds on both halves")
+    return chosen
+
+
+def main() -> int:
+    import resource  # not on Windows, where the tests still import this file
+
+    if not kv.model_available():
+        print(
+            "No cached model. Fetch it once, on purpose, then run this again:\n"
+            '  uv run --extra neural python -c "from fastembed import TextEmbedding; '
+            f"TextEmbedding('{MULTILINGUAL_MODEL}')\""
+        )
+        return 2
+    folder = cached_multilingual_model()
+    size = sum(p.stat().st_size for p in folder.iterdir() if p.is_file())
+    print(f"{MULTILINGUAL_MODEL} at {folder.name}, {size / 1e6:.0f} MB")
+    print("fastembed", importlib.metadata.version("fastembed"))
+    kv.BUDGET_SECONDS = 600.0
+    memory = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        ids = {
+            key: knowledge_record(title, body, tags=tags, repo_root=root)
+            for key, (title, tags, body) in NOTES.items()
+        }
+        os.environ[kv.ENV_VAR] = "0.01"
+        start = time.perf_counter()
+        kv.meaning_for("warm up", repo_root=root)
+        print(f"load and encode {len(ids)} notes: {time.perf_counter() - start:.2f} s")
+        spent: list[float] = []
+
+        def ask(question: str, key: str | None) -> Answer:
+            words = knowledge_search(question, limit=5, repo_root=root, recall=True)
+            began = time.perf_counter()
+            extras = kv.extra_hits(question, words, repo_root=root)
+            spent.append(time.perf_counter() - began)
+            note = ids.get(key)
+            return Answer(
+                note in [h["id"] for h in words],
+                [(h["score"], h["id"] == note) for h in extras],
+            )
+
+        answers = {f: [ask(q, k) for q, k in qs] for f, qs in QUESTIONS.items()}
+        off = [ask(q, None) for q in OFF_TOPIC]
+        spent.sort()
+        print(f"added to each search, median: {spent[len(spent) // 2] * 1000:.1f} ms")
+        used = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - memory
+        print(f"memory: +{used / (1e6 if sys.platform == 'darwin' else 1e3):.0f} MB")
+        sql = "SELECT SUM(LENGTH(vector)) FROM knowledge_vec"
+        total = _get_conn(root).execute(sql).fetchone()[0]
+        print(f"vectors: {total / len(ids):.0f} bytes per note")
+        reset_for_tests()
+    report(answers, off)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

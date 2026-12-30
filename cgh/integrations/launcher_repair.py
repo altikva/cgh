@@ -96,9 +96,11 @@ def _load_json(path: Path) -> object:
 
 
 def _repair_toml(path: Path, command: str, args: list[str], write: bool) -> int:
-    import tomlkit
+    from tomlkit.toml_file import TOMLFile
 
-    doc = tomlkit.parse(path.read_text(encoding="utf-8"))
+    # TOMLFile keeps the line endings, read_text and write_text do not.
+    file = TOMLFile(path)
+    doc = file.read()
     servers = doc.get("mcp_servers")
     if not isinstance(servers, dict):
         return 0
@@ -115,7 +117,7 @@ def _repair_toml(path: Path, command: str, args: list[str], write: bool) -> int:
             entry["args"] = plain["args"]
             changed += 1
     if changed and write:
-        path.write_text(tomlkit.dumps(doc), encoding="utf-8")
+        file.write(doc)
     return changed
 
 

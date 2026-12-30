@@ -1983,10 +1983,10 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         mcp_msg = "fastmcp not installed"
     checks.append(("MCP server", mcp_ok, mcp_msg))
 
-    # 10. MCP server name: an older cgh registered "cgh"; the server
-    # still starts, but agents see mcp__cgh__ tools and the allow
+    # 10. MCP server name: an older cgh registered "codegraph"; the server
+    # still starts, but agents see mcp__codegraph__ tools and the allow
     # rules drift from what this version writes. A rename blocker is worse:
-    # a deny / ask rule or a guard hook keyed on mcp__cgh that the
+    # a deny / ask rule or a guard hook keyed on mcp__codegraph that the
     # rename would void (or already voided), or a settings layer that cannot
     # be read. That one is a failure, and blocks --strict.
     from cgh.integrations.mcp_name import (
@@ -2002,12 +2002,13 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         name_ok = False
         name_msg = (
             f"rename blocked by {len(blockers)} restriction(s) keyed on "
-            "mcp__cgh, see below"
+            "mcp__codegraph, see below"
         )
     elif pending:
         name_ok = False
         name_msg = (
-            f'still on the "cgh" name in {", ".join(pending)}: run {MIGRATE_COMMAND}'
+            f'still on the "codegraph" name in {", ".join(pending)}: '
+            f"run {MIGRATE_COMMAND}"
         )
     else:
         name_ok, name_msg = True, "cgh"
@@ -2118,6 +2119,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
 
     if audit is not None:
         _print_claude_audit(audit)
+    _print_text_report(root)
 
     # --strict: exit non-zero when a blocking check failed, so a script can gate
     # on it instead of parsing the table. Blocking excludes the optional
@@ -2154,6 +2156,30 @@ def _too_old_plugin_reasons(root: Path) -> list[str]:
         return [r.reason for r in load_plugins(root) if r.too_old]
     except Exception:
         return []
+
+
+def _print_text_report(root: Path) -> None:
+    """The texts cgh installed here, for every agent, that are not simply up
+    to date. Informational: it never blocks --strict."""
+    from cgh.integrations.text_refresh import Scan
+
+    try:
+        scan = Scan(root)
+    except Exception as exc:
+        console.print(
+            f"[yellow]!![/yellow] cgh texts not checked: {type(exc).__name__}"
+        )
+        return
+    if not scan.texts:
+        return
+    console.print("\n[bold]Texts cgh installed for your agents[/bold]")
+    for line in scan.report():
+        console.print(line, soft_wrap=True, markup=False, highlight=False)
+    if scan.count("old"):
+        console.print(
+            "[yellow]!![/yellow] [cyan]cgh setup refresh[/cyan] updates the old "
+            "ones and nothing else"
+        )
 
 
 def _print_claude_audit(audit: dict) -> None:
@@ -2251,7 +2277,8 @@ def _print_claude_audit(audit: dict) -> None:
         console.print(
             Panel(
                 "[yellow]Drift detected.[/yellow] Run [cyan]cgh setup claude[/cyan] "
-                "to install / refresh the missing or stale artifacts.",
+                "to install what is missing; it also overwrites edited skills. "
+                "For old texts alone, run [cyan]cgh setup refresh[/cyan].",
                 border_style="yellow",
             )
         )

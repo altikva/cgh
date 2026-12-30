@@ -228,6 +228,14 @@ def print_resume_header(root: Path, payload: dict) -> str:
         knowledge_list,
     )
 
+    try:
+        from cgh.integrations.text_refresh import session_line
+
+        if line := session_line(root):
+            print(line)
+    except Exception:
+        pass  # old texts must never cost the session its header
+
     # The same counts as the resume summary, so the header and the tool agree.
     counts = resume_counts(root)
     instructions = counts["standing_instructions"]

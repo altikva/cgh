@@ -29,7 +29,7 @@ from cgh.cli import (
 )
 from cgh.cli.init_report import STOPPED_PREFIX, InitRun
 from cgh.core.config import state_dir_for
-from cgh.core.managed_block import left_alone
+from cgh.core.managed_block import leave_alone, left_alone
 from cgh.core.utils import (
     ensure_dir,
     naming_path,
@@ -43,7 +43,7 @@ from cgh.integrations.mcp_name import (
 
 def _effective_server_key(root: Path) -> str:
     """The key this repo's server is (or will be) registered under: "cgh",
-    unless a rename blocker keeps the repo on "cgh"."""
+    unless a rename blocker keeps the repo on "codegraph"."""
     import json as _json
 
     from cgh.integrations.mcp_name import rename_blockers, server_key_for
@@ -68,7 +68,7 @@ def _configure_claude_auto_accept(root: Path) -> list[str]:
     Returns the list of patterns that were newly added.
 
     The wildcards follow the server's effective name: a repo a rename
-    blocker keeps on "cgh" gets the mcp__cgh wildcards. A
+    blocker keeps on "codegraph" gets the mcp__codegraph wildcards. A
     file that cannot be read is never rewritten: it may hold deny rules.
     """
     import json as _json
@@ -1015,7 +1015,7 @@ def _run_init(root: Path, args: argparse.Namespace, run: InitRun) -> None:
     # -- Step 1b: git hooks that keep the graph fresh after pull/merge/checkout --
     _install_git_reindex_hooks(root)
 
-    # -- Step 1c: an older cgh registered the MCP server as "cgh";
+    # -- Step 1c: an older cgh registered the MCP server as "codegraph";
     # rename it in every client config, whichever tools get picked below.
     migrate_mcp_server_name(root)
 
@@ -1575,10 +1575,10 @@ def _entry_commands(entry: object) -> list[str]:
     return [str(h.get("command", "")) for h in hooks if isinstance(h, dict)]
 
 
-# A command that already reindexes the repo: `cgh index`, `cgh index`,
-# an absolute path to either, `python -m cgh index`, a Windows `.exe`.
+# A command that already reindexes the repo: `cgh index`, an absolute path to
+# cgh, `python -m cgh index`, a Windows `.exe`.
 _REINDEX_COMMAND_RE = re.compile(
-    r"(?:^|[\s;&|(/\\])(?:cgh|cgh)(?:w?\.exe)?[\"']?\s+index(?=$|[\s;&|)])"
+    r"(?:^|[\s;&|(/\\])cgh(?:w?\.exe)?[\"']?\s+index(?=$|[\s;&|)])"
 )
 
 # Spec markers whose job a hand-written command can already do, and how to
@@ -1953,7 +1953,7 @@ def audit_claude_integration(root: Path) -> dict:
     report: dict = {}
 
     # .mcp.json, cgh entry present? An entry still under the legacy
-    # "cgh" name works but is reported, with its fix command.
+    # "codegraph" name works but is reported, with its fix command.
     from cgh.integrations.mcp_name import LEGACY_SERVER_KEY
 
     mcp_path = root / ".mcp.json"
@@ -2064,9 +2064,9 @@ def audit_claude_integration(root: Path) -> dict:
 
 def _load_mcp_config(path: Path, blocked: bool) -> tuple[dict, str]:
     """Read one client MCP config and pick the key the server goes under.
-    Unblocked, a legacy "cgh" entry is moved to "cgh" first, so the
+    Unblocked, a legacy "codegraph" entry is moved to "cgh" first, so the
     caller never writes both. Blocked by a rename blocker, the repo stays
-    on "cgh" and nothing is moved."""
+    on "codegraph" and nothing is moved."""
     import json as _json
 
     from cgh.integrations.mcp_name import migrate_servers, server_key_for
@@ -2092,22 +2092,46 @@ def _write_mcp_entry(path: Path, entry: dict, blocked: bool) -> None:
     write_json_file(path, data)
 
 
-def _write_mcp_entry_toml(path: Path, entry: dict, blocked: bool) -> None:
+def _write_mcp_entry_toml(path: Path, entry: dict, blocked: bool) -> bool:
     """Register the cgh server in a TOML client config (Codex config.toml).
 
     Codex reads MCP servers from a [mcp_servers.<name>] table, not from the
-    JSON .mcp.json. Comments and other tables the user wrote are preserved;
-    settings they added to the entry (env, a longer timeout) are kept and the
-    command and its arguments are refreshed. Other servers are untouched."""
+    JSON .mcp.json. Line endings, comments and other tables the user wrote are
+    preserved; settings they added to the entry (env, a longer timeout) are
+    kept and the command and its arguments are refreshed. Other servers are
+    untouched. False when the file is not one cgh can edit: it is left as it
+    was and named."""
     import tomlkit
+    from tomlkit.exceptions import ParseError, TOMLKitError
+    from tomlkit.toml_file import TOMLFile
 
     from cgh.integrations.mcp_name import migrate_servers, server_key_for
 
-    doc = (
-        tomlkit.parse(path.read_text(encoding="utf-8"))
-        if path.exists()
-        else tomlkit.document()
-    )
+    # Not read_text and write_text: they turn the line endings into those of
+    # the system.
+    file = TOMLFile(path)
+    old = None
+    if path.exists():
+        if path.read_bytes().startswith(b"\xef\xbb\xbf"):
+            leave_alone(str(path), "it starts with a UTF-8 byte order mark")
+            return False
+        try:
+            doc = file.read()
+        except UnicodeDecodeError:
+            leave_alone(str(path), "it is not in UTF-8, the encoding of TOML")
+            return False
+        except TOMLKitError as exc:
+            # Not the message of tomlkit: it can quote the file. Only a
+            # ParseError has a position, a key given twice in an inline table
+            # raises another error.
+            why = "it is not valid TOML"
+            if isinstance(exc, ParseError):
+                why += f" (line {exc.line}, column {exc.col})"
+            leave_alone(str(path), why)
+            return False
+        old = tomlkit.dumps(doc)
+    else:
+        doc = tomlkit.document()
     servers = doc.get("mcp_servers")
     if not isinstance(servers, dict):
         servers = tomlkit.table()
@@ -2116,17 +2140,21 @@ def _write_mcp_entry_toml(path: Path, entry: dict, blocked: bool) -> None:
         migrate_servers(servers)
     key = server_key_for(servers, blocked)
     previous = servers.get(key)
-    merged = {**(previous if isinstance(previous, dict) else {}), **entry}
-    table = tomlkit.table()
-    for k, v in merged.items():
-        table[k] = v
-    servers[key] = table
-    with naming_path(path):
-        path.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    # Edited in place: a rebuilt table loses the comments written in it.
+    table = previous if isinstance(previous, dict) else tomlkit.table()
+    for k, v in entry.items():
+        if table.get(k) != v:
+            table[k] = v
+    if table is not previous:
+        servers[key] = table
+    if tomlkit.dumps(doc) != old:
+        with naming_path(path):
+            file.write(doc)
+    return True
 
 
 def print_rename_blockers(blockers: list, forced: bool = False) -> None:
-    """Say what stops the cgh to cgh rename, and how to clear it."""
+    """Say what stops the codegraph to cgh rename, and how to clear it."""
     from cgh.integrations.mcp_name import MIGRATE_COMMAND, UPGRADING_DOC
 
     if forced:
@@ -2149,7 +2177,7 @@ def print_rename_blockers(blockers: list, forced: bool = False) -> None:
 
 
 def migrate_mcp_server_name(root: Path) -> None:
-    """Move every config an older cgh wrote from the "cgh" server
+    """Move every config an older cgh wrote from the "codegraph" server
     name to "cgh", and print what changed. Nothing moves while a rename
     blocker stands: the blockers are printed instead."""
     from cgh.integrations.mcp_name import migrate_repo
@@ -2160,11 +2188,13 @@ def migrate_mcp_server_name(root: Path) -> None:
         return
     for rel in result.servers:
         console.print(
-            f"    [yellow]~[/yellow] {rel} [dim](MCP server renamed cgh to cgh)[/dim]"
+            f"    [yellow]~[/yellow] {rel} "
+            "[dim](MCP server renamed codegraph to cgh)[/dim]"
         )
     for rel in result.settings:
         console.print(
-            f"    [yellow]~[/yellow] {rel} [dim](mcp__cgh rules now mcp__cgh)[/dim]"
+            f"    [yellow]~[/yellow] {rel} "
+            "[dim](mcp__codegraph rules now mcp__cgh)[/dim]"
         )
 
 
@@ -2174,7 +2204,7 @@ def _install_integration(root: Path, tool: str, overwrite_skills: bool = True) -
 
     from cgh.integrations.mcp_name import rename_blockers
 
-    # A rename blocker keeps the server on "cgh": writing "cgh" would
+    # A rename blocker keeps the server on "codegraph": writing "cgh" would
     # void a deny rule or a guard hook keyed on the old tool names.
     blocked = bool(rename_blockers(root))
 
@@ -2274,10 +2304,11 @@ def _install_integration(root: Path, tool: str, overwrite_skills: bool = True) -
         codex_dir = root / ".codex"
         ensure_dir(codex_dir)
         mcp_path = codex_dir / "config.toml"
-        _write_mcp_entry_toml(mcp_path, mcp_entry, blocked)
-        console.print(
-            "    [green]+[/green] .codex/config.toml [dim](MCP server for Codex)[/dim]"
-        )
+        if _write_mcp_entry_toml(mcp_path, mcp_entry, blocked):
+            console.print(
+                "    [green]+[/green] .codex/config.toml "
+                "[dim](MCP server for Codex)[/dim]"
+            )
         _skills_line("AGENTS.md", install_codex(root))
 
     elif tool == "gemini":
@@ -2411,17 +2442,17 @@ def cmd_parsers(args) -> None:
 
 def _setup_migrate(root: Path, force: bool = False) -> None:
     """`cgh setup migrate`: rename the MCP server entry and its rules from
-    "cgh" to "cgh", and nothing else. No integration is installed or
+    "codegraph" to "cgh", and nothing else. No integration is installed or
     refreshed, so a repo set up for one client is not handed the others.
 
     Fails closed: while a rename blocker stands (a deny / ask rule or a
-    hook matcher keyed on mcp__cgh that the rename would void, or an
+    hook matcher keyed on mcp__codegraph that the rename would void, or an
     unreadable settings layer), nothing changes and the command exits 1.
     --force renames anyway, with a loud warning."""
     from cgh.integrations.mcp_name import migrate_repo
 
     console.print(
-        Panel("[bold]MCP server name: cgh to cgh[/bold]", border_style="cyan")
+        Panel("[bold]MCP server name: codegraph to cgh[/bold]", border_style="cyan")
     )
     result = migrate_repo(root, force=force)
     if result.blocked:
@@ -2436,7 +2467,7 @@ def _setup_migrate(root: Path, force: bool = False) -> None:
         console.print(f"    [yellow]~[/yellow] {rel} [dim](server key now cgh)[/dim]")
     for rel in result.settings:
         console.print(
-            f"    [yellow]~[/yellow] {rel} [dim](mcp__cgh rules now mcp__cgh; "
+            f"    [yellow]~[/yellow] {rel} [dim](mcp__codegraph rules now mcp__cgh; "
             "deny and ask rules kept, with a mcp__cgh twin)[/dim]"
         )
     if not result.changed:
@@ -2487,6 +2518,51 @@ def _setup_repair(root: Path, dry_run: bool = False) -> None:
     )
 
 
+def _setup_refresh(root: Path, dry_run: bool = False) -> None:
+    """`cgh setup refresh`: bring the texts cgh installed under `root` up to
+    date, and nothing else. A text a person edited is kept and named.
+
+    Exits 2 when a file could not be read or written. A dry run exits 1 when
+    there is something to update."""
+    from cgh.integrations.text_refresh import Scan
+    from cgh.integrations.worktree import in_git_worktree
+
+    def show(line: str = "") -> None:
+        console.print(line, soft_wrap=True, markup=False, highlight=False)
+
+    scan = Scan(root)
+    if not scan.texts and not scan.current:
+        show("No cgh text in this repo. `cgh init` installs them.")
+        return
+    if not dry_run:
+        scan.refresh()
+
+    show("cgh texts in this repo\n")
+    for line in scan.report():
+        show(line)
+    if scan.texts:
+        show()
+    changed, failed = scan.count("old") + scan.count("updated"), scan.count("error")
+    totals = [f"{changed} {'to update' if dry_run else 'updated'}"]
+    for number, label in (
+        (scan.count("kept"), "kept"),
+        (scan.count("retired"), "not shipped"),
+        (failed, "failed"),
+    ):
+        if number:
+            totals.append(f"{number} {label}")
+    summary = ", ".join(totals)
+    if not changed and len(totals) == 1:
+        summary = "Installed texts are up to date"
+    show(summary + (". Nothing was written." if dry_run else "."))
+    if changed and in_git_worktree(root):
+        show("In this worktree, git does not show changes to files `cgh init` hid.")
+    if failed:
+        raise SystemExit(2)
+    if dry_run and changed:
+        raise SystemExit(1)
+
+
 def cmd_setup(args) -> None:
     """
     Generate integration files for AI tools.
@@ -2503,7 +2579,8 @@ def cmd_setup(args) -> None:
 
     console.print(LOGO)
 
-    valid = ("claude", "cursor", "codex", "gemini", "bob", "all", "migrate", "repair")
+    valid = ("claude", "cursor", "codex", "gemini", "bob", "all")
+    valid += ("migrate", "repair", "refresh")
     if target not in valid:
         console.print(f"[dim]Unknown target: {target}[/dim]")
         console.print(f"[dim]Options: {', '.join(valid)}[/dim]")
@@ -2515,6 +2592,10 @@ def cmd_setup(args) -> None:
 
     if target == "repair":
         _setup_repair(root, dry_run=bool(getattr(args, "dry_run", False)))
+        return
+
+    if target == "refresh":
+        _setup_refresh(root, dry_run=bool(getattr(args, "dry_run", False)))
         return
 
     targets = (

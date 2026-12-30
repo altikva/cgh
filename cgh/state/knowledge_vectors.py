@@ -13,9 +13,9 @@
 #              A note longer than the model reads is cut in pieces, and its
 #              best piece counts. Vectors are computed at search time and kept
 #              in knowledge_vec, redone when a note's text or the model
-#              changes. The embedder,
-#              and numpy with it, is imported only when the threshold turns the
-#              feature on: off costs nothing. A search waits
+#              changes. The model runs in its own process (core/embedder.py),
+#              started only when the threshold turns the feature on: off costs
+#              nothing. A search waits
 #              BUDGET_SECONDS at most and otherwise answers by words; the next
 #              one carries on where this one stopped. Meaning is used only once
 #              every note searched has a vector: a half-encoded store would
@@ -45,9 +45,9 @@ ENV_VAR = "CGH_KNOWLEDGE_SEMANTIC"
 
 # Lowest similarity at which a note is close enough, chosen on one half of the
 # invented questions and confirmed on the other (measure_knowledge_recall.py).
-MEASURED_THRESHOLD = 0.4
+MEASURED_THRESHOLD = 0.64
 # The threshold when nothing is set. None keeps meaning off: the model costs
-# about 640 MB of memory, a choice left to the user.
+# about 750 MB of memory while notes are searched, a choice left to the user.
 DEFAULT_THRESHOLD: float | None = None
 
 # The longest a search waits for the model before answering by words.
@@ -75,6 +75,7 @@ _CREATE = (
 _BUSY = threading.Lock()
 _embedder: Embedder | None = None
 _load_failed = False
+_warned = False  # said once that the model is missing
 # Vectors the store refused (read-only, or locked by another process), kept so
 # they are not computed again: (db, entry id) -> (model, text hash, vector).
 _unsaved: dict[tuple[str, int], tuple[str, str, bytes]] = {}
@@ -102,7 +103,8 @@ def model_available() -> bool:
 
     return (
         cached_multilingual_model() is not None
-        and importlib.util.find_spec("fastembed") is not None
+        and importlib.util.find_spec("onnxruntime") is not None
+        and importlib.util.find_spec("tokenizers") is not None
     )
 
 
@@ -114,10 +116,12 @@ def note_pieces(title: str, tags: str, body: str) -> list[str]:
 
 
 def reset_for_tests() -> None:
-    global _embedder, _load_failed
+    global _embedder, _load_failed, _warned
     with _BUSY:
+        if hasattr(_embedder, "close"):
+            _embedder.close()
         _embedder = None
-        _load_failed = False
+        _load_failed = _warned = False
         _unsaved.clear()
 
 
@@ -131,11 +135,19 @@ def meaning_for(
     """(entry id, similarity) of the repo's live notes at or above the
     threshold, closest first. None when the search has to stay by words: meaning
     search off, no cached model, a load failure, or the time budget spent."""
+    global _warned
     floor = threshold()
     if floor is None or _load_failed or not query.strip():
         return None
     try:
         if not model_available():
+            if not _warned:
+                _warned = True
+                _log.warning(
+                    "%s is on but its model is not on this machine, so notes are "
+                    'searched by words. See "Search by meaning" in docs/MEMORY.md.',
+                    ENV_VAR,
+                )
             return None
         deadline = time.monotonic() + BUDGET_SECONDS
         if not _BUSY.acquire(timeout=BUDGET_SECONDS):

@@ -550,3 +550,17 @@ def test_setup_keeps_a_launcher_hook_off_windows(tmp_path, monkeypatch):
     assert "cgh _hook_precheck_bash" in first
     ci._install_integration(tmp_path, "claude")
     assert _text(tmp_path, ".claude", "settings.local.json") == first
+
+
+def test_repair_keeps_the_line_endings_of_the_codex_config(tmp_path):
+    path = tmp_path / ".codex" / "config.toml"
+    path.parent.mkdir()
+    head = '# r\u00e9glages\r\nmodel = "o3"\r\n\r\n[mcp_servers.cgh]\r\n'.encode()
+    tail = b'startup_timeout_sec = 30\r\n\r\n[mcp_servers.keep]\r\ncommand = "node"\r\n'
+    path.write_bytes(head + b'command = "cgh"\r\nargs = ["serve"]\r\n' + tail)
+
+    assert repair_repo(tmp_path, python=WIN_PYTHON, windows=True).changed
+    after = path.read_bytes()
+    assert after.startswith(head)
+    assert after.endswith(tail)
+    assert after.count(b"\r\n") == after.count(b"\n")

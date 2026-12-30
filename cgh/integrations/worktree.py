@@ -19,10 +19,12 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
 from cgh.core.config import state_dir_for
+from cgh.core.managed_block import leave_alone, line_ending, why_no_text
 
 # The paths cgh init writes or edits. Files are classified per path; skill and
 # rule dirs are matched by glob because their exact names depend on which
@@ -167,35 +169,32 @@ def _path_status(root: Path, rel: str) -> str:
     return "clean"
 
 
-def _add_excludes(root: Path, patterns: list[str]) -> None:
-    """Append gitignore patterns to the worktree's shared info/exclude, once."""
+def _add_excludes(root: Path, patterns: list[str]) -> bool:
+    """Append gitignore patterns to the worktree's shared info/exclude, once.
+    The file is a person's: it is compared and extended as bytes, whatever its
+    encoding. False when the patterns could not be added."""
     path = _exclude_file(root)
     if path is None:
-        return
+        return False
     try:
-        existing = (
-            set(path.read_text(encoding="utf-8").splitlines())
-            if path.exists()
-            else set()
-        )
-        new = [p for p in patterns if p not in existing]
+        data = path.read_bytes() if path.exists() else b""
+        if why := why_no_text(data):
+            leave_alone(str(path), why)
+            return False
+        # As git reads it: a line ends on a line feed, and a carriage return
+        # just before it is not part of the pattern.
+        existing = {line.removesuffix(b"\r") for line in data.split(b"\n")}
+        new = [p for p in map(os.fsencode, patterns) if p not in existing]
         if not new:
-            return
+            return True
+        newline = b"\r\n" if line_ending(data) == b"\r\n" else b"\n"
+        lead = b"" if not data or data.endswith(b"\n") else newline
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as fh:
-            if existing and not _ends_with_newline(path):
-                fh.write("\n")
-            fh.write("\n".join(new) + "\n")
+        with open(path, "ab") as fh:
+            fh.write(lead + b"".join(p + newline for p in new))
     except OSError:
-        return
-
-
-def _ends_with_newline(path: Path) -> bool:
-    try:
-        data = path.read_bytes()
-    except OSError:
-        return True
-    return not data or data.endswith(b"\n")
+        return False
+    return True
 
 
 def hide_footprint(root: str | Path, *, enabled: bool = True) -> list[str]:
@@ -220,8 +219,7 @@ def hide_footprint(root: str | Path, *, enabled: bool = True) -> list[str]:
             if res.returncode == 0:
                 hidden.append(rel)
         elif status == "untracked":
-            to_exclude.append("/" + rel)
-            hidden.append(rel)
-    if to_exclude:
-        _add_excludes(root, to_exclude)
+            to_exclude.append(rel)
+    if to_exclude and _add_excludes(root, ["/" + rel for rel in to_exclude]):
+        hidden += to_exclude
     return hidden

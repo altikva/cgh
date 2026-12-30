@@ -1,0 +1,176 @@
+# -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
+# __creation__ = 2026-12-30
+# __author__ = "jndjama (Joy Ndjama)"
+# __copyright__ = "Copyright 2026 ALTIKVA."
+# __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
+# -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
+# Description: Questions kept aside to judge a model and a threshold chosen on
+#              knowledge_eval_fresh. Written before the chosen model was run on
+#              any of them, one per note of knowledge_eval_set, half in the
+#              language of the note and half in the other. Do not tune on them:
+#              once a choice has been made with these, write new ones.
+
+from __future__ import annotations
+
+# family -> (question, key of the note that answers it)
+QUESTIONS: dict[str, list[tuple[str, str]]] = {
+    "para_en": [
+        ("daemon refuses to boot since the machine rebooted unexpectedly", "lock"),
+        ("our new CSS isn't picked up until people clear their history", "cache"),
+        ("we charge twice because the callback comes in several times", "retry"),
+        ("pulling the image takes forever", "docker"),
+        ("OPTIONS request comes back 401", "cors"),
+        ("opening one purchase hammers MySQL", "nplus1"),
+        ("partner site shows our widget but nobody stays authenticated", "cookie"),
+        (
+            "everything recomputes at the same moment when the entry goes away",
+            "stampede",
+        ),
+        ("/bin/bash^M no such file", "crlf"),
+        ("spinner never ends even though the file is there", "progress"),
+        ("remote rejects my commits after lunch", "token"),
+        ("unit test only breaks for the night shift", "flaky"),
+        ("the subdomain works for me but not for a colleague", "dns"),
+        ("too many open handles to postgres at peak hours", "pool"),
+        ("traffic triples and we still run two pods", "autoscale"),
+        ("plan says destroy after I moved code into a module", "terraform"),
+        ("portrait pictures appear lying on their side", "rotation"),
+        ("PDF has empty boxes instead of graphs", "charts"),
+        ("popup can't be dismissed without a mouse", "dialog"),
+        ("order of the specs changes whether they succeed", "envleak"),
+    ],
+    "cross_en_question": [
+        ("landing screen takes ages for new visitors", "lenteur"),
+        ("browser warns the staging site isn't safe any more", "certificat"),
+        ("someone's bug fix vanished once two people's work was combined", "fusion"),
+        ("Bob@Example.com can't log in but bob@example.com can", "majuscules"),
+        ("pressing back wipes everything I typed", "saisie"),
+        ("leading digit missing from customers' mobile numbers", "zero"),
+        ("store locator shows a grey box", "carte"),
+        ("switching to German removes my items", "panier"),
+        ("we sold more units than we had", "stock"),
+        ("person who left the company can still open the dashboard", "depart"),
+        ("recovered database lacks the uploaded documents", "sauvegarde"),
+        ("users see raw strings like home.title", "traduction"),
+        ("amount due is off by 0.01", "arrondi"),
+        ("one server says the credentials are not valid yet", "horloge"),
+        ("$100 comes ahead of $20 in ascending order", "tri"),
+        ("page views inflated by crawlers", "robots"),
+        ("customers combine several promo codes", "remise"),
+        ("I see somebody else's face next to my name", "avatar"),
+        ("input loses the caret while typing", "focus"),
+        ("scanner can't read our printed labels", "qr"),
+    ],
+    "para_fr": [
+        ("nos messages automatiques finissent dans les spams", "courriel"),
+        ("le fournisseur de textos nous a coupés, on en a trop envoyé", "quota"),
+        ("tout le monde doit se reconnecter après une mise en production", "session"),
+        ("plus un octet de libre sur la machine", "disque"),
+        ("le mois et le jour sont inversés à l'écran", "formatdate"),
+        (
+            "on dit au client que son lien pour changer de mot de passe a déjà servi",
+            "reinitialisation",
+        ),
+        (
+            "plus aucune alerte sur le téléphone depuis que j'ai réinstallé",
+            "notification",
+        ),
+        ("écran noir à la lecture du film sous Firefox", "video"),
+        ("l'état financier mensuel est interminable à produire", "compta"),
+        (
+            "un gros document joint n'arrive jamais et personne n'est prévenu",
+            "piecejointe",
+        ),
+        ("le client a été prélevé deux fois", "paiement"),
+        ("erreur 403 quand l'application écrit dans le bucket", "droits"),
+        ("plus rien n'est consommé, les travaux s'accumulent", "file_attente"),
+        ("la liste s'ouvre sous la boîte de dialogue", "menu"),
+        (
+            "risque d'injection quand un client ouvre l'export dans un tableur",
+            "formules",
+        ),
+        ("notre ordre de virement est rejeté car altéré", "signature"),
+        ("le téléphone chauffe et se décharge même sans utiliser l'appli", "batterie"),
+        ("les vieux favoris mènent à une page introuvable", "redirection"),
+        ("le motif du transfert bancaire est coupé", "libelle"),
+        ("mauvais pourcentage d'impôt pour un acheteur belge", "tva"),
+    ],
+    "cross_fr_question": [
+        (
+            "la connexion lâche au bout de trente secondes derrière le réseau de l'entreprise",
+            "proxy",
+        ),
+        ("le job d'extraction consomme toute la RAM", "memory"),
+        ("on voit un mot de passe en clair dans la sortie de la CI", "secret"),
+        ("certaines lignes n'apparaissent sur aucune page de l'API", "pagination"),
+        ("le paquet publié n'a pas le bon numéro", "shallow"),
+        ("chercher « aujourd'hui » ne renvoie rien", "apostrophe"),
+        ("un texte très long bloque un cœur à 100 %", "regex"),
+        (
+            "la mise en production a supprimé des données ailleurs sur le disque",
+            "symlink",
+        ),
+        ("les clients ont vu une nouveauté qu'on n'avait pas encore lancée", "flag"),
+        ("l'application plante dans le métro", "offline"),
+        (
+            "plus personne ne peut commander pendant la mise à jour du schéma",
+            "migration",
+        ),
+        ("les é deviennent des Ã© dans le fichier importé", "encoding"),
+        ("les ventes du soir tombent sur le lendemain", "timezone"),
+        ("les gens qui n'ont pas mis à jour l'application ont des erreurs", "rename"),
+        ("les conteneurs redémarrent en boucle avant d'être prêts", "probe"),
+        ("ça compilait hier et plus ce matin sans aucun commit", "pinning"),
+        (
+            "les suggestions ne correspondent pas à ce que je viens de taper",
+            "autocomplete",
+        ),
+        ("toute l'équipe reçoit des erreurs 429 en même temps", "ratelimit"),
+        ("je modifie ma fiche et l'ancienne valeur revient à l'affichage", "replica"),
+        ("le script plante sur « mon rapport.txt »", "spaces"),
+    ],
+}
+
+# Questions no note answers, half of them about software.
+OFF_TOPIC: tuple[str, ...] = (
+    "how do we name our git branches",
+    "where is the OpenAPI file generated",
+    "switch the project from npm to pnpm",
+    "which Python versions do we support",
+    "set up a local Kafka cluster",
+    "add a keyboard shortcut to the editor",
+    "how to mock the clock in Go",
+    "convert this module to async",
+    "who reviews changes to the mobile team's code",
+    "upgrade React to the next major",
+    "comment lancer le projet sous Windows",
+    "où sont définies les couleurs du graphique",
+    "ajouter un linter pour le SQL",
+    "quelle est la politique de rétention des pull requests",
+    "générer la documentation de l'API",
+    "brancher un nouveau fournisseur d'authentification",
+    "écrire un plugin pour l'éditeur",
+    "mesurer la couverture de code",
+    "choisir entre REST et gRPC",
+    "passer le dépôt en monorepo",
+    "what temperature to roast a chicken",
+    "cheap flights to Lisbon in spring",
+    "how long do goldfish live",
+    "rules of the offside in football",
+    "best exercises for lower back pain",
+    "how to tune a guitar by ear",
+    "who painted the night watch",
+    "when to plant tomatoes",
+    "difference between a violin and a viola",
+    "how to fold a fitted sheet",
+    "recette du gratin dauphinois",
+    "quel est le plus haut sommet d'Afrique",
+    "comment enlever une tache de vin",
+    "horaires de la piscine municipale",
+    "idées de cadeau pour un enfant de six ans",
+    "combien de temps cuire un œuf mollet",
+    "histoire de la tour Eiffel",
+    "apprendre à nager à l'âge adulte",
+    "quand tailler les rosiers",
+    "règles du jeu de belote",
+)

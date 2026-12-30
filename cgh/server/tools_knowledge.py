@@ -457,37 +457,21 @@ def register(mcp) -> None:
         symptom: str = "",
     ) -> str:
         """
-        Persist a distilled knowledge entry so future sessions can recall it.
-
-        Use this when you notice something worth remembering:
-          - a pattern the codebase follows ("all handlers return X")
-          - a decision and its rationale ("we chose Stripe over PayPal because…")
-          - a gotcha ("DuckDB rejects a RO open while a RW conn is live")
-          - a user style preference ("user prefers French in commit bodies")
-          - a glossary entry ("RFM = Recency, Frequency, Monetary")
+        Save a note that later sessions will recall: a decision and its reason,
+        a gotcha, a convention, a user preference.
 
         kind: pattern | decision | gotcha | style | glossary | note |
-              standing_instruction (durable rules and corrections from the
-              user; these lead every resume bundle). A line
-              `cgh-rule: <refuse|ask|allow> <verb> [key=glob ...]` in its
-              body makes it a rule check_action applies, for instance
-              `cgh-rule: refuse git.push branch=main|develop`; the answer
-              echoes the parsed `rules` and any `rule_errors`.
-        tags: comma-separated, short. These ARE the glossary index.
-        file_refs: comma-separated canonical file paths involved.
-        session_id: optional, stamps the entry with the current session.
-        supersedes: optional id of an entry this one replaces; the old
-              entry stops appearing in searches and bundles.
-        contradicts: optional id of a live entry this note overturns. With tag
-              overlap it auto-supersedes that entry (reported as "superseded");
-              a tag-only look-alike is only suggested, never retired for you.
-        namespace: logical scope the entry belongs to; defaults to "repo".
-        ticket: issue or ticket the entry came from, e.g. "media#412".
-        author: who recorded it; filled in from git user.name when left blank.
-        origin_repo: the repo it came from; filled in from the current repo
-              when left blank.
-        symptom: a raw error line to remember this entry by; recorded as a
-              normalised signature so a look-alike error recalls it.
+              standing_instruction (a durable rule from the user, shown at every
+              resume). A line `cgh-rule: <refuse|ask|allow> <verb> [key=glob ...]`
+              in its body makes check_action apply it, for instance
+              `cgh-rule: refuse git.push branch=main|develop`.
+        tags, file_refs: comma-separated.
+        supersedes: id of the entry this one replaces.
+        contradicts: id of an entry this one overturns.
+        namespace: "repo" (default) or a shared store's name.
+        symptom: a raw error line, so a look-alike error recalls the entry.
+        ticket, author and origin_repo are optional; the last two fill in from
+        git.
         """
         from cgh.state.call_log import (
             _VALID_KINDS,
@@ -595,45 +579,20 @@ def register(mcp) -> None:
         symptom: str = "",
     ) -> str:
         """
-        Search the NOTES saved by agents and people in earlier sessions
-        (decisions, gotchas, papercuts, conventions), not the code. Use it
-        when facing a problem you suspect was solved before. To find code,
-        use symbol_lookup, search_symbols, fts_search (code described in
-        words), pattern_search or context_for_task instead: an empty
-        result here says nothing about what the code contains.
+        Search the NOTES saved in earlier sessions (decisions, gotchas,
+        papercuts, conventions), not the code. Use it when a problem may have
+        been solved before. For code use symbol_lookup, fts_search or
+        pattern_search: an empty result here says nothing about the code.
 
-        kind: optional filter, pattern/decision/gotcha/style/glossary/
-              note/standing_instruction
-        namespace: by default this repo's store AND the shared stores it is
-              subscribed to (the "fleet") are searched together, each shared
-              hit tagged with its `namespace` and `scope`. Pass a shared name
-              (e.g. "org-platform") to search only that store, or a local
-              facet ("repo", "ticket:<id>") to search only this repo's.
-        scope: legacy, and rarely needed. The default already reads the
-              subscribed shared stores; pass "all" only to ALSO fan out to
-              federated subrepos' knowledge read-only, each hit tagged with a
-              `scope` field naming the subrepo it came from.
-        symptom: paste an error / log line to recall diagnoses posted for a
-              look-alike error across the fleet, FALSE TRAILS INCLUDED (the
-              normal search buries dead ends; this surfaces them). Each hit
-              carries a `verdict`; shared hits are marked `untrusted`. For a
-              split confirmed / false-trail answer, use knowledge_diagnose.
+        symptom: paste an error line to recall look-alike errors, false trails
+              included.
+        kind: optional filter (see knowledge_record).
+        namespace: empty reads this repo's notes and its shared stores; a name
+              reads one store. Shared hits are marked `untrusted`.
+        scope: "all" adds the federated subrepos.
 
-        Ranking follows recorded outcomes (knowledge_outcome): entries
-        that proved useful rank up, dead ends and corrected entries rank
-        down, and every rated hit carries an `outcome` summary (status:
-        preferred, useful, contested, dead_end, corrected or faded).
-
-        A sentence is fine, French or English: words are matched on their
-        stem, without accents or case, and with common synonyms (lock and
-        verrou, stale and périmé, token and jeton). Every hit carries a
-        `confidence` (high, medium or low) and the answer a best
-        `confidence`. When nothing matches, `suggestion` gives the
-        knowledge_record kind and tags to use once the problem is solved.
-
-        To stay small, the first hit carries its body (clipped near 1.5 KB)
-        and the others a brief: id, title, tags, confidence and the start
-        of the body. Read any entry whole with knowledge_list(entry_id=<id>).
+        The first hit has its body, the others a brief: read one whole with
+        knowledge_list(entry_id=<id>).
         """
         from cgh.state import knowledge_recall as _kr
         from cgh.state.call_log import is_shared_namespace, record_recall_outcome
@@ -826,33 +785,10 @@ def register(mcp) -> None:
         namespace: str = "",
     ) -> str:
         """
-        Browse the notes saved in earlier sessions (not the code), newest
-        first. Useful at session kickoff to see what's already known
-        before re-deriving. To find code use the code tools (symbol_lookup,
-        fts_search, pattern_search, context_for_task).
-
-        Each entry comes as a brief: id, title, kind, tags, `recorded`
-        (UTC), outcome status when rated, and the first 200 characters of
-        the body. Pass entry_id to read one entry whole, body, file_refs and
-        `provenance` included (for instance a brief from here or from
-        knowledge_search); the other filters are then ignored.
-
-        namespace: by default this repo's notes AND the shared stores it is
-              subscribed to (the "fleet") are listed together, each shared
-              brief tagged with its `namespace` and `scope`. Pass a shared
-              name (e.g. "org-platform") to list only that store, or a local
-              facet ("repo", "ticket:<id>") to list only this repo's.
-
-        Pagination: pass `offset` to page through results. Response includes
-        `total`, `returned`, `has_more`, and `next_offset` so the caller can
-        follow up without counting locally. At the default limit the answer
-        stays near 2.5 KB: the last briefs past it are left out, counted in
-        `dropped`, and `next_offset` points at the first one. A larger
-        explicit limit is only cut at the 10 KB ceiling.
-
-        Entries with recorded outcomes are tiered first (useful, then
-        unrated or contested, then dead ends, then corrected), newest
-        first inside each tier.
+        Browse the notes saved in earlier sessions (not the code), as briefs.
+        entry_id reads one entry whole. Page with `offset` (`next_offset` in
+        the answer); filter with kind, tag, session_id or namespace. To find
+        code use symbol_lookup, fts_search or pattern_search.
         """
         from cgh.server._budget import TOOL_CAPS, cap_answer, dumps_answer
         from cgh.state.call_log import is_shared_namespace, knowledge_count
@@ -1076,13 +1012,8 @@ def register(mcp) -> None:
         file_refs: str = "",
     ) -> str:
         """
-        Context-compaction helper: save a distilled summary of the current
-        session as a knowledge entry (kind='note'). Call this BEFORE the
-        client truncates / summarizes the conversation so the digest
-        survives into future sessions.
-
-        The session_id is stamped on the entry so you can later filter
-        with knowledge_list(session_id=...).
+        Save a summary of this session as a note BEFORE the client compacts the
+        conversation, so later sessions can read it.
         """
         from cgh.state.call_log import knowledge_record as _record
 

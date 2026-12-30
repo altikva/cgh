@@ -359,35 +359,22 @@ from cgh.integrations.tool_guide import SEARCH_GUIDE
 
 mcp = FastMCP(
     name="cgh",
+    # Under 2,048 characters: Claude Code before 2.1.296 cuts the rest, and
+    # every client loads this text in every session.
     instructions=(
-        "cgh, the context graph hub: the project memory of your coding agents,\n"
-        "plus a code and document graph and the Claude Code memory/plan index.\n\n"
-        "CALL THESE TOOLS BEFORE READING FILES, they return exact file paths\n"
-        "and line numbers so you only read the specific lines you need.\n"
-        "Paths are relative to the answer's `root` (a federated subrepo's\n"
-        "rows: to `roots[scope]`); join the two for a tool that wants an\n"
-        "absolute path, such as Read.\n\n" + SEARCH_GUIDE + "\n"
-        "Tool execution is SERVER-SIDE and costs zero model tokens; the JSON\n"
-        "response is capped. In doubt, call the tool: almost always cheaper\n"
-        "than Read/Grep over full files. knowledge_search is NOT a code\n"
-        "search, it reads saved notes, never the code.\n\n"
+        "cgh is this repo's code and document graph, plus the notes, memory and\n"
+        "plans of earlier sessions. Call it BEFORE Read or Grep, then read only\n"
+        "the lines it gives. Paths are relative to the answer's `root` (a\n"
+        "subrepo's rows: to `roots[scope]`).\n\n" + SEARCH_GUIDE + "\n"
         "Reflexes:\n"
-        "  • Session start / after compaction: resume(session_id?), ONE call\n"
-        "    returns standing instructions + digests + knowledge + plans; when\n"
-        "    last_session is your own, continue from its next step.\n"
-        "  • Context ~80% full: knowledge_record(...) then checkpoint(...);\n"
-        "    they survive compaction, raw conversation does NOT.\n"
-        "  • Durable rule stated mid-session: knowledge_record(\n"
-        "    kind='standing_instruction', ...), it leads every resume.\n"
-        "  • After git pull / checkout / rebase: scan_status, then\n"
-        "    incremental_reindex if stale. An answer tagged stale: true is\n"
-        "    not trustworthy when empty, confirm with pattern_search.\n"
-        "  • Federated repo (subrepos in config.toml): read tools fan out to\n"
-        "    each subrepo; every row carries a `scope`, use it to route Read\n"
-        "    and disambiguate. Cross-repo edges are not inferred; knowledge,\n"
-        "    memory and plans are never federated.\n"
-        "Only use Read for the exact line range a tool returned. Detail: the\n"
-        "cgh rule file and the cgh-use-cgh skill.\n"
+        "  - Context nearly full: knowledge_record(...) then checkpoint(...).\n"
+        "  - The user states a lasting rule: knowledge_record(\n"
+        "    kind='standing_instruction', ...).\n"
+        "  - After git pull, checkout or rebase: scan_status, then\n"
+        "    incremental_reindex if stale. An empty answer tagged stale: true\n"
+        "    proves nothing, confirm with pattern_search.\n"
+        "  - Subrepos: each row has a `scope`. Cross-repo calls are not\n"
+        "    inferred, and notes, memory and plans stay per repo.\n"
     ),
 )
 

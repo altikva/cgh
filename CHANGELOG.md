@@ -15,6 +15,14 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   and copies it over in one transaction, with the same rows. Later indexes
   write to DuckDB directly, as before. Stopping a first index with Ctrl-C keeps
   what it indexed; a killed process now starts over.
+- **cgh takes less room in every session.** Claude Code loads the 24 core tools
+  upfront, and their descriptions explained every field of every answer. They
+  now say when to use the tool and what to do with the answer: 22,400
+  characters down to 8,400. The detail moved to `docs/MCP_TOOLS.md`. The server
+  instructions go from 3,000 to 1,650 characters, so older Claude Code versions,
+  which cut them at 2,048, read them whole. In all, cgh
+  adds 30,200 characters to the first request of a session instead of 46,300. No
+  tool, argument or answer changed.
 
 ### Fixed
 - **Claude Code sees every cgh tool again.** `[tools] expose = "auto"` lists the

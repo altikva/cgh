@@ -19,6 +19,53 @@ tests/test_server/test_wire_caps.py
 
 `find_callers` and `search_symbols` rows read `  line name...` under their path (`  102 register resolved`, `  108 function answer_bytes`); `symbol_lookup` writes one line per definition, `path:start-end kind name`, with the doc on the next indented line. Other fields follow as `key=value`. A value is bare when it is a plain word or path and compact JSON otherwise; a hit text holding a newline, a tab or a leading quote is JSON-quoted. Null and empty values are left out. A cut `pattern_search` answer ends with a `[cut]` section counting the hits left out per file. Text answers hold the same size ceiling, measured on the text. Without `format`, the `[mcp] answer_format` setting decides (see [CONFIGURATION.md](CONFIGURATION.md)); the `cgh` CLI and the hooks always get JSON.
 
+### What the answers carry
+
+Agents load the tool descriptions in every session, so those stay short. The
+detail is here.
+
+- **`confidence`** is `high`, `medium` or `low`. A low or empty answer says
+  `why` and gives `next`, a call to try. `symbol_lookup` adds `candidates`
+  (close names) on a near miss.
+- **A sentence instead of a name or a pattern** ("where are webhooks retried")
+  is understood by `pattern_search`, `symbol_lookup` and `search_symbols`: the
+  identifiers it names are searched, and its words with their French and
+  English synonyms go through the full-text index. `interpreted_as` and
+  `expanded` say what was searched. `pattern_search` then adds `symbols`,
+  `docs` and `symbols_more`, the count of symbols cut to fit.
+- **`text_matches`** (`symbol_lookup`, `fts_search`) is a bounded grep for an
+  identifier the graph does not define: a comment, a string, a config value, or
+  a file cgh does not parse.
+- **Order.** Definitions come before Markdown sections and tests, then the most
+  imported and the most recently changed files.
+- **`pattern_search`** clips each line to about 160 characters around the match
+  and respects `.gitignore`. Past its size, `shown` and `more` count what was
+  left out per file and `top_dirs` gives globs to pass back. `capped: true`
+  means `max_results` was reached and more hits may exist.
+- **`search_symbols`** also takes the kinds `tf_module_arg`, `tf_provider`,
+  `tf_moved`, `tf_import` and `tf_removed`. It echoes `kinds` and `name_only`.
+- **`find_callers` and `find_callees` on a Terraform address** return the blocks
+  that use it, and the blocks it references. When several functions share the
+  name, each caller lists the matched files in `targets`.
+- **`endpoints`** answers `{total, tests_excluded, by_framework}`. `full_paths`
+  is empty and `full_path_partial` true when a prefix is not a string literal. A
+  route declared for any method passes every `method` filter.
+- **`scan_status`** also gives `indexed_at`, `current_sha`, `dirty` and up to
+  200 `changed_files`.
+- **`semantic_search`** scores are cosines, comparable across scopes. BM25
+  scores from `fts_search` are not.
+- **`knowledge_search`** matches words on their stem, without accents or case,
+  with common synonyms. The first hit's body is clipped near 1.5 KB. When
+  nothing matches, `suggestion` gives the kind and tags to record later.
+- **`knowledge_record`** with `contradicts` retires the other entry when their
+  tags overlap (`superseded`); an entry alike by its tags only is suggested,
+  never retired. A rule line is echoed in `rules`, its mistakes in
+  `rule_errors`.
+- **`check_action`** gives the deciding `rule`, how the input was read
+  (`actions`), and with `no_rule` the `related` standing instructions. Rules
+  come from this repo's store only. It is a reminder for an agent acting in good
+  faith, not a sandbox.
+
 ### Architecture Awareness (call these FIRST)
 
 | Tool | Description |

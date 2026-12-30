@@ -12,27 +12,21 @@
 from __future__ import annotations
 
 SEARCH_GUIDE = """\
-Which cgh tool answers which question. Questions about the CODE go to the
-code tools; knowledge_search never searches the code.
+About the CODE:
+  - Where is X defined ............. symbol_lookup(name)
+  - A name you only half know ...... search_symbols(query)
+  - Code described in words ........ fts_search(query), a sentence is fine
+  - Starting a task ................ context_for_task(task)
+  - Who calls X / what X calls ..... find_callers(name) / find_callees(name)
+  - Every place a text occurs ...... pattern_search(pattern, glob?)
+  - Files around a feature ......... domain_map(keyword)
+  - What a file holds .............. file_summary(path)
+  - Markdown docs .................. search_docs(query)
+  - What breaks, what to test ...... impact_report(files), tests_for(path)
 
-About the code:
-  - Where is X defined, what is X ........ symbol_lookup(name)
-  - A name you only half know ............ search_symbols(query)
-  - Code about a concept, in words ....... fts_search(query)
-      a sentence is fine, French or English ("relance des webhooks en
-      echec"): it matches symbol names and docstrings
-  - Starting a task, broad question ...... context_for_task(task)
-  - Who calls X / what X calls ........... find_callers(name) / find_callees(name)
-  - Every place a string or regex occurs . pattern_search(pattern, glob?)
-  - Files around a feature keyword ....... domain_map(keyword)
-  - What a file holds, before reading it . file_summary(path)
-  - Markdown docs ........................ search_docs(query)
-  - What breaks / which tests to run ..... impact_report(files), tests_for(path)
-
-Notes saved by agents and people, NOT code:
-  - knowledge_search(query) / knowledge_list(): decisions, gotchas,
-    papercuts recorded in earlier sessions. Use it to check whether a
-    problem was already solved. An empty result says nothing about the code.
-  - memory_search / plan_search: the user's agent memory and plan files.
-  - resume(): once at session start, to reload the last session.
+Notes from earlier sessions, NOT code:
+  - knowledge_search(query): was this problem already solved? An empty
+    result says nothing about the code.
+  - memory_search / plan_search: the user's agent memory and plans.
+  - resume(): once at session start, reloads the last session.
 """

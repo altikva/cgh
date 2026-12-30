@@ -297,7 +297,9 @@ def print_resume_header(root: Path, payload: dict) -> str:
         f"{instructions} standing instruction(s), {digests} session "
         f"digest(s), {plans} plan(s)."
     )
-    if instructions:
+    if instructions or str(payload.get("source") or "") == "compact":
+        # After a compaction the conversation has lost its detail: resume gives
+        # it back, with or without a standing instruction.
         print(
             "Call the cgh `resume` tool (optionally with your task) "
             "to load it before re-deriving anything: a short summary, "

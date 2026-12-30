@@ -70,13 +70,17 @@ median size. That makes its saving a ceiling, not what a session will show.
 ```bash
 python -m bench.agent_trial                       # check the tickets, no model
 python -m bench.agent_trial --max-total-usd 10    # run, up to that amount
+python -m bench.agent_trial --arms no-cgh answers-off --max-total-usd 10
 ```
 
 Claude Code solves the tickets of `agent_trial.yaml` with cgh installed, hook
 answers off then on, and the merged pull request's own tests say whether it
-did. `--max-run-usd` (1 by default) caps each run through Claude Code's own
+did. `--arms no-cgh answers-off` compares Claude Code without cgh to Claude Code
+with it. The cgh arms get its hooks and MCP server, as the plugin installs them,
+and an index built before the clock starts. One short session per arm comes
+first, left out of the results: it pays for the prompt cache. `--max-run-usd` (1 by default) caps each run through Claude Code's own
 budget option. The repos are public, so the model may know the fix: compare the
-two arms, not the solve rate alone.
+arms, not the solve rate alone.
 
 **Run it on a machine that holds no secret.** The agent gets `Bash` and your
 whole environment, tokens included, and nothing confines it to its checkout.

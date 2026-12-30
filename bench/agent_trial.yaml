@@ -1,4 +1,4 @@
-# Tickets of the two-arm agent trial (agent_trial.py): merged pull requests of
+# Tickets of the live agent trial (agent_trial.py): merged pull requests of
 # the pinned repos, picked because their own tests fail before the change and
 # pass after it. The prompt says what to change, never where.
 tasks:

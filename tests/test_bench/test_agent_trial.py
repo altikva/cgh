@@ -106,3 +106,55 @@ def test_a_second_launch_keeps_the_first_results(work, tmp_path, monkeypatch):
     assert seen == ["m1 1.0", "m1 1.0", "m2 2.0", "m2 2.0"]
     assert {r["cgh_version"] for r in rows} == {f"{trial.__version__}+abc1234"}
     assert all(r["started"] and r["solved"] for r in rows)
+
+
+def _transcript(server: str, *tools: str) -> str:
+    use = [{"type": "tool_use", "name": t, "input": {}} for t in tools]
+    servers = [{"name": "cgh", "status": server}] if server else []
+    events = [
+        {"type": "system", "subtype": "init", "mcp_servers": servers},
+        {"type": "assistant", "message": {"content": use}},
+        {"type": "result", "total_cost_usd": 0.1, "num_turns": 1},
+    ]
+    return "\n".join(json.dumps(e) for e in events)
+
+
+def _run_session(arm, tmp_path, monkeypatch, transcript):
+    calls: list[list[str]] = []
+
+    def checkout(_task, name):
+        tree = trial.fresh_dir(name)
+        (tree / ".git" / "info").mkdir(parents=True)
+        return tree
+
+    def fake_run(args, **_kw):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=transcript, stderr="")
+
+    monkeypatch.setattr(trial, "checkout", checkout)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    trial.WORK_DIR.mkdir(parents=True)
+    _tree, row = trial.session(
+        {"id": "t"}, arm, "x", "do it", tmp_path, "m", 1.0, "now"
+    )
+    return calls, row
+
+
+def test_the_arm_without_cgh_gets_nothing_of_it(work, tmp_path, monkeypatch):
+    calls, row = _run_session("no-cgh", tmp_path, monkeypatch, _transcript("", "Read"))
+    assert len(calls) == 1  # neither an index nor an owner to stop
+    assert "cgh" not in " ".join(calls[0])
+    assert (row["cgh_calls"], row["cgh_server"]) == (0, "")
+
+
+def test_the_arms_with_cgh_count_its_calls(work, tmp_path, monkeypatch):
+    text = _transcript("connected", "Read", "mcp__cgh__symbol_lookup")
+    calls, row = _run_session("answers-off", tmp_path, monkeypatch, text)
+    claude = next(c for c in calls if c[0] == "claude")
+    assert "mcp__cgh" in claude[claude.index("--allowedTools") + 1]
+    assert (row["cgh_calls"], row["whole_reads"]) == (1, 1)
+
+
+def test_a_cgh_server_that_failed_stops_the_trial(work, tmp_path, monkeypatch):
+    with pytest.raises(trial.BenchError, match="did not start"):
+        _run_session("answers-off", tmp_path, monkeypatch, _transcript("failed"))

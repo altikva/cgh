@@ -7,11 +7,11 @@
 # __maintainer__ = "jndjama (Joy Ndjama)"
 # __email__ = "joy.ndjama@altikva.com"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
-# Description: Tier 3, a live two-arm trial. Claude Code solves the tickets of
-#              agent_trial.yaml with cgh installed, hook answers off or on, and
-#              the merged pull request's own tests judge the result. It costs
-#              money: without --max-total-usd it only checks the tickets, and
-#              calls no model.
+# Description: Tier 3, a live trial. Claude Code solves the tickets of
+#              agent_trial.yaml without cgh, or with cgh and hook answers off
+#              or on (--arms), and the merged pull request's own tests judge
+#              the result. It costs money: without --max-total-usd it only
+#              checks the tickets, and calls no model.
 
 from __future__ import annotations
 
@@ -43,10 +43,12 @@ from cgh import __version__
 
 # Outside the repo: an agent reads the instruction files of every parent folder.
 WORK_DIR = Path(tempfile.gettempdir()).resolve() / "cgh-bench-agent-trial"
-ARMS = {"answers-off": "0", "answers-on": "1"}
+# CGH_HOOK_ANSWERS of each arm; None runs Claude Code without cgh.
+ARMS = {"no-cgh": None, "answers-off": "0", "answers-on": "1"}
+DEFAULT_ARMS = ["answers-off", "answers-on"]
 # pytest 9.1 dropped a private name the flask fixtures of these commits use.
 TEST_DEPS = ["pytest<9", "python-dotenv", "asgiref", "pytest-httpbin", "pytest-mock"]
-TOOLS = "Read,Edit,Write,Grep,Glob,Bash,mcp__cgh"
+TOOLS = "Read,Edit,Write,Grep,Glob,Bash"
 
 
 def sh(args: list[str], cwd: Path | None = None, **kw: Any) -> str:
@@ -136,13 +138,13 @@ def make_venv(task: dict[str, Any]) -> Path:
     return venv
 
 
-def run_env(tree: Path, venv: Path, answers: str) -> dict[str, str]:
+def run_env(tree: Path, venv: Path, answers: str | None) -> dict[str, str]:
     return {
         **os.environ,
         "PATH": f"{venv / 'bin'}{os.pathsep}{os.environ['PATH']}",
         "VIRTUAL_ENV": str(venv),
         "PYTHONPATH": str(tree / "src"),
-        "CGH_HOOK_ANSWERS": answers,
+        "CGH_HOOK_ANSWERS": answers or "0",
     }
 
 
@@ -196,9 +198,11 @@ def agent_config(tree: Path) -> tuple[str, str]:
 
 
 def read_transcript(text: str) -> dict[str, Any]:
-    """Cost and token totals of a stream-json run, and its Read calls."""
+    """Cost and token totals of a stream-json run, its Read and cgh calls, and
+    the state of its cgh server ("" when it has none)."""
     result: dict[str, Any] | None = None
-    whole = ranged = denied = 0
+    whole = ranged = denied = cgh_calls = 0
+    server = ""
     for line in text.splitlines():
         try:
             event = json.loads(line)
@@ -206,8 +210,13 @@ def read_transcript(text: str) -> dict[str, Any]:
             continue
         if event.get("type") == "result":
             result = event
+        if event.get("subtype") == "init":
+            states = {s["name"]: s["status"] for s in event.get("mcp_servers") or []}
+            server = states.get("cgh", "")
         content = (event.get("message") or {}).get("content")
         for block in content if isinstance(content, list) else []:
+            if block.get("type") == "tool_use":
+                cgh_calls += str(block.get("name")).startswith("mcp__cgh")
             if block.get("type") == "tool_use" and block.get("name") == "Read":
                 args = block.get("input") or {}
                 if "offset" in args or "limit" in args:
@@ -240,53 +249,76 @@ def read_transcript(text: str) -> dict[str, Any]:
         "whole_reads": whole,
         "ranged_reads": ranged,
         "denied_reads": denied,
+        "cgh_calls": cgh_calls,
+        "cgh_server": server,
     }
+
+
+def session(
+    task: dict[str, Any], arm: str, name: str, prompt: str, venv: Path,
+    model: str, cap: float, started: str,
+) -> tuple[Path, dict[str, Any]]:  # fmt: skip
+    """One headless run in a new checkout: the checkout, and what it cost."""
+    tree = checkout(task, name)
+    settings, servers, tools = "{}", '{"mcpServers": {}}', TOOLS
+    with_cgh = ARMS[arm] is not None
+    if with_cgh:
+        # Outside git, so neither the index nor the agent's diff holds it.
+        with open(tree / ".git" / "info" / "exclude", "a", encoding="utf-8") as fh:
+            fh.write(".cgh/\n")
+        (tree / ".cgh").mkdir()
+        index = ["index", "--root", str(tree), "--force", "--no-claude-state"]
+        sh([sys.executable, "-m", "cgh", *index], cwd=REPO_ROOT)
+        settings, servers = agent_config(tree)
+        tools += ",mcp__cgh"
+    start = time.time()
+    try:
+        proc = subprocess.run(
+            [
+                "claude", "-p", prompt,
+                "--model", model, "--max-budget-usd", str(cap),
+                "--output-format", "stream-json", "--verbose",
+                "--no-session-persistence",
+                "--setting-sources", "", "--settings", settings,
+                "--strict-mcp-config", "--mcp-config", servers,
+                "--permission-mode", "acceptEdits", "--allowedTools", tools,
+            ],
+            cwd=tree,
+            env=run_env(tree, venv, ARMS[arm]),
+            capture_output=True,
+            text=True,
+            timeout=1800,
+            stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+        seconds = round(time.time() - start)
+    finally:
+        if with_cgh:
+            # The run's MCP server leaves an owner behind; it is not needed now.
+            subprocess.run(
+                [sys.executable, "-m", "cgh", "stop", "--root", str(tree)],
+                cwd=REPO_ROOT,
+                capture_output=True,
+            )
+    (WORK_DIR / f"{started}-{name}.jsonl").write_text(proc.stdout, encoding="utf-8")
+    row = {"seconds": seconds, **read_transcript(proc.stdout)}
+    if with_cgh and row["cgh_server"] in ("failed", "needs-auth"):
+        # It would count as a run with cgh, and be one without.
+        raise BenchError(f"{name}: the cgh server did not start")
+    return tree, row
 
 
 def run_agent(
     task: dict[str, Any], arm: str, n: int, venv: Path, required: set[str],
     model: str, cap: float, started: str,
 ) -> dict[str, Any]:  # fmt: skip
+    prompt = f"{task['prompt']}\nChange the source, run the tests."
     name = f"{task['id']}-{arm}-{n}"
-    tree = checkout(task, name)
-    # Outside git, so neither the index nor the agent's diff holds it.
-    with open(tree / ".git" / "info" / "exclude", "a", encoding="utf-8") as fh:
-        fh.write(".cgh/\n")
-    (tree / ".cgh").mkdir()
-    index = ["index", "--root", str(tree), "--force", "--no-claude-state"]
-    sh([sys.executable, "-m", "cgh", *index], cwd=REPO_ROOT)
-    settings, servers = agent_config(tree)
-    start = time.time()
-    proc = subprocess.run(
-        [
-            "claude", "-p", f"{task['prompt']}\nChange the source, run the tests.",
-            "--model", model, "--max-budget-usd", str(cap),
-            "--output-format", "stream-json", "--verbose", "--no-session-persistence",
-            "--setting-sources", "", "--settings", settings,
-            "--strict-mcp-config", "--mcp-config", servers,
-            "--permission-mode", "acceptEdits", "--allowedTools", TOOLS,
-        ],
-        cwd=tree,
-        env=run_env(tree, venv, ARMS[arm]),
-        capture_output=True,
-        text=True,
-        timeout=1800,
-        stdin=subprocess.DEVNULL,
-    )  # fmt: skip
-    (WORK_DIR / f"{started}-{name}.jsonl").write_text(proc.stdout, encoding="utf-8")
-    # The run's MCP server leaves an owner behind; it is not needed any more.
-    subprocess.run(
-        [sys.executable, "-m", "cgh", "stop", "--root", str(tree)],
-        cwd=REPO_ROOT,
-        capture_output=True,
-    )
-    row = read_transcript(proc.stdout)
+    tree, row = session(task, arm, name, prompt, venv, model, cap, started)
     export(task, task["merge"], tree, task["tests"])
     missing = required - passing_tests(task, tree, venv)
     return {
         "task": task["id"], "arm": arm, "run": n, "model": model,
-        "solved": not missing, "missing_tests": len(missing),
-        "seconds": round(time.time() - start), **row,
+        "solved": not missing, "missing_tests": len(missing), **row,
     }  # fmt: skip
 
 
@@ -302,6 +334,7 @@ def report(rows: list[dict[str, Any]]) -> None:
         print(
             f"[trial] {arm}: solved {sum(r['solved'] for r in mine)}/{len(mine)}, "
             + ", ".join(f"median {k}={v:g}" for k, v in medians.items())
+            + f", total cost={sum(r['cost_usd'] for r in mine):.2f}"
             + f", denied reads={sum(r['denied_reads'] for r in mine)}"
         )
 
@@ -309,6 +342,13 @@ def report(rows: list[dict[str, Any]]) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="bench.agent_trial")
     ap.add_argument("--tasks", nargs="+", help="ticket ids (default: all)")
+    ap.add_argument(
+        "--arms",
+        nargs="+",
+        choices=list(ARMS),
+        default=DEFAULT_ARMS,
+        help="setups to compare (default: %(default)s)",
+    )
     ap.add_argument("--runs", type=int, default=3, help="runs per ticket and arm")
     ap.add_argument("--model", default="claude-sonnet-5-6")
     ap.add_argument("--max-run-usd", type=float, default=1.0)
@@ -337,25 +377,41 @@ def main(argv: list[str] | None = None) -> int:
                 f"{len(required)} must pass after",
                 flush=True,
             )
-        planned = len(tasks) * len(ARMS) * args.runs
+        planned = len(tasks) * len(args.arms) * args.runs
         ceiling = planned * args.max_run_usd
-        print(f"[trial] {planned} runs planned, at most ${ceiling:.2f}")
+        print(
+            f"[trial] {planned} runs planned, at most ${ceiling:.2f}, "
+            f"after {len(args.arms)} warm-up runs"
+        )
         if args.max_total_usd is None:
             print("[trial] check only: no model was called")
             return 0
         started = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         series = {"started": started, **versions()}
         spent = 0.0
+        # The first session of an arm pays to put its instructions in the prompt
+        # cache. A short one, left out of the results, takes that cost.
+        for arm in args.arms if checked else []:
+            task, venv, _ = checked[0]
+            if spent + args.max_run_usd > args.max_total_usd:
+                print(f"[trial] stopped at ${spent:.2f}: limit reached")
+                return 0
+            _tree, row = session(
+                task, arm, f"warmup-{arm}", "Reply with the word ok.", venv,
+                args.model, args.max_run_usd, started,
+            )  # fmt: skip
+            spent += row["cost_usd"]
+        print(f"[trial] warm-up: ${spent:.2f}", flush=True)
         # One run of every ticket and arm at a time: a trial stopped by its
         # limit still compares the arms on the same tickets.
         for n in range(args.runs):
             for task, venv, required in checked:
-                pair_cap = args.max_run_usd * len(ARMS)
+                pair_cap = args.max_run_usd * len(args.arms)
                 if spent + pair_cap > args.max_total_usd:
                     print(f"[trial] stopped at ${spent:.2f}: limit reached")
                     report(rows)
                     return 0
-                for arm in ARMS:
+                for arm in args.arms:
                     row = run_agent(
                         task, arm, n, venv, required,
                         args.model, args.max_run_usd, started,
@@ -366,6 +422,7 @@ def main(argv: list[str] | None = None) -> int:
                     write_jsonl(RESULTS_DIR / args.out, [row], append=True)
                     print(f"[trial] {json.dumps(row)}", flush=True)
         report(rows)
+        print(f"[trial] spent ${spent:.2f}, warm-up included")
     except (BenchError, subprocess.TimeoutExpired) as exc:
         print(f"[trial] ERROR: {exc}", file=sys.stderr)
         report(rows)

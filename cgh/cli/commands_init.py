@@ -29,7 +29,7 @@ from cgh.cli import (
 )
 from cgh.cli.init_report import STOPPED_PREFIX, InitRun
 from cgh.core.config import state_dir_for
-from cgh.core.managed_block import left_alone
+from cgh.core.managed_block import leave_alone, left_alone
 from cgh.core.utils import (
     ensure_dir,
     naming_path,
@@ -2092,22 +2092,36 @@ def _write_mcp_entry(path: Path, entry: dict, blocked: bool) -> None:
     write_json_file(path, data)
 
 
-def _write_mcp_entry_toml(path: Path, entry: dict, blocked: bool) -> None:
+def _write_mcp_entry_toml(path: Path, entry: dict, blocked: bool) -> bool:
     """Register the cgh server in a TOML client config (Codex config.toml).
 
     Codex reads MCP servers from a [mcp_servers.<name>] table, not from the
-    JSON .mcp.json. Comments and other tables the user wrote are preserved;
-    settings they added to the entry (env, a longer timeout) are kept and the
-    command and its arguments are refreshed. Other servers are untouched."""
+    JSON .mcp.json. Line endings, comments and other tables the user wrote are
+    preserved; settings they added to the entry (env, a longer timeout) are
+    kept and the command and its arguments are refreshed. Other servers are
+    untouched. False when the file is not one cgh can edit: it is left as it
+    was and named."""
     import tomlkit
+    from tomlkit.toml_file import TOMLFile
 
     from cgh.integrations.mcp_name import migrate_servers, server_key_for
 
-    doc = (
-        tomlkit.parse(path.read_text(encoding="utf-8"))
-        if path.exists()
-        else tomlkit.document()
-    )
+    # Not read_text and write_text: they turn the line endings into those of
+    # the system.
+    file = TOMLFile(path)
+    old = None
+    if path.exists():
+        if path.read_bytes().startswith(b"\xef\xbb\xbf"):
+            leave_alone(str(path), "it starts with a UTF-8 byte order mark")
+            return False
+        try:
+            doc = file.read()
+        except UnicodeDecodeError:
+            leave_alone(str(path), "it is not in UTF-8, the encoding of TOML")
+            return False
+        old = tomlkit.dumps(doc)
+    else:
+        doc = tomlkit.document()
     servers = doc.get("mcp_servers")
     if not isinstance(servers, dict):
         servers = tomlkit.table()
@@ -2116,13 +2130,17 @@ def _write_mcp_entry_toml(path: Path, entry: dict, blocked: bool) -> None:
         migrate_servers(servers)
     key = server_key_for(servers, blocked)
     previous = servers.get(key)
-    merged = {**(previous if isinstance(previous, dict) else {}), **entry}
-    table = tomlkit.table()
-    for k, v in merged.items():
-        table[k] = v
-    servers[key] = table
-    with naming_path(path):
-        path.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    # Edited in place: a rebuilt table loses the comments written in it.
+    table = previous if isinstance(previous, dict) else tomlkit.table()
+    for k, v in entry.items():
+        if table.get(k) != v:
+            table[k] = v
+    if table is not previous:
+        servers[key] = table
+    if tomlkit.dumps(doc) != old:
+        with naming_path(path):
+            file.write(doc)
+    return True
 
 
 def print_rename_blockers(blockers: list, forced: bool = False) -> None:
@@ -2276,10 +2294,11 @@ def _install_integration(root: Path, tool: str, overwrite_skills: bool = True) -
         codex_dir = root / ".codex"
         ensure_dir(codex_dir)
         mcp_path = codex_dir / "config.toml"
-        _write_mcp_entry_toml(mcp_path, mcp_entry, blocked)
-        console.print(
-            "    [green]+[/green] .codex/config.toml [dim](MCP server for Codex)[/dim]"
-        )
+        if _write_mcp_entry_toml(mcp_path, mcp_entry, blocked):
+            console.print(
+                "    [green]+[/green] .codex/config.toml "
+                "[dim](MCP server for Codex)[/dim]"
+            )
         _skills_line("AGENTS.md", install_codex(root))
 
     elif tool == "gemini":

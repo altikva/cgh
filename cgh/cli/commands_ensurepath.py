@@ -67,6 +67,10 @@ def cmd_ensurepath(args: argparse.Namespace) -> None:
             return
 
     result = ep.append_to_profile(Path(profile), value)
+    if result == "skipped":
+        console.print("cgh is not on your PATH yet. Add this line to it yourself:")
+        console.print(f"  {ep.export_line(value)}", markup=False, soft_wrap=True)
+        raise SystemExit(1)
     if result == "already":
         console.print(f"[dim]Already configured in {profile}.[/dim]")
     else:

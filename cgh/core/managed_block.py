@@ -100,6 +100,13 @@ def leave_alone(shown: str, why: str) -> None:
     print(f"cgh: left {shown} as it was: {why}", file=sys.stderr)
 
 
+def why_no_text(data: bytes) -> str:
+    """Why cgh cannot add bytes of text to ``data``, "" when it can."""
+    if b"\0" in data or data.startswith(_WIDE_BOMS):
+        return "it is not in an encoding cgh can add text to (UTF-16?)"
+    return ""
+
+
 def _splice(
     data: bytes,
     start: str,
@@ -111,13 +118,13 @@ def _splice(
     """``data`` with its block set to ``block``; None when it holds no block
     and none is to be added (``header`` is None). ``newline`` is the line
     ending of the block, that of ``data`` when None."""
-    if b"\0" in data or data.startswith(_WIDE_BOMS):
-        raise _Skip("it is not in an encoding cgh can add text to (UTF-16?)")
+    if why := why_no_text(data):
+        raise _Skip(why)
     span = _span(data, start, end)
     if span is None:
         if block is None or header is None:
             return None
-        newline = newline or _newline(data)
+        newline = newline or line_ending(data)
         if header.startswith("#!") and not data.startswith(b"#!"):
             data = header.encode().replace(b"\n", newline) + data
         tail = data.removeprefix(_BOM).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
@@ -125,7 +132,7 @@ def _splice(
         return data + newline * missing + block.encode().replace(b"\n", newline)
     before, after = data[: span[0]], data[span[1] :]
     around = before + after
-    newline = newline or _newline(around if re.search(rb"[\r\n]", around) else data)
+    newline = newline or line_ending(around if re.search(rb"[\r\n]", around) else data)
     return before + (block or "").encode().replace(b"\n", newline) + after
 
 
@@ -155,7 +162,7 @@ def replace_file(target: Path, old: bytes, new: bytes) -> bool:
     holds ``old``."""
     try:
         with naming_path(target):
-            _replace(target, old, new.replace(b"\n", _newline(old)))
+            _replace(target, old, new.replace(b"\n", line_ending(old)))
     except _Skip:
         return False
     return True
@@ -178,7 +185,7 @@ def _marks(data: bytes, mark: str) -> list[re.Match[bytes]]:
     return found
 
 
-def _newline(data: bytes) -> bytes:
+def line_ending(data: bytes) -> bytes:
     """The most frequent line ending of ``data``, a line feed on a tie."""
     crlf = data.count(b"\r\n")
     counts = {

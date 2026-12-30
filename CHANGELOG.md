@@ -205,6 +205,21 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   run until you make the file executable. A hook with Windows line endings keeps
   them, and cgh says when its first line stops it from starting on macOS or
   Linux (#678).
+- **Three more files keep the bytes you wrote (#702).**
+  - `.git/info/exclude`: a line that was not UTF-8 stopped `cgh init` in a
+    worktree. cgh now only adds its lines at the end, with the line ending of
+    the file.
+  - The shell profile: the same line stopped `cgh ensurepath`. The added lines
+    always end with a line feed, since a shell takes a carriage return for a
+    command.
+  - `.codex/config.toml`: Windows line endings became LF on macOS and Linux, in
+    `cgh init`, `cgh setup` and the repair of old launchers. They stay now, and
+    so do the comments inside cgh's own entry. A file with nothing to change is
+    not written again.
+
+  A file cgh cannot add to is left alone and named: UTF-16 for the first two,
+  and for `config.toml` anything but UTF-8 without a byte order mark.
+  `cgh ensurepath` then exits 1 and gives the line to add.
 
 ## [0.21.1] - 2026-12-19
 

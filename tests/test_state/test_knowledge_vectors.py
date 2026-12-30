@@ -670,6 +670,26 @@ def test_a_model_process_that_ended_is_started_again(worker):
     assert embedder._process is not first
 
 
+def test_a_failed_restart_is_tried_again(worker):
+    embedder = worker()
+    model = core_embedder.cached_multilingual_model() / "model.onnx"
+    content = model.read_bytes()
+    model.write_bytes(b"")
+    embedder._process.kill()
+    embedder._process.wait()
+    for _ in range(2):
+        with pytest.raises(EOFError, match="corrupted model"):
+            embedder.embed(["ab"])
+    model.write_bytes(content)
+    np.testing.assert_allclose(embedder.embed(["ab"]), _expected(2), 1e-6)
+
+
+def test_the_documented_download_is_the_measured_revision():
+    page = Path(__file__).parents[2] / "docs" / "MEMORY.md"
+    text = page.read_text(encoding="utf-8")
+    assert f"--revision {core_embedder.MULTILINGUAL_REVISION} " in text
+
+
 def test_a_text_that_breaks_the_model_raises(worker):
     embedder = worker()
     with pytest.raises((EOFError, OSError)):
@@ -680,7 +700,7 @@ def test_a_text_that_breaks_the_model_raises(worker):
 def test_a_model_that_cannot_load_raises(store, worker):
     _cached_model(store)
     (core_embedder.cached_multilingual_model() / "model.onnx").write_bytes(b"")
-    with pytest.raises(EOFError):
+    with pytest.raises(EOFError, match="ValueError: corrupted model"):
         worker()
 
 

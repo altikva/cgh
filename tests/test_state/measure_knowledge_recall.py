@@ -38,6 +38,7 @@ from knowledge_eval_set import CHOOSE, JUDGE, NOTES, half
 
 from cgh.core.embedder import (
     MULTILINGUAL_MODEL,
+    MULTILINGUAL_REVISION,
     cached_multilingual_model,
     multilingual_model_dir,
 )
@@ -143,6 +144,7 @@ def main(others: int = 0) -> int:
         print(
             "No cached model. Fetch it once, on purpose, then run this again:\n"
             f"  uvx hf download {MULTILINGUAL_MODEL} model.onnx tokenizer.json "
+            f"--revision {MULTILINGUAL_REVISION} "
             f"--cache-dir {multilingual_model_dir()}"
         )
         return 2

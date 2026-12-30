@@ -296,14 +296,28 @@ DEFAULT_LIMIT = 5
 LIST_DEFAULT_LIMIT = 10
 
 
-def clip(text: str, limit: int) -> tuple[str, bool]:
+def recorded_at(entry: dict) -> str | None:
+    """When a note was first written (UTC, to the minute). A copy promoted or
+    shared gets a new ``ts``, so its origin date wins when it can be read."""
+    origin = entry.get("origin_ts") or (entry.get("provenance") or {}).get("origin_ts")
+    for value in (origin, entry.get("ts")):
+        try:
+            if (ts := float(value or 0)) > 0:
+                return time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(ts))
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+    return None
+
+
+def clip(text: str, limit: int, at_line: bool = True) -> tuple[str, bool]:
     """``text`` cut to at most ``limit`` characters, at a line end when one
-    is in the second half, else at a word end. Returns (text, clipped)."""
+    is in the second half (and ``at_line``), else at a word end. Returns
+    (text, clipped)."""
     text = text or ""
     if len(text) <= limit:
         return text, False
     head = text[:limit]
-    cut = head.rfind("\n")
+    cut = head.rfind("\n") if at_line else -1
     if cut < limit // 2:
         cut = head.rfind(" ")
     if cut >= limit // 2:
@@ -315,9 +329,12 @@ def shape_hits(hits: list[dict]) -> bool:
     """Trim search hits in place to what an answer needs: the first keeps
     every field with its body clipped to FIRST_BODY, the others become a
     brief (id, title, kind, tags, confidence, outcome status, scope, body
-    head). Returns True when any body was clipped."""
+    head). Each says when it was ``recorded``. Returns True when any body was
+    clipped."""
     clipped_any = False
     for i, h in enumerate(hits):
+        recorded = recorded_at(h)
+        h.pop("origin_ts", None)
         body, clipped = clip(
             str(h.get("body") or ""), FIRST_BODY if i == 0 else BRIEF_BODY
         )
@@ -326,6 +343,8 @@ def shape_hits(hits: list[dict]) -> bool:
             h["body"] = body
             if clipped:
                 h["body_clipped"] = True
+            if recorded:
+                h["recorded"] = recorded
             continue
         brief: dict = {
             "id": h.get("id"),
@@ -335,6 +354,8 @@ def shape_hits(hits: list[dict]) -> bool:
             "confidence": h.get("confidence"),
             "body": body,
         }
+        if recorded:
+            brief["recorded"] = recorded
         if clipped:
             brief["body_clipped"] = True
         if isinstance(h.get("outcome"), dict) and h["outcome"].get("status"):
@@ -356,7 +377,7 @@ def shape_hits(hits: list[dict]) -> bool:
 
 def list_brief(entry: dict) -> dict:
     """A knowledge_list row as a brief: id, title, kind, tags, when it was
-    recorded (UTC, to the minute), the outcome status when rated, a
+    first recorded (see recorded_at), the outcome status when rated, a
     ``promoted`` flag for an entry copied from another checkout, and the
     first BRIEF_BODY characters of the body. The whole entry is one
     knowledge_list(entry_id=...) call away."""
@@ -367,12 +388,8 @@ def list_brief(entry: dict) -> dict:
         "kind": entry.get("kind"),
         "tags": entry.get("tags"),
     }
-    try:
-        ts = float(entry.get("ts") or 0)
-    except (TypeError, ValueError):
-        ts = 0.0
-    if ts > 0:
-        brief["recorded"] = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(ts))
+    if recorded := recorded_at(entry):
+        brief["recorded"] = recorded
     outcome = entry.get("outcome")
     if isinstance(outcome, dict) and outcome.get("status"):
         brief["outcome"] = {"status": outcome["status"]}

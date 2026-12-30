@@ -9,7 +9,7 @@
 #              target, name for a match on the callee's name with one
 #              definition, ambiguous with several, interface through an
 #              implemented interface method. Checked on both backends,
-#              through callers_of, find_callees, impact_of, path_between and
+#              through callers_of, find_callees and
 #              the CLI markers.
 
 from __future__ import annotations

@@ -8,7 +8,7 @@
 #              backends. `export * from`, `export { a as b } from` and
 #              `import('<literal>')` become IMPORTS edges marked by kind,
 #              resolved through relative paths, tsconfig paths and workspace
-#              packages; a run-time specifier is skipped; impact_of and the
+#              packages; a run-time specifier is skipped; the
 #              `cgh impact` walk follow a chain of barrels without spending
 #              depth on it. Also covers the TypeScript interface and object
 #              type alias declarations the parser now records.

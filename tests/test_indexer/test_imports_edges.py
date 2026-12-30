@@ -2,8 +2,7 @@
 Tests for IMPORTS edge ingestion (cgh.imports.resolver + indexer wire-up).
 
 The indexer must create File → File IMPORTS edges for resolvable imports
-so MCP tools like `imports_of`, `who_imports`, and the recursive reach
-query in `tools_query.py` actually return results. Pre-PR-A these edges
+so `file_summary(imports=True)` and the walks of `cgh impact` actually return results. Pre-PR-A these edges
 were silently dropped because the indexer never consumed idx.imports.
 """
 

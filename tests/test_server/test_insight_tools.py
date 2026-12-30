@@ -4,8 +4,8 @@
 # __copyright__ = "Copyright 2026 ALTIKVA."
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
-# Description: Tests for the graph-insight MCP tools (file_summary, impact_of,
-#              path_between, import_cycles). Builds a tiny indexed repo in a
+# Description: Tests for the graph-insight MCP tools (file_summary and
+#              the lookups beside it). Builds a tiny indexed repo in a
 #              tmp_path, registers the tools on a fake mcp that captures the
 #              closures, then asserts on the parsed JSON each tool returns.
 

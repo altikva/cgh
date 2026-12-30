@@ -124,8 +124,8 @@ class MultilingualEmbedder:
         import fastembed
 
         self._emb = fastembed.TextEmbedding(MULTILINGUAL_MODEL, local_files_only=True)
-        # The release is part of the name: one of them changed how the vectors
-        # of this model are pooled, and the two kinds do not compare.
+        # The release is part of the name: one that pools or tokenizes otherwise
+        # gives vectors that do not compare with the stored ones.
         self.model = f"{MULTILINGUAL_MODEL}@fastembed-{fastembed.__version__}"
 
     def embed(self, texts: list[str]) -> np.ndarray:

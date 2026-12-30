@@ -178,6 +178,13 @@ def test_the_variable_turns_it_off(store, model, monkeypatch, value):
     assert model.seen == []
 
 
+def test_on_takes_the_measured_threshold(store, model, monkeypatch):
+    monkeypatch.setenv(kv.ENV_VAR, "on")
+    ids = _seed(store)
+    assert kv.threshold() == kv.MEASURED_THRESHOLD
+    assert _ids(_search(store)) == [ids["lock"]]
+
+
 def test_one_default_value_turns_it_on(store, model, monkeypatch):
     monkeypatch.delenv(kv.ENV_VAR)
     monkeypatch.setattr(kv, "DEFAULT_THRESHOLD", 0.5)

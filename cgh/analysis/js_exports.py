@@ -33,17 +33,45 @@ def _export(path: str, mtime_ns: int, size: int) -> tuple[str, str]:
         return "", ""
 
 
-def exported_function(path: str, root: Path | None) -> tuple[str, str] | None:
+@lru_cache(maxsize=16)
+def _size_cap(root: Path, config_mtime_ns: int) -> int:
+    from cgh.core.config import load_config
+
+    return load_config(root).max_file_size_kb * 1024
+
+
+def _readable(path: str, size: int, root: Path) -> bool:
+    """Whether ``path`` is in the repo and no larger than what cgh indexes."""
+    from cgh.core.config import CONFIG_FILE, state_dir_for
+
+    if not Path(path).resolve().is_relative_to(root.resolve()):
+        return False
+    try:
+        config = os.stat(state_dir_for(root) / CONFIG_FILE).st_mtime_ns
+    except OSError:
+        config = 0
+    return size <= _size_cap(root, config)
+
+
+def exported_function(
+    path: str, root: Path | None, indexed: bool = False
+) -> tuple[str, str] | None:
     """(file, name) of what the module ``path`` exports as itself, through the
-    modules that only pass on another one. None when it names no function."""
+    modules that only pass on another one. None when it names no function, and
+    when one of them is outside the repo or too large, unless it is ``path``
+    itself and it is being ``indexed`` (an extra directory, a forced file)."""
     from cgh.analysis.call_rules import EXTERNAL, Modules
 
-    for _ in range(_MAX_HOPS):
+    if root is None:
+        return None
+    for hop in range(_MAX_HOPS):
         if not path.endswith(_SUFFIXES):
             return None
         try:
             st = os.stat(path)
         except OSError:
+            return None
+        if not (indexed and hop == 0) and not _readable(path, st.st_size, root):
             return None
         module, name = _export(path, st.st_mtime_ns, st.st_size)
         if not module:

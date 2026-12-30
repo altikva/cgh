@@ -273,6 +273,86 @@ def test_a_module_that_becomes_another_function(tmp_path):
     assert calls("a.js::run") == {"lib.js::two"}
 
 
+@pytest.mark.parametrize("cut_at", ["lib.js", "index.js"])
+def test_a_scan_cut_before_the_importers_is_finished_by_the_next(
+    tmp_path, monkeypatch, cut_at
+):
+    from cgh import indexer
+
+    lib = "function one() {}\nfunction two() {}\nmodule.exports = "
+    calls, _ = _index(
+        tmp_path,
+        {
+            "lib.js": lib + "one;\n",
+            "index.js": "module.exports = require('./lib');\n",
+            "a.js": "const f = require('./index');\nfunction run() { f(); }\n",
+        },
+    )
+    path = tmp_path / "lib.js"
+    before = path.stat().st_mtime
+    path.write_text(lib + "two;\n", encoding="utf-8")
+    os.utime(path, (before + 10, before + 10))
+
+    def cut(_root, file, *_args):
+        if file.name == cut_at:
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(indexer, "_run_scanners", cut)
+        with pytest.raises(KeyboardInterrupt):
+            index_repo(tmp_path, verbose=False)
+    index_repo(tmp_path, verbose=False)
+    assert calls("a.js::run") == {"lib.js::two"}
+    assert not indexer.older_writer_pending(tmp_path)
+
+
+@pytest.mark.parametrize("how", ["path", "main", "linked", "folder", "large"])
+def test_a_module_outside_the_repo_or_too_large_is_not_read(tmp_path, monkeypatch, how):
+    from cgh.analysis import js_exports
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    big = "// " + "x" * 600_000 + "\n" if how == "large" else ""
+    (outside / "x.js").write_text(f"{big}module.exports = function out() {{}};\n")
+    (outside / "package.json").write_text('{"main": "x.js"}')
+    root = tmp_path / "repo"
+    asked = {
+        "path": "../outside/x",
+        "main": "./pkg",
+        "linked": "./linked/x",
+        "folder": "../outside",
+        "large": "./x",
+    }
+    files = {"a.js": f"const f = require('{asked[how]}');\nfunction run() {{ f(); }}\n"}
+    root.mkdir()
+    if how == "main":
+        files["pkg/package.json"] = '{"main": "../../outside/x.js"}'
+    elif how == "linked":
+        (root / "linked").symlink_to(outside)
+    elif how == "large":
+        (root / "x.js").write_text((outside / "x.js").read_text())
+    read = []
+    parse = js_exports.module_export
+    monkeypatch.setattr(
+        js_exports, "module_export", lambda path: read.append(path) or parse(path)
+    )
+    _index(root, files)
+    assert {os.path.basename(path) for path in read} == {"a.js"}
+
+
+@pytest.mark.parametrize("content", [b"[]", b'"app.js"', b'{"main": "\xff"}', b"{"])
+def test_a_package_json_that_is_no_object_leaves_the_import_open(tmp_path, content):
+    (tmp_path / "package.json").write_bytes(content)
+    (tmp_path / "test").mkdir()
+    (tmp_path / "test" / "a.js").write_text(
+        "const app = require('..');\nconst x = require('some-package');\n"
+        "function run() { app(); here(); }\nfunction here() {}\n"
+    )
+    calls, imports = _index(tmp_path, {})
+    assert calls("test/a.js::run") == {"test/a.js::here"}
+    assert imports("test/a.js") == set()
+
+
 def test_modules_that_export_each_other_end(tmp_path):
     calls, _ = _index(
         tmp_path,

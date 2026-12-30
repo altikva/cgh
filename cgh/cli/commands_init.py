@@ -1575,10 +1575,10 @@ def _entry_commands(entry: object) -> list[str]:
     return [str(h.get("command", "")) for h in hooks if isinstance(h, dict)]
 
 
-# A command that already reindexes the repo: `cgh index`, `cgh index`,
-# an absolute path to either, `python -m cgh index`, a Windows `.exe`.
+# A command that already reindexes the repo: `cgh index`, an absolute path to
+# cgh, `python -m cgh index`, a Windows `.exe`.
 _REINDEX_COMMAND_RE = re.compile(
-    r"(?:^|[\s;&|(/\\])(?:cgh|cgh)(?:w?\.exe)?[\"']?\s+index(?=$|[\s;&|)])"
+    r"(?:^|[\s;&|(/\\])cgh(?:w?\.exe)?[\"']?\s+index(?=$|[\s;&|)])"
 )
 
 # Spec markers whose job a hand-written command can already do, and how to

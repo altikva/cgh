@@ -99,9 +99,10 @@ STOPWORDS: frozenset[str] = _wordset(
 
 # Words that say what kind of note is wanted rather than what it is about.
 # They stay in the FTS expression but only count toward confidence when the
-# query holds nothing else.
+# query holds nothing else. "codegraph" is the former name of cgh, still found
+# in older notes and questions.
 GENERIC: frozenset[str] = frozenset(
-    {"papercut", "gotcha", "cgh", "issue", "problem", "probleme", "bug"}
+    {"papercut", "gotcha", "cgh", "codegraph", "issue", "problem", "probleme", "bug"}
 )
 
 # Suffixes a light stemmer strips, longest first, French and English mixed.

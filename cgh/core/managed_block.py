@@ -163,8 +163,19 @@ def replace_file(target: Path, old: bytes, new: bytes) -> bool:
 
 def _marks(data: bytes, mark: str) -> list[re.Match[bytes]]:
     """The lines of ``data`` that hold ``mark`` alone, line ending included."""
-    line = rb"(?:\A|(?<=[\r\n])|(?<=\xef\xbb\xbf))[ \t]*%b[ \t]*(?:\r\n|\r|\n|\Z)"
-    return list(re.finditer(line % re.escape(mark.encode()), data))
+    # Searched for by its bytes first: a regular expression that tries every
+    # position took most of the time of a session start.
+    text, found = mark.encode(), []
+    line = re.compile(rb"[ \t]*%b[ \t]*(?:\r\n|\r|\n|\Z)" % re.escape(text))
+    at = data.find(text)
+    while at != -1:
+        before = data[:at].rstrip(b" \t")
+        if not before or before.endswith((b"\n", b"\r", _BOM)):
+            match = line.match(data, len(before))
+            if match:
+                found.append(match)
+        at = data.find(text, at + len(text))
+    return found
 
 
 def _newline(data: bytes) -> bytes:

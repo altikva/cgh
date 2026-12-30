@@ -145,8 +145,46 @@ def _bound_names(pattern: Node | None, src: bytes) -> Iterator[str]:
             yield from _bound_names(child, src)
 
 
+_FUNCTION_VALUES = frozenset({"function_expression", "generator_function", "function"})
+# What can bind names besides a function.
+_BLOCKS = frozenset(
+    {
+        "statement_block",
+        "switch_body",
+        "for_statement",
+        "for_in_statement",
+        "catch_clause",
+    }
+)
+
+
+def _var_names(node: Node, src: bytes) -> Iterator[str]:
+    """The names of the ``var`` statements of a function, which it sees
+    everywhere, whatever the block they are in."""
+    for child in node.named_children:
+        if child.type in _FUNCTION_NODES or child.type == "class_body":
+            continue
+        if child.type == "variable_declaration":
+            for item in child.named_children:
+                yield from _bound_names(item.child_by_field_name("name"), src)
+        elif child.type == "for_in_statement":
+            kind = child.child_by_field_name("kind")
+            if kind is not None and kind.type == "var":
+                yield from _bound_names(child.child_by_field_name("left"), src)
+        yield from _var_names(child, src)
+
+
+def _statements(node: Node) -> Iterator[Node]:
+    """Those whose names are known in the whole of a block."""
+    for child in node.named_children:
+        if child.type in ("switch_case", "switch_default"):
+            yield from child.named_children
+        else:
+            yield child
+
+
 def _scope_of(node: Node, owner: _Inner, src: bytes) -> tuple[_Scope, list[_Inner]]:
-    """The names a function's parameters or a block's statements bind."""
+    """The names a function, a block, a loop or a catch binds."""
     names: _Scope = {}
     inner: list[_Inner] = []
 
@@ -155,12 +193,32 @@ def _scope_of(node: Node, owner: _Inner, src: bytes) -> tuple[_Scope, list[_Inne
         inner.append(names[name])
 
     if node.type in _FUNCTION_NODES:
+        if node.type in _FUNCTION_VALUES:
+            names.update(
+                dict.fromkeys(_bound_names(node.child_by_field_name("name"), src))
+            )
         for field in ("parameters", "parameter"):
             found = _bound_names(node.child_by_field_name(field), src)
             names.update(dict.fromkeys(found))
+        body = node.child_by_field_name("body")
+        if body is not None:
+            names.update(dict.fromkeys(_var_names(body, src)))
         return names, inner
-    for child in node.named_children:
-        if child.type in ("function_declaration", "generator_function_declaration"):
+    if node.type == "catch_clause":
+        found = _bound_names(node.child_by_field_name("parameter"), src)
+        return dict.fromkeys(found), inner
+    if node.type == "for_in_statement":
+        if node.child_by_field_name("kind") is not None:
+            names.update(
+                dict.fromkeys(_bound_names(node.child_by_field_name("left"), src))
+            )
+        return names, inner
+    for child in _statements(node):
+        if child.type in ("class_declaration", "abstract_class_declaration"):
+            name = child.child_by_field_name("name")
+            if name is not None:
+                names[_ident(name, src)] = None
+        elif child.type in ("function_declaration", "generator_function_declaration"):
             name = child.child_by_field_name("name")
             if name is not None:
                 declare(child, _ident(name, src))
@@ -201,7 +259,7 @@ def _collect_calls(
 
     def walk(n: Node, scope: _Scope, owner: _Inner) -> None:
         kind = n.type
-        if kind in _FUNCTION_NODES or kind == "statement_block":
+        if kind in _FUNCTION_NODES or kind in _BLOCKS:
             owner = inners.get(n.id, owner)
             names, inner = _scope_of(n, owner, src)
             if names:

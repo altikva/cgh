@@ -468,6 +468,37 @@ def test_a_nearer_name_hides_an_inner_function(tmp_path):
     assert _callers(tmp_path, "a.js::outer/go") == {"a.js::outer", "a.js::outer/c"}
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "for (const go of list) go();",
+        "for (const go in list) { go(); }",
+        "for (let go = next; go; ) go();",
+        "try { x; } catch (go) { go(); }",
+        "class go {} go();",
+        "const again = function go() { go(); }; use(again);",
+        "if (x) { var go = list[0]; } go();",
+        "switch (x) { default: const go = list[0]; go(); }",
+    ],
+)
+def test_every_kind_of_nearer_name_hides_an_inner_function(tmp_path, body):
+    text = (
+        "function outer() {\n  function go() {}\n  go();\n"
+        f"  function a() {{ {body} }}\n  a();\n}}\n"
+    )
+    _index(tmp_path, {"a.js": text})
+    assert _callers(tmp_path, "a.js::outer/go") == {"a.js::outer"}
+
+
+def test_a_function_declared_in_a_case_holds_its_own_calls(tmp_path):
+    text = (
+        "function far() {}\n"
+        "function make(x) { switch (x) { case 1: function f() { far(); } f(); } }\n"
+    )
+    _index(tmp_path, {"a.js": text})
+    assert _callers(tmp_path, "a.js::far") == {"a.js::make/f"}
+
+
 def test_inner_functions_of_one_name_have_ids_of_their_own(tmp_path):
     body = "{ if (x) { const f = () => far(); f(); } else { const f = () => near(); f(); } }"
     text = f"function far() {{}}\nfunction near() {{}}\nfunction make() {body}\n"

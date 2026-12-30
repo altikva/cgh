@@ -309,3 +309,28 @@ def test_exports_lead_to_the_sources_they_are_built_from(tmp_path, raw, found):
     _package(app, {"name": "app", "workspaces": ["web"]}, "web/a.ts")
     hit = resolve_js_ts(raw, app / "web" / "a.ts", tmp_path)
     assert hit == (server / found if found else None)
+
+
+@pytest.mark.parametrize("how", ["above", "exports", "linked"])
+def test_a_package_outside_the_repo_is_not_recorded(tmp_path, how):
+    from cgh.core.db import get_connection, reset_connection
+    from cgh.indexer import index_repo
+
+    outside = tmp_path / "other" / "z"
+    _package(outside, {"name": "zz"}, "index.js")
+    _package(tmp_path, {"workspaces": ["other/*"]})
+    root = tmp_path / "repo"
+    _package(root, {"workspaces": ["packages/*"]}, "a.js")
+    (root / "a.js").write_text("const z = require('zz');\nfunction f() { z(); }\n")
+    if how == "exports":
+        climbs = {"name": "zz", "exports": "../../../other/z/index.js"}
+        _package(root / "packages" / "z", climbs)
+    elif how == "linked":
+        _package(root / "packages" / "z", {"name": "zz", "main": "in.js"})
+        (root / "packages" / "z" / "in.js").symlink_to(outside / "index.js")
+    (root / ".cgh").mkdir()
+    index_repo(root, verbose=False)
+    conn = get_connection(root)
+    paths = [row["path"] for row in conn.find_nodes("File", return_fields=["path"])]
+    reset_connection(root)
+    assert paths and not [path for path in paths if "/other/" in path]

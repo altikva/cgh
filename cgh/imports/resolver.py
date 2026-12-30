@@ -392,8 +392,9 @@ def resolve_js_ts(
     # point or the named subpath inside the workspace directory.
     from cgh.imports.workspaces import resolve_workspace_import
 
-    for cand in resolve_workspace_import(source_module, importer_dir):
-        if hit := _resolve_target_with_exts(cand, root):
+    for cand in resolve_workspace_import(source_module, importer_dir, root):
+        hit = _resolve_target_with_exts(cand, root)
+        if hit and hit.resolve().is_relative_to(root):
             return hit
 
     return None

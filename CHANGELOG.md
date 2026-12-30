@@ -69,6 +69,7 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   through. Over the pinned bench repos, the outline and one symbol weigh a
   tenth of such a file. Files without an outline keep the 32 KB limit, and
   nothing changes with answers off, the default (#478).
+
 ### Added
 - **`knowledge_search` can add notes close in meaning, off by default.** The
   store matched words only, so a question worded otherwise than the note, or in

@@ -41,6 +41,7 @@ def edit_block(
     *,
     within: Path,
     header: str = "",
+    add: bool = True,
 ) -> Outcome:
     """Make ``block`` the only cgh block between the ``start`` and ``end``
     marks of ``path``, or remove that block when ``block`` is None. ``block``
@@ -49,22 +50,30 @@ def edit_block(
     Bytes outside the block never change. An existing block is replaced where
     it is. A new one goes at the end, after one blank line, which stays when
     the block is removed. It takes the most frequent line ending of the file.
-    A missing file is created with ``header`` first. The file keeps its mode,
-    and a link stays a link: its target is what is edited.
+    A missing file is created with ``header`` first. With ``add`` False, only
+    a block already there is replaced: none is added, no file is created. The
+    file keeps its mode, and a link stays a link: its target is edited.
 
     Returns "written", "unchanged" (nothing to do, nothing written), "absent"
-    (no block to remove) or "skipped". A file is skipped, named on stderr and
-    added to ``left_alone`` when it resolves outside ``within``, is UTF-16 or
-    UTF-32, holds anything but one pair of marks, or changed during the edit.
-    A write that fails raises OSError and leaves the original intact."""
-    target = path.resolve()
+    (no block to remove or replace) or "skipped". A file is skipped, named on
+    stderr and added to ``left_alone`` when it resolves outside ``within``, is
+    a link that loops, is UTF-16 or UTF-32, holds anything but one pair of
+    marks, or changed during the edit. A read or write that fails raises
+    OSError and leaves the original intact."""
+    # Not Path.resolve(): on a link that loops it raises RuntimeError or not,
+    # depending on the Python version.
+    target = Path(os.path.realpath(path))
+    add = add and block is not None
     try:
-        if not target.is_relative_to(within.resolve()):
+        if target.is_symlink():
+            raise _Skip("it is a link that leads back to itself")
+        if not target.is_relative_to(os.path.realpath(within)):
             raise _Skip("it is a link to a file outside the project")
         old = target.read_bytes() if target.exists() else None
-        if old is None and block is None:
+        if old is None and not add:
             return "absent"
-        new = _splice(header.encode() if old is None else old, start, end, block)
+        base = header.encode() if old is None else old
+        new = _splice(base, start, end, block, add)
         if new is None:
             return "absent"
         if new == old:
@@ -73,21 +82,29 @@ def edit_block(
             _replace(target, old, new)
     except _Skip as why:
         shown = str(path) if target == path.absolute() else f"{path} ({target})"
-        if shown not in left_alone:
-            left_alone.append(shown)
-        print(f"cgh: left {shown} as it was: {why}", file=sys.stderr)
+        leave_alone(shown, str(why))
         return "skipped"
     return "written"
 
 
-def _splice(data: bytes, start: str, end: str, block: str | None) -> bytes | None:
-    """``data`` with its block set to ``block``; None when there is no block
-    to remove."""
+def leave_alone(shown: str, why: str) -> None:
+    """Name on stderr a file cgh does not touch, and keep it for the closing
+    line of the command."""
+    if shown not in left_alone:
+        left_alone.append(shown)
+    print(f"cgh: left {shown} as it was: {why}", file=sys.stderr)
+
+
+def _splice(
+    data: bytes, start: str, end: str, block: str | None, add: bool
+) -> bytes | None:
+    """``data`` with its block set to ``block``; None when it holds no block
+    and none is to be added."""
     if b"\0" in data or data.startswith(_WIDE_BOMS):
         raise _Skip("it is not in an encoding cgh can add text to (UTF-16?)")
     starts, ends = _marks(data, start), _marks(data, end)
     if not starts and not ends:
-        if block is None:
+        if block is None or not add:
             return None
         newline = _newline(data)
         tail = data.removeprefix(_BOM).replace(b"\r\n", b"\n").replace(b"\r", b"\n")

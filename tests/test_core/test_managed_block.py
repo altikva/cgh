@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 from argparse import Namespace
+from pathlib import Path
 
 import pytest
 
@@ -141,6 +142,40 @@ def test_a_link_out_of_the_repo_is_not_followed(tmp_path, capsys):
     assert not _usage(repo) and not installer.install_codex(repo)
     assert outside.read_bytes() == b"shared\n"
     assert str(outside.resolve()) in capsys.readouterr().err
+
+
+def test_a_link_that_loops_is_named(tmp_path, agents, monkeypatch, capsys):
+    monkeypatch.setattr(installer, "_claude_supports_rules", lambda: False)
+    agents.symlink_to("AGENTS.md")
+    assert _usage(tmp_path) is None
+    assert agents.is_symlink() and str(agents) in capsys.readouterr().err
+    assert _usage(tmp_path, "claude")  # its own file, compared with the loop
+
+
+def test_an_unreadable_claude_md_does_not_stop_the_migration(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(installer, "_claude_supports_rules", lambda: True)
+    claude_md, real = tmp_path / "CLAUDE.md", Path.read_bytes
+    claude_md.write_bytes(LATIN_CRLF)
+
+    def refused(self):
+        if self == claude_md:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", refused)
+    assert _usage(tmp_path, "claude")
+    assert str(claude_md) in capsys.readouterr().err
+
+
+def test_a_mark_quoted_in_a_sentence_is_not_a_block(tmp_path, agents, monkeypatch):
+    monkeypatch.setattr(installer, "_claude_supports_rules", lambda: True)
+    raw = b"cgh writes " + START + b" before its block.\n"
+    agents.write_bytes(raw)
+    (tmp_path / "CLAUDE.md").symlink_to("AGENTS.md")
+    _usage(tmp_path, "claude")
+    assert agents.read_bytes() == raw
 
 
 def test_bobignore_block_is_cut_out_exactly(tmp_path):

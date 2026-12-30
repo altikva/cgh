@@ -709,12 +709,16 @@ def test_codex_config_with_a_utf8_mark_is_left_alone_and_named(
 
 
 @pytest.mark.parametrize(
-    "before",
-    [b'model = "o3"\ntoken = s3cret\n', b'model = "o3"\rtoken = "s3cret"\r'],
-    ids=["no-quotes", "lone-cr"],
+    ("before", "why"),
+    [
+        (b'model = "o3"\ntoken = s3cret\n', "it is not valid TOML (line "),
+        (b'model = "o3"\rtoken = "s3cret"\r', "it is not valid TOML (line "),
+        (b'x = {s3cret = 1, s3cret = 2}\nmodel = "o3"\n', "it is not valid TOML"),
+    ],
+    ids=["no-quotes", "lone-cr", "inline-key-twice"],
 )
 def test_codex_config_that_is_not_toml_is_left_alone_and_named(
-    tmp_path, no_cli_on_path, capsys, before
+    tmp_path, no_cli_on_path, capsys, before, why
 ):
     from cgh.cli.commands_init import _install_integration
 
@@ -723,7 +727,7 @@ def test_codex_config_that_is_not_toml_is_left_alone_and_named(
     _install_integration(tmp_path, "codex")
     err = capsys.readouterr().err
     assert path.read_bytes() == before
-    assert f"left {path} as it was: it is not valid TOML (line " in err
+    assert f"left {path} as it was: {why}" in err
     assert "s3cret" not in err
     # The rest of the setup went on.
     assert (tmp_path / "AGENTS.md").is_file()

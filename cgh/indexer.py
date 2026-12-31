@@ -127,16 +127,18 @@ def _load_cghignore(repo_root: Path) -> list[str]:
         # A .cghignore is user-authored; tolerate a non-UTF-8 byte rather than
         # crashing the scan on it.
         text = ignore_file.read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
-        found, text = (), ""
     except OSError as exc:
-        if cached is None or cached[0] is not None:
-            from cgh.state.activity import log as _activity_log
+        # A link whose target is missing (a share not mounted) is not absent.
+        if os.path.lexists(ignore_file) or not isinstance(exc, FileNotFoundError):
+            if cached is None or cached[0] is not None:
+                from cgh.state.activity import log as _activity_log
 
-            _activity_log(repo_root, "scan_error", f"{_CGHIGNORE_FILE} unread: {exc}")
-        known = cached[1] if cached else _last_cghignore(repo_root)
-        _cghignore_cache[key] = (None, known)
-        return known
+                detail = f"{_CGHIGNORE_FILE} unread: {exc}"
+                _activity_log(repo_root, "scan_error", detail)
+            known = cached[1] if cached else _last_cghignore(repo_root)
+            _cghignore_cache[key] = (None, known)
+            return known
+        found, text = (), ""
 
     patterns = _cghignore_lines(text)
     _cghignore_cache[key] = (found, patterns)

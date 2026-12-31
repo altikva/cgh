@@ -168,6 +168,8 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   - A file added by `cgh force-index` is now remembered: no index removes it, and
     it is read again when it changes. One forced before this version is not
     known as such: if a line matches it, force it again.
+- **A `.cghignore` that cannot be read no longer stops the index.** `cgh index`
+  ended with a permission error and indexed nothing (#733).
 - **A deleted file leaves the search at once.** When an incremental index only had
   files to remove, a search from another process could still find them (#733).
 - **`cgh force-index` accepts a file outside the project root.** It indexed the

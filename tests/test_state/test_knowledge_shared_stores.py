@@ -57,7 +57,7 @@ def test_is_shared_namespace_classifies_names():
     assert is_shared_namespace("team-notes")
     assert not is_shared_namespace("repo")
     assert not is_shared_namespace("branch")
-    assert not is_shared_namespace("ticket:media#412")
+    assert not is_shared_namespace("ticket:images#412")
     assert not is_shared_namespace("")
     assert not is_shared_namespace("  ")
 
@@ -76,7 +76,7 @@ def test_shared_namespace_routes_to_shared_store(home):
         repo_root=root,
         namespace="org-platform",
         origin_repo="images-service",
-        author="media-manager",
+        author="dev",
     )
     # Nothing landed in the repo store.
     assert _get_conn(root).execute("SELECT count(*) FROM knowledge").fetchone()[0] == 0

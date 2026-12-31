@@ -147,10 +147,10 @@ def test_record_stores_explicit_provenance_and_normalises_symptom(tmp_path):
         "echo of the preflight, not a real missing docker",
         kind="gotcha",
         repo_root=root,
-        namespace="ticket:media#412",
+        namespace="ticket:images#412",
         origin_repo="images-service",
-        ticket="media#412",
-        author="media-manager",
+        ticket="images#412",
+        author="dev",
         symptom="docker is not installed at /usr/local/bin/docker (pid 12345)",
     )
     row = (
@@ -162,10 +162,10 @@ def test_record_stores_explicit_provenance_and_normalises_symptom(tmp_path):
         )
         .fetchone()
     )
-    assert row[0] == "ticket:media#412"
+    assert row[0] == "ticket:images#412"
     assert row[1] == "images-service"
-    assert row[2] == "media#412"
-    assert row[3] == "media-manager"
+    assert row[2] == "images#412"
+    assert row[3] == "dev"
     assert row[4] == "docker is not installed at /usr/local/bin/docker (pid 12345)"
     # Path and number gummed, the signifying tokens kept.
     assert row[5] == "docker is not installed at <path> (pid <n>)"

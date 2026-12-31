@@ -496,7 +496,7 @@ Optional file at the project root (next to `.gitignore`). Uses the same syntax a
 # .cghignore
 
 # Skip generated API client
-api/generated/
+api/generated/*
 openapi_client/
 
 # Skip vendored dependencies
@@ -508,6 +508,15 @@ fixtures/*.json
 
 cgh already respects `.gitignore` via `git ls-files`. The `.cghignore` is for files that are tracked by git but should not be indexed (e.g., generated code, vendored libs).
 
+After a change, run `cgh index`. No reset and no server restart is needed:
+
+- The files a new line matches leave the graph and the search, with their scanner findings. The summary counts them under `Removed (.cghignore)`, and the MCP tools `scan_repo` and `incremental_reindex` under `ignored_removed`, absent when it is zero.
+- The files of a line you take out come back, with the links other files have to them.
+- A running server stops indexing the files a new line matches as soon as `.cghignore` is saved. Those already indexed leave at the next `cgh index`.
+- `.cghignore` applies to `include_dirs` and `extra_dirs` too.
+- Notes, pages kept by `cgh fetch` and settings are never touched. A file added by `cgh force-index` stays, even when a line matches it.
+- Only a match removes a file here. While `.cghignore` exists but cannot be read, nothing is removed and cgh follows the lines of the last index, kept in `.cgh/cghignore.last`. `cgh index` says so, and the MCP tools answer `cghignore_unread: true`. If no index ever read the file, it is followed from the first one that can. Deleting `.cghignore` empties the kept lines. `cgh reset` leaves them, and `cgh init --from` does not copy them: the first index of the new checkout writes its own.
+
 ### One repository in several folders
 
 A folder that is not a git repository can hold a repo and its linked worktrees. cgh indexes each of them, because their code may differ, so what they share appears once per folder. `cgh init`, `cgh index` and `cgh watch` then print a warning:
@@ -516,13 +525,11 @@ A folder that is not a git repository can hold a repo and its linked worktrees. 
 Same repository indexed 2 times: repo, repo-wt
 What they share appears once per folder. To keep only repo, add to .cghignore:
   repo-wt/*
-then run: cgh reset
-  It stops the cgh server of this folder and rebuilds the index. Your notes stay;
-  pages kept by cgh fetch, files added by cgh force-index and the activity log are lost.
+then run: cgh index
 ```
 
 - Keep the `/*` at the end. `repo-wt/` would leave out every folder of that name, and `team/repo-wt/` matches nothing.
-- The line alone does not remove files that are already indexed: `cgh reset` does.
+- The files already indexed leave at the next `cgh index`.
 - The folder to keep is the main checkout, or the first one by name. To keep another one, write the line for the folders you do not want.
 - At most 8 folders are named per repository, then their number.
 - The MCP tools `scan_repo` and `incremental_reindex` give the same in the `same_repository` key of their answer, which is absent when there is nothing to report.

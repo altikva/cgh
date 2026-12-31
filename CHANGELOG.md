@@ -151,13 +151,33 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   docs/MEMORY.md.
 
 ### Fixed
+- **`cgh index` follows `.cghignore`.** A file already indexed stayed in every
+  search once a line matched it, until `cgh reset`, and in a git repository the
+  incremental index brought back the files the full one had left out. Now each
+  index removes what `.cghignore` matches and says how many (`ignored_removed` in
+  the answer of `scan_repo` and `incremental_reindex`), and a line taken out
+  brings the files back with their links. A running server reads the file again
+  when it changes. Only a match removes a file: while `.cghignore` cannot be
+  read, nothing leaves, the last lines read still apply, and `cgh index` says so
+  (`cghignore_unread`) (#733).
+  - The first `cgh index` after the upgrade removes at once everything that was
+    already ignored. This can take a while: 1,000 files out of 5,000 took about
+    9 seconds on a laptop, so 10,000 would take around a minute and a half
+    (extrapolated, not measured). A progress bar shows it, or `cgh tail -f` when
+    a server does the work.
+  - A file added by `cgh force-index` is now remembered: no index removes it, and
+    it is read again when it changes. One forced before this version is not
+    known as such: if a line matches it, force it again.
+- **A deleted file leaves the search at once.** When an incremental index only had
+  files to remove, a search from another process could still find them (#733).
+- **`cgh force-index` accepts a file outside the project root.** It indexed the
+  file, then stopped with an error (#733).
 - **A repository indexed twice is no longer silent.** In a folder outside git
   that holds a repo and its linked worktrees, every checkout is indexed and each
   symbol appears once per folder. `cgh init`, `cgh index` and `cgh watch` now
-  name the folders and give the `.cghignore` lines that keep only one, and what
-  the `cgh reset` needed afterwards loses. `scan_repo` and `incremental_reindex`
-  answer the same under `same_repository`. Nothing is skipped on its own: two
-  worktrees often hold different code (#647).
+  name the folders and give the `.cghignore` lines that keep only one.
+  `scan_repo` and `incremental_reindex` answer the same under `same_repository`.
+  Nothing is skipped on its own: two worktrees often hold different code (#647).
 - **A notes store that cannot be read is named, instead of reading as an empty
   one.** `knowledge_search`, `knowledge_list`, `decide` and `resume(scope="all")`
   answered as if a damaged or denied store held nothing, so an agent took a known

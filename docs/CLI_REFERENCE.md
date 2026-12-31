@@ -1112,6 +1112,8 @@ cgh force-index build/output.py docs/generated/
 cgh force-index build/output.py --yes
 ```
 
+cgh remembers these files. `cgh index` keeps them, even when git or `.cghignore` ignores them, and reads them again when they change. To take one out while it is still on disk, the only way is `cgh reset`, which forgets them all: run `force-index` again for those you want to keep. In a git repository, one that you delete from disk leaves at the next incremental index. A file forced by a cgh that did not remember it, up to 0.21.1, has to be forced again.
+
 ### `plugins`
 
 List installed cgh plugins with their status. Plugins are discovered

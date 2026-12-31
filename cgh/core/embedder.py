@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
@@ -28,6 +29,8 @@ from typing import IO, Protocol
 import numpy as np
 
 from cgh.core import meaning_model
+
+_log = logging.getLogger(__name__)
 
 _DEFAULT_DIM = 512
 _TOKEN = re.compile(r"[A-Za-z0-9]+")
@@ -135,6 +138,7 @@ class MultilingualEmbedder:
         self._folder = folder
         self._process: subprocess.Popen[bytes] | None = None
         self._errors: IO[bytes] | None = None
+        self._said: set[str] = set()  # the process starts again, the log does not
         # The revision is part of the name: vectors of two do not compare.
         self.model = f"{meaning_model.MULTILINGUAL_MODEL}@{folder.name}"
         self._start()
@@ -152,10 +156,26 @@ class MultilingualEmbedder:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         try:
-            self._answer()  # sent once the model is loaded
+            whole = self._loaded_whole()
         except (OSError, EOFError):
             self.close()
             raise
+        for reason in whole:
+            if reason not in self._said:
+                self._said.add(reason)
+                _log.warning(
+                    "search by meaning works but takes more memory, "
+                    "a file of its model is loaded whole: %s",
+                    reason,
+                )
+
+    def _loaded_whole(self) -> list[str]:
+        """Waits for the model to be loaded. The files of it that the process could
+        not load the light way, each with the reason."""
+        line = self._process.stdout.readline()
+        if not line.endswith(b"\n"):
+            raise EOFError(f"the model process ended: {self._last_error()}")
+        return json.loads(line)
 
     def _answer(self) -> np.ndarray:
         from cgh.core.meaning_worker import HEADER

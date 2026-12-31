@@ -182,7 +182,7 @@ def _lookup(
         if table in inputs:
             readers.append((start, node, inputs))
     if len(readers) != 1:
-        raise UnsupportedModel("the table has several uses")
+        raise UnsupportedModel("the table is not used exactly once")
     [(start, node, inputs)] = readers
     # Without an attribute, Gather takes whole rows.
     if (

@@ -48,7 +48,8 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   790, and 350 MB instead of 1.1 GB when the model loads. Most of the model is a
   table with one row per word piece: it now stays on disk, and a search reads the
   rows it needs. The notes found are the same, and the model on your machine is
-  used as it is.
+  used as it is. When its file or its tokenizer cannot be read that way, it is
+  loaded whole as before, and `.cgh/owner.log` says which one and why.
 - **Notes are searched by meaning as soon as the model is on the machine.** It no
   longer takes `CGH_KNOWLEDGE_SEMANTIC=on`. cgh still never downloads the model:
   without it, answers are unchanged. With it, the first search starts a process

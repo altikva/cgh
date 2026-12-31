@@ -40,6 +40,7 @@ from cgh.state.call_log import (
     knowledge_search,
     reset_for_tests,
 )
+from tests.test_core import test_light_model as light
 
 HERE = Path(__file__).parent
 
@@ -613,7 +614,8 @@ class SessionOptions: pass
 class _Input: name = "input_ids"
 class InferenceSession:
     def __init__(self, path, options, providers):
-        if os.path.getsize(path) == 0: raise ValueError("corrupted model")
+        size = len(path) if isinstance(path, bytes) else os.path.getsize(path)
+        if size == 0: raise ValueError("corrupted model")
     def get_inputs(self): return [_Input]
     def run(self, _, feed):
         n = feed["input_ids"][:, 0]
@@ -625,8 +627,11 @@ class _Read:
     def __init__(self, text):
         if text == "die": os._exit(3)
         self.ids = [len(text)]
+class _Words:
+    def pre_tokenize_str(self, text): return [(text, None)]
 class Tokenizer:
-    from_file = classmethod(lambda cls, path: cls())
+    normalizer, pre_tokenizer = None, _Words()
+    from_file = from_str = classmethod(lambda cls, _: cls())
     def enable_truncation(self, n): pass
     def no_padding(self): pass
     def encode(self, text): return _Read(text)
@@ -674,6 +679,54 @@ def test_a_model_process_that_ended_is_started_again(worker):
     first.wait()
     np.testing.assert_allclose(embedder.embed(["ab"]), _expected(2), 1e-6)
     assert embedder._process is not first
+
+
+def _light_model(folder: Path) -> None:
+    """Files that the process can load without their large tables."""
+    gather = light._node("Gather", ["table", "input_ids"], "found")
+    (folder / "model.onnx").write_bytes(light._model(gather, light.IDENTITY))
+    pieces = [[piece, -1.0] for piece in ("<s>", "</s>", "<unk>", "ab")]
+    model = {"type": "Unigram", "unk_id": 2, "vocab": pieces}
+    described = {"model": model, "pre_tokenizer": {"type": "Metaspace"}}
+    (folder / "tokenizer.json").write_text(json.dumps(described))
+
+
+def _said_whole(caplog) -> list[str]:
+    said = [r for r in caplog.records if "loaded whole" in r.getMessage()]
+    assert all(r.levelname == "WARNING" for r in said)
+    return [r.getMessage() for r in said]
+
+
+def test_a_model_loaded_the_light_way_says_nothing(worker, caplog):
+    _light_model(meaning_model.cached_multilingual_model())
+    assert worker().embed(["ab"]).shape == (1, 2)
+    assert _said_whole(caplog) == []
+
+
+def test_a_model_file_loaded_whole_is_said_once(worker, caplog):
+    folder = meaning_model.cached_multilingual_model()
+    _light_model(folder)
+    (folder / "model.onnx").write_bytes(light._model(light.IDENTITY))
+    embedder = worker()
+    embedder._process.kill()
+    embedder._process.wait()
+    assert embedder.embed(["ab"]).shape == (1, 2)  # from a second process
+    [line] = _said_whole(caplog)
+    assert line.endswith(
+        "model.onnx: UnsupportedModel: the table is not used exactly once"
+    )
+
+
+def test_a_tokenizer_loaded_whole_is_said(worker, caplog):
+    folder = meaning_model.cached_multilingual_model()
+    _light_model(folder)
+    path = folder / "tokenizer.json"
+    path.write_text(path.read_text().replace("Unigram", "BPE"))
+    np.testing.assert_allclose(worker().embed(["ab"]), _expected(2), 1e-6)
+    [line] = _said_whole(caplog)
+    assert line.endswith(
+        "tokenizer.json: UnsupportedTokenizer: not a plain Unigram tokenizer"
+    )
 
 
 def test_a_failed_restart_is_tried_again(worker):

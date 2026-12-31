@@ -82,6 +82,9 @@ When it is on:
 - The model runs in a process of its own. It ends after ten minutes without a
   search, which frees its memory, and the next search starts it again in one to
   two seconds.
+- A model file or tokenizer made another way is loaded whole and takes more
+  memory, about 790 MB for both. The answers are the same, and `.cgh/owner.log`
+  says which file and why.
 - Vectors are computed at search time and kept in the `knowledge_vec` table of
   `.cgh/call_log.db`, redone when a note's text or the model changes. A search
   waits two seconds at most, then answers by words, and a large store catches up

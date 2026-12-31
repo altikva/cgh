@@ -12,10 +12,11 @@
 #
 #                python -m cgh.core.meaning_worker <model folder>
 #
-#              Input: one JSON list of texts per line. Output: a first empty
-#              answer once the model is loaded, then one answer per line. An
-#              answer is two little-endian int32, rows and columns, then the
-#              float32 vectors. Never touches the network.
+#              Input: one JSON list of texts per line. Output: once the model is
+#              loaded, one line, a JSON list of what had to be loaded whole and
+#              why, then one answer per line of input. An answer is two
+#              little-endian int32, rows and columns, then the float32 vectors.
+#              Never touches the network.
 
 from __future__ import annotations
 
@@ -52,8 +53,12 @@ class Model:
     """An ONNX sentence encoder whose first token carries the meaning."""
 
     def __init__(self, folder: Path) -> None:
-        self._read = _reader(folder / TOKENIZER_FILE)
-        self._session, self._rows, self._table = _session(folder / MODEL_FILE)
+        # The files loaded whole, which takes more memory, and why.
+        self.whole: list[str] = []
+        self._read = _reader(folder / TOKENIZER_FILE, self.whole)
+        self._session, self._rows, self._table = _session(
+            folder / MODEL_FILE, self.whole
+        )
         self._inputs = {i.name for i in self._session.get_inputs()}
 
     def embed(self, texts: list[str]) -> np.ndarray:
@@ -82,13 +87,21 @@ class Model:
         return matrix / np.where(norms == 0, 1.0, norms)
 
 
-def _reader(path: Path) -> Callable[[str], list[int]]:
-    """What turns a text into the model's word pieces."""
+def _why(path: Path, exc: Exception) -> str:
+    """One line: the file loaded whole, and what the light path said of it."""
+    reason = " ".join(f"{type(exc).__name__}: {exc}".split())
+    return f"{path.name}: {reason[:300]}"
+
+
+def _reader(path: Path, whole: list[str]) -> Callable[[str], list[int]]:
+    """What turns a text into the model's word pieces. Adds to whole when it has
+    to load the full tokenizer."""
     from cgh.core.light_tokenizer import LightTokenizer
 
     try:
         return LightTokenizer(path, _TOKENS).encode
-    except Exception:
+    except Exception as exc:
+        whole.append(_why(path, exc))
         from tokenizers import Tokenizer
 
         full = Tokenizer.from_file(str(path))
@@ -97,9 +110,11 @@ def _reader(path: Path) -> Callable[[str], list[int]]:
         return lambda text: full.encode(text).ids
 
 
-def _session(path: Path) -> tuple[InferenceSession, str | None, Table | None]:
+def _session(
+    path: Path, whole: list[str]
+) -> tuple[InferenceSession, str | None, Table | None]:
     """The loaded model, and the table of word pieces when it stays on disk with
-    the name of the input that takes its rows."""
+    the name of the input that takes its rows. Adds to whole when it does not."""
     import onnxruntime
 
     from cgh.core.onnx_on_disk import split_model
@@ -116,13 +131,14 @@ def _session(path: Path) -> tuple[InferenceSession, str | None, Table | None]:
     try:
         model, name, table = split_model(path, _IDS)
         return load(model), name, table
-    except Exception:
+    except Exception as exc:
+        whole.append(_why(path, exc))
         return load(str(path)), None, None
 
 
 def serve(folder: Path, requests: BinaryIO, answers: BinaryIO, idle: float) -> None:
     model = Model(folder)
-    answers.write(HEADER.pack(0, 0))
+    answers.write(json.dumps(model.whole).encode() + b"\n")
     answers.flush()
     while True:
         # A read cannot be given a time limit on every system: a timer ends the

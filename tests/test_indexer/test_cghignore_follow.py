@@ -389,6 +389,28 @@ def test_an_unreadable_cghignore_lets_no_ignored_file_in(ws, kind, index):
     _holds(ws, "a/m.py", "b/m.py", "b2/m.py")
 
 
+@pytest.mark.parametrize("process", ["same", "new"])
+def test_a_link_to_a_missing_cghignore_is_not_an_absent_one(ws, kind, index, process):
+    """The file is shared, and the share is not mounted for a moment."""
+    shared = ws.parent / "share" / "lines"
+    _write(ws.parent, {"share/lines": "b/*\n"})
+    try:
+        (ws / ".cghignore").symlink_to(shared)
+    except OSError:
+        pytest.skip("no symbolic link here")
+    indexer.index_repo(ws)
+    _holds(ws, "a/m.py", "b2/m.py")
+    shared.parent.rename(ws.parent / "unmounted")
+    if process == "new":
+        _forget()
+    for _ in range(2):
+        assert index(ws)["cghignore_unread"] is True
+        _holds(ws, "a/m.py", "b2/m.py")
+    (ws / ".cghignore").unlink()
+    assert "cghignore_unread" not in index(ws)
+    _holds(ws, "a/m.py", "b/m.py", "b2/m.py")
+
+
 @needs_modes
 def test_index_says_that_cghignore_can_not_be_read(ws, kind, index, capsys):
     from cgh.cli.commands_index import cmd_index

@@ -1115,7 +1115,7 @@ duckdb` prints how to get a DuckDB-capable build instead of failing.
 
 ### `add-dir`
 
-Manage extra directories included in the graph. Useful for multi-repo setups (e.g., indexing both `ondonne-api` and `ondonne-frontend` together).
+Manage extra directories included in the graph. Useful for multi-repo setups (e.g., indexing both `shop-api` and `shop-frontend` together).
 
 ```
 cgh add-dir [action] [paths...] [--root DIR]
@@ -1132,8 +1132,8 @@ cgh add-dir [action] [paths...] [--root DIR]
 
 ```bash
 cgh add-dir list
-cgh add-dir ../ondonne-frontend ../ondonne-infra   # same as: cgh add-dir add ...
-cgh add-dir remove ../ondonne-infra
+cgh add-dir ../shop-frontend ../shop-infra   # same as: cgh add-dir add ...
+cgh add-dir remove ../shop-infra
 ```
 
 After adding, run `cgh index` to include the new directories.
@@ -1388,7 +1388,7 @@ cgh knowledge promote --to <checkout> [--from <worktree>] [--pr repo#N] \
 |------|-------------|
 | `--to` | Target checkout; must hold a `.cgh/` store |
 | `--from` | Source worktree (default: a `--root` given before the command, else the current directory) |
-| `--pr` | Pull request stored on each promoted entry, e.g. `ondonne-api#2142` |
+| `--pr` | Pull request stored on each promoted entry, e.g. `shop-api#2142` |
 | `--kinds` | Exact kinds to promote (default: decision, gotcha, pattern, style, glossary, standing_instruction, and plain notes) |
 | `--no-notes` | Leave plain notes out of the default kinds |
 | `--since` | Only entries recorded at or after this epoch timestamp (default: all) |

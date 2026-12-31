@@ -10,7 +10,7 @@ it.
 
 ### Fewer CALLS edges, and more precise ones
 
-Expect far fewer CALLS edges than 0.15 showed. On the ondonne API repo, 0.15
+Expect far fewer CALLS edges than 0.15 showed. On the shop API repo, 0.15
 stored 307,065 of them and 0.16 about 49,000. Most of the difference was
 noise: 0.15 linked a call to every function of the called name, so
 `data.get(...)` reached every `get` in the repo and production code reached
@@ -48,11 +48,11 @@ owner starts. Measured on real repos, full re-parse against a fresh index:
 
 | Repo | Files | Re-parse | Fresh index | Peak memory |
 |---|---|---|---|---|
-| ondonne-api | 1,311 | 100 s | 81 s | 355 MB |
-| ondonne-frontend | 1,354 | 42 s | 33 s | 226 MB |
-| wb-backend | 571 | 28 s | 22 s | 254 MB |
+| shop-api | 1,311 | 100 s | 81 s | 355 MB |
+| shop-frontend | 1,354 | 42 s | 33 s | 226 MB |
+| blog-backend | 571 | 28 s | 22 s | 254 MB |
 | cgh | 456 | 24 s | 21 s | 242 MB |
-| wb-frontend | 601 | 15 s | 13 s | 214 MB |
+| blog-frontend | 601 | 15 s | 13 s | 214 MB |
 
 While it runs:
 

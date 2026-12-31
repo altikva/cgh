@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from bench import arm_guard
 from bench._util import (
     BENCH_DIR,
     REPO_ROOT,
@@ -39,7 +40,6 @@ from bench._util import (
     write_jsonl,
 )
 from bench.agent_tasks import personal_rules_above
-from cgh import __version__
 
 # Outside the repo: an agent reads the instruction files of every parent folder.
 WORK_DIR = Path(tempfile.gettempdir()).resolve() / "cgh-bench-agent-trial"
@@ -86,12 +86,7 @@ def versions() -> dict[str, str]:
     """What a result line needs so that two series are never mixed."""
     if not shutil.which("claude"):
         raise BenchError("claude is not on the PATH")
-    # The commit too: the version does not move between two checkouts.
-    describe = ["git", "describe", "--always", "--dirty", "--exclude=*"]
-    return {
-        "cgh_version": f"{__version__}+{sh(describe, cwd=REPO_ROOT).strip()}",
-        "claude_version": sh(["claude", "--version"]).strip(),
-    }
+    return {"claude_version": sh(["claude", "--version"]).strip()}
 
 
 def fresh_dir(name: str) -> Path:
@@ -138,10 +133,11 @@ def make_venv(task: dict[str, Any]) -> Path:
     return venv
 
 
-def run_env(tree: Path, venv: Path, answers: str | None) -> dict[str, str]:
+def run_env(
+    tree: Path, venv: Path, answers: str | None, semantic: str = "off", *first: Path
+) -> dict[str, str]:
     return {
-        **os.environ,
-        "PATH": f"{venv / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        **arm_guard.run_env(semantic, *first, venv / "bin"),
         "VIRTUAL_ENV": str(venv),
         "PYTHONPATH": str(tree / "src"),
         "CGH_HOOK_ANSWERS": answers or "0",
@@ -175,7 +171,7 @@ def required_tests(task: dict[str, Any], venv: Path) -> tuple[set[str], set[str]
     return after, fixed
 
 
-def agent_config(tree: Path) -> tuple[str, str]:
+def agent_config(tree: Path, semantic: str) -> tuple[str, str]:
     """The cgh hooks of the plugin and its MCP server, run from this checkout."""
     cgh = f"env -u PYTHONPATH {sys.executable} -m cgh"
     plugin = json.loads((REPO_ROOT / ".claude-plugin" / "hooks.json").read_text())
@@ -189,7 +185,7 @@ def agent_config(tree: Path) -> tuple[str, str]:
     server = {
         "command": sys.executable,
         "args": ["-m", "cgh", "serve", "--root", str(tree)],
-        "env": {"PYTHONPATH": str(REPO_ROOT)},
+        "env": {"PYTHONPATH": str(REPO_ROOT), arm_guard.ENV_VAR: semantic},
     }
     return (
         json.dumps({"hooks": {"PreToolUse": entries}}),
@@ -201,8 +197,7 @@ def read_transcript(text: str) -> dict[str, Any]:
     """Cost and token totals of a stream-json run, its Read and cgh calls, and
     the state of its cgh server ("" when it has none)."""
     result: dict[str, Any] | None = None
-    whole = ranged = denied = cgh_calls = 0
-    server = ""
+    whole = ranged = denied = 0
     for line in text.splitlines():
         try:
             event = json.loads(line)
@@ -210,13 +205,8 @@ def read_transcript(text: str) -> dict[str, Any]:
             continue
         if event.get("type") == "result":
             result = event
-        if event.get("subtype") == "init":
-            states = {s["name"]: s["status"] for s in event.get("mcp_servers") or []}
-            server = states.get("cgh", "")
         content = (event.get("message") or {}).get("content")
         for block in content if isinstance(content, list) else []:
-            if block.get("type") == "tool_use":
-                cgh_calls += str(block.get("name")).startswith("mcp__cgh")
             if block.get("type") == "tool_use" and block.get("name") == "Read":
                 args = block.get("input") or {}
                 if "offset" in args or "limit" in args:
@@ -249,27 +239,28 @@ def read_transcript(text: str) -> dict[str, Any]:
         "whole_reads": whole,
         "ranged_reads": ranged,
         "denied_reads": denied,
-        "cgh_calls": cgh_calls,
-        "cgh_server": server,
+        **arm_guard.read_log(text),
     }
 
 
 def session(
     task: dict[str, Any], arm: str, name: str, prompt: str, venv: Path,
-    model: str, cap: float, started: str,
+    model: str, cap: float, started: str, semantic: str,
 ) -> tuple[Path, dict[str, Any]]:  # fmt: skip
     """One headless run in a new checkout: the checkout, and what it cost."""
     tree = checkout(task, name)
     settings, servers, tools = "{}", '{"mcpServers": {}}', TOOLS
     with_cgh = ARMS[arm] is not None
+    commands = arm_guard.commands(WORK_DIR / f"bin-{name}", with_cgh)
+    clean = arm_guard.run_env(semantic)
     if with_cgh:
         # Outside git, so neither the index nor the agent's diff holds it.
         with open(tree / ".git" / "info" / "exclude", "a", encoding="utf-8") as fh:
             fh.write(".cgh/\n")
         (tree / ".cgh").mkdir()
         index = ["index", "--root", str(tree), "--force", "--no-claude-state"]
-        sh([sys.executable, "-m", "cgh", *index], cwd=REPO_ROOT)
-        settings, servers = agent_config(tree)
+        sh([sys.executable, "-m", "cgh", *index], cwd=REPO_ROOT, env=clean)
+        settings, servers = agent_config(tree, semantic)
         tools += ",mcp__cgh"
     start = time.time()
     try:
@@ -284,7 +275,7 @@ def session(
                 "--permission-mode", "acceptEdits", "--allowedTools", tools,
             ],
             cwd=tree,
-            env=run_env(tree, venv, ARMS[arm]),
+            env=run_env(tree, venv, ARMS[arm], semantic, commands),
             capture_output=True,
             text=True,
             timeout=1800,
@@ -297,23 +288,23 @@ def session(
             subprocess.run(
                 [sys.executable, "-m", "cgh", "stop", "--root", str(tree)],
                 cwd=REPO_ROOT,
+                env=clean,
                 capture_output=True,
             )
     (WORK_DIR / f"{started}-{name}.jsonl").write_text(proc.stdout, encoding="utf-8")
     row = {"seconds": seconds, **read_transcript(proc.stdout)}
-    if with_cgh and row["cgh_server"] in ("failed", "needs-auth"):
-        # It would count as a run with cgh, and be one without.
-        raise BenchError(f"{name}: the cgh server did not start")
+    if reason := arm_guard.why_not(with_cgh, row, commands):
+        arm_guard.stop(WORK_DIR, name, reason, row["cost_usd"])
     return tree, row
 
 
 def run_agent(
     task: dict[str, Any], arm: str, n: int, venv: Path, required: set[str],
-    model: str, cap: float, started: str,
+    model: str, cap: float, started: str, semantic: str,
 ) -> dict[str, Any]:  # fmt: skip
     prompt = f"{task['prompt']}\nChange the source, run the tests."
     name = f"{task['id']}-{arm}-{n}"
-    tree, row = session(task, arm, name, prompt, venv, model, cap, started)
+    tree, row = session(task, arm, name, prompt, venv, model, cap, started, semantic)
     export(task, task["merge"], tree, task["tests"])
     missing = required - passing_tests(task, tree, venv)
     return {
@@ -358,8 +349,15 @@ def main(argv: list[str] | None = None) -> int:
         help="spending limit of this launch; without it, no model is called",
     )
     ap.add_argument("--out", default="agent_trial.jsonl", help="added to, in results/")
+    ap.add_argument(
+        "--semantic", choices=["on", "off"], default="off",
+        help="notes close in meaning in knowledge_search, for every arm",
+    )  # fmt: skip
     args = ap.parse_args(argv)
     rows: list[dict[str, Any]] = []
+    spent = 0.0
+    if names := arm_guard.machine_settings():
+        print(f"[trial] kept out of every run: {', '.join(names)}")
     try:
         claim_work_dir()
         tasks = [
@@ -387,8 +385,9 @@ def main(argv: list[str] | None = None) -> int:
             print("[trial] check only: no model was called")
             return 0
         started = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-        series = {"started": started, **versions()}
-        spent = 0.0
+        series = {
+            "started": started, **versions(), **arm_guard.series(args.semantic),
+        }  # fmt: skip
         # The first session of an arm pays to put its instructions in the prompt
         # cache. A short one, left out of the results, takes that cost.
         for arm in args.arms if checked else []:
@@ -398,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             _tree, row = session(
                 task, arm, f"warmup-{arm}", "Reply with the word ok.", venv,
-                args.model, args.max_run_usd, started,
+                args.model, args.max_run_usd, started, args.semantic,
             )  # fmt: skip
             spent += row["cost_usd"]
         print(f"[trial] warm-up: ${spent:.2f}", flush=True)
@@ -414,7 +413,7 @@ def main(argv: list[str] | None = None) -> int:
                 for arm in args.arms:
                     row = run_agent(
                         task, arm, n, venv, required,
-                        args.model, args.max_run_usd, started,
+                        args.model, args.max_run_usd, started, args.semantic,
                     )  # fmt: skip
                     row.update(series)
                     spent += row["cost_usd"]
@@ -424,7 +423,8 @@ def main(argv: list[str] | None = None) -> int:
         report(rows)
         print(f"[trial] spent ${spent:.2f}, warm-up included")
     except (BenchError, subprocess.TimeoutExpired) as exc:
-        print(f"[trial] ERROR: {exc}", file=sys.stderr)
+        spent += getattr(exc, "usd", 0.0)
+        print(f"[trial] ERROR: {exc}\n[trial] spent ${spent:.2f}", file=sys.stderr)
         report(rows)
         return 1
     return 0

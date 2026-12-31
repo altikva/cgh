@@ -67,7 +67,7 @@ def test_promote_carries_entry_and_provenance_to_the_shared_store(home):
     repo = _repo(home)
     knowledge_record(
         "fleet decision", "handlers return an envelope", kind="decision",
-        tags="api", repo_root=repo, ticket="media#412", author="media-manager",
+        tags="api", repo_root=repo, ticket="images#412", author="dev",
         symptom="docker is not installed",
     )  # fmt: skip
     res = promote_knowledge(
@@ -84,8 +84,8 @@ def test_promote_carries_entry_and_provenance_to_the_shared_store(home):
     assert ns == "org-platform"
     assert owner == repo_owner_id(repo)  # owner derived server-side
     assert origin_repo == "repo"  # the source repo's slug, carried as provenance
-    assert ticket == "media#412"
-    assert author == "media-manager"
+    assert ticket == "images#412"
+    assert author == "dev"
     assert symptom == "docker is not installed"
     assert origin_id is not None
     assert branch == "feature/x"

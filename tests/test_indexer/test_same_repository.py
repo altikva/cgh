@@ -38,9 +38,7 @@ TICKET_TEXT = """\
 Same repository indexed 2 times: repo, repo-wt
 What they share appears once per folder. To keep only repo, add to .cghignore:
   repo-wt/*
-then run: cgh reset
-  It stops the cgh server of this folder and rebuilds the index. Your notes stay;
-  pages kept by cgh fetch, files added by cgh force-index and the activity log are lost.
+then run: cgh index
 """
 not_on_windows = pytest.mark.skipif(
     sys.platform == "win32", reason="not a file name on Windows"
@@ -196,7 +194,7 @@ def test_past_eight_folders_the_rest_is_counted(ws, capsys):
         f"Same repository indexed 12 times: repo, {', '.join(shown)}, and 3 more\n"
         in (out := capsys.readouterr().out)
     )
-    assert "  wt07/*\n  and 3 more\nthen run: cgh reset" in out
+    assert "  wt07/*\n  and 3 more\nthen run: cgh index\n" in out
     assert "wt08" not in out.split("Same repository")[1]
     assert _found(ws) == [
         {
@@ -369,7 +367,7 @@ def test_the_line_keeps_one_copy_everywhere(ws, folder, line):
 
     (ws / ".cghignore").write_text(f"{line}\n", encoding="utf-8")
     _forget()
-    _reset(ws)
+    _index(ws)
     kept = sorted(f"{name}/m.py" for name in [*neighbours, "repo"])
     assert _indexed(ws) == kept
     assert "same_repository" not in indexer.index_repo(ws)
@@ -394,7 +392,7 @@ def test_a_folder_no_line_can_name_is_only_named(ws, capsys, folder, shown):
         "What they share appears once per folder.\n"
         f"No line of .cghignore can name exactly: {shown}\n"
     ) in out
-    assert "cgh reset" not in out
+    assert "then run" not in out
     assert _found(ws) == [{"keep": "repo", "others": [shown], "ignore": []}]
 
 
@@ -409,7 +407,7 @@ def test_no_line_would_drop_the_folder_to_keep(ws):
     ]
 
 
-def test_a_reset_loses_what_the_warning_says_and_no_more(ws):
+def test_a_reset_loses_pages_and_forced_files_and_no_more(ws):
     from cgh.analysis.fetch_index import _fetched_table
 
     def pages() -> int:

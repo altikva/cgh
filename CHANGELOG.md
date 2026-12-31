@@ -265,10 +265,6 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   named. When servers are written as one inline table
   (`mcp_servers = { ... }`), cgh adds its entry there instead of stopping on a
   traceback. `cgh setup repair` no longer quotes a file it cannot read (#710).
-- **The copy written next to a file takes no wider mode than the file.** cgh
-  writes `AGENTS.md`, git hooks and `.codex/config.toml` to a copy first. That
-  copy had the default mode until it was complete, so other users of the machine
-  could read a private file while it was written.
 
 ## [0.21.1] - 2026-12-19
 

@@ -45,6 +45,7 @@ per-question / per-PR rows in `bench/results/*.jsonl` (committed).
 | `read_metric.py` | Tokens of a whole-file read vs the outline plus one symbol, by file size. |
 | `report.py` | Aggregate `results/*.jsonl` into tables and rewrite `BENCHMARK.md`. |
 | `run.py` | Orchestrator. |
+| `arm_guard.py` | Shared by the two paid benches: keeps each side with or without cgh. |
 | `_util.py` | Shared helpers (paths, tokenizer, git-grep corpus, percentiles). |
 
 ## Speed and whole-file reads
@@ -91,6 +92,29 @@ model, cgh version and Claude Code version match. The checkouts and transcripts
 are in `cgh-bench-agent-trial` under the system temporary folder (`TMPDIR` moves
 it). The script refuses to start under personal rules, as `agent_tasks.py` does,
 or when that folder is a link, belongs to or can be written by someone else.
+
+### With or without cgh, and how it is checked
+
+`arm_guard.py` does this for `agent_trial.py` and `agent_tasks.py`:
+
+- **With cgh**, a run counts only if its server was `connected` when it started.
+  Absent, `pending` or `failed` stops the bench. Claude Code waits for the server
+  from version 2.1.221 on; the log of the run gives the version. A server that
+  is lost later in the run is not seen. The `cgh` on the `PATH` is this checkout.
+- **Without cgh**, the `cgh` on the `PATH` answers "command not found" and leaves a
+  trace. That trace, a cgh tool, or a shell command of the log that runs cgh stops
+  the bench. Naming cgh (`grep cgh f`) does not.
+- **Not seen**: a full path or `python -m cgh` inside a script, a name built in
+  pieces, the files of cgh read from the disk. If the profile of your shell
+  puts its own folders first on the `PATH`, only the log is left to tell.
+- **Settings**: the `CGH_*` variables of your machine are left out, and named on
+  the screen. `--semantic on|off` (`off` by default) sets `CGH_KNOWLEDGE_SEMANTIC`
+  on every side; `on` is refused when the model is not there. Your `~/.cgh` is
+  still read.
+- **Each result line** has the cgh version and commit (`-dirty` when files were
+  changed), the setting, and whether the model was there.
+- **A stopped run** is in no total and no median. Its cost is printed and kept in
+  `stopped.jsonl` in the work folder. The runs finished before it are kept.
 
 ## Re-selecting the tier-2 PRs
 
@@ -142,9 +166,10 @@ python -m bench.agent_tasks --yes            # one run per task and setup
 python -m bench.agent_tasks --runs 3 --yes   # enough to see the noise
 ```
 
-It needs Python 3.11, `claude` (signed in), `cgh`, `uv` and `git`. Finished
-sessions are kept in `cgh-bench-agent-tasks` under the system temporary folder,
-so a stopped run resumes. Keep `--work` out of your home folder: Claude Code
+It needs Python 3.11 with the dependencies of cgh, `claude` (signed in), `uv` and
+`git`. It measures this checkout, not an installed cgh. Finished sessions are kept
+in `cgh-bench-agent-tasks` under the system temporary folder, so a stopped run
+resumes, with the same commit and the same `--semantic` only. Keep `--work` out of your home folder: Claude Code
 reads the instructions of every parent folder, so your own `~/.claude` rules
 would reach each setup. The script refuses to start in that case. Each setup
 first gets one short session that is not counted, because the first session of

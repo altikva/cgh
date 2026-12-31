@@ -7,17 +7,17 @@
 # Description: Meaning side of knowledge_search. Compares a query with the
 #              repo's notes through a multilingual model and adds the few
 #              closest ones after those the words found: a word hit never
-#              loses its place. It is off unless a similarity threshold is set
-#              (DEFAULT_THRESHOLD, or CGH_KNOWLEDGE_SEMANTIC) and the model is
-#              already cached on this machine: nothing is ever downloaded.
+#              loses its place. It is on when the model is already cached on
+#              this machine, unless CGH_KNOWLEDGE_SEMANTIC turns it off: nothing
+#              is ever downloaded.
 #              A note longer than the model reads is cut in pieces, and its
 #              best piece counts. Vectors are computed at search time and kept
 #              in knowledge_vec, redone when a note's text or the model
 #              changes. The model runs in its own process (core/embedder.py),
-#              started only when the threshold turns the feature on: off costs
-#              nothing. A search waits
-#              BUDGET_SECONDS at most and otherwise answers by words; the next
-#              one carries on where this one stopped. Meaning is used only once
+#              started by the first search that uses it: a machine without the
+#              model pays nothing. A search waits BUDGET_SECONDS at most and
+#              otherwise answers by words; the next one carries on where this
+#              one stopped. Meaning is used only once
 #              every note searched has a vector: a half-encoded store would
 #              favour whichever notes happen to be done. All database access uses
 #              a private connection with a short busy timeout, so a second
@@ -46,9 +46,10 @@ ENV_VAR = "CGH_KNOWLEDGE_SEMANTIC"
 # Lowest similarity at which a note is close enough, chosen on one half of the
 # invented questions and confirmed on the other (measure_knowledge_recall.py).
 MEASURED_THRESHOLD = 0.64
-# The threshold when nothing is set. None keeps meaning off: the model costs
-# about 750 MB of memory while notes are searched, a choice left to the user.
-DEFAULT_THRESHOLD: float | None = None
+# The threshold when nothing is set. The model costs about 750 MB of memory while
+# notes are searched, a choice the user makes by downloading it. None would keep
+# meaning off.
+DEFAULT_THRESHOLD: float | None = MEASURED_THRESHOLD
 
 # The longest a search waits for the model before answering by words.
 BUDGET_SECONDS = 2.0
@@ -99,7 +100,7 @@ def threshold() -> float | None:
 
 def model_available() -> bool:
     """Whether the neural model can be loaded without any download."""
-    from cgh.core.embedder import cached_multilingual_model
+    from cgh.core.meaning_model import cached_multilingual_model
 
     return (
         cached_multilingual_model() is not None
@@ -141,7 +142,8 @@ def meaning_for(
         return None
     try:
         if not model_available():
-            if not _warned:
+            # Without the setting, no model is the normal case: nothing to say.
+            if not _warned and os.environ.get(ENV_VAR, "").strip():
                 _warned = True
                 _log.warning(
                     "%s is on but its model is not on this machine, so notes are "

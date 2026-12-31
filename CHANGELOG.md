@@ -44,12 +44,17 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   26 s, caddy 3 s instead of 9 s, and the graph is the same. JavaScript repos
   gain less: vue-core goes from 7 s to 4.5 s. This is for DuckDB, the default;
   a SQLite graph is still linked file by file.
+- **Notes are searched by meaning as soon as the model is on the machine.** It no
+  longer takes `CGH_KNOWLEDGE_SEMANTIC=on`. cgh still never downloads the model:
+  without it, answers are unchanged. With it, the first search starts a process
+  that takes about 750 MB until ten minutes pass without a search.
+  `CGH_KNOWLEDGE_SEMANTIC=off` keeps the search by words.
 - **Search by meaning finds more notes and brings fewer wrong ones.** With
   `CGH_KNOWLEDGE_SEMANTIC=on`, `knowledge_search` now uses IBM's
   `granite-embedding-107m-multilingual`. On 80 invented questions kept aside to
   judge it, the right note was found for 55, against 39 with the former model.
   The model runs in a process that ends after ten minutes without a search, so
-  the server no longer keeps its memory. Still off by default. **If you had it
+  the server no longer keeps its memory. **If you had it
   on**, download the new model (see "Search by meaning" in docs/MEMORY.md): until
   then notes are searched by words, and the log says so. `on` now means 0.64, and
   a threshold of your own has to be chosen again.
@@ -125,7 +130,7 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   a long first body makes room. A newer note worded otherwise can still be
   missing from the answer (#664), so `knowledge_record` now asks to pass the old
   note in `supersedes` when a value changes.
-- **`knowledge_search` can add notes close in meaning, off by default.** The
+- **`knowledge_search` can add notes close in meaning.** The
   store matched words only, so a question worded otherwise than the note, or in
   another language, missed it. With `CGH_KNOWLEDGE_SEMANTIC=on` and a
   multilingual model already cached, the tool adds up to three of this repo's

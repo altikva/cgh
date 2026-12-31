@@ -22,6 +22,7 @@ from pathlib import Path
 from cgh.core.utils import write_json_file
 from cgh.integrations import launcher
 from cgh.integrations.mcp_name import MCP_CONFIG_FILES
+from cgh.integrations.toml_config import NotEditable, parse_config, write_config
 
 CODEX_CONFIG = ".codex/config.toml"
 HOOK_SETTINGS_FILES = (
@@ -96,11 +97,8 @@ def _load_json(path: Path) -> object:
 
 
 def _repair_toml(path: Path, command: str, args: list[str], write: bool) -> int:
-    from tomlkit.toml_file import TOMLFile
-
-    # TOMLFile keeps the line endings, read_text and write_text do not.
-    file = TOMLFile(path)
-    doc = file.read()
+    old = path.read_bytes()
+    doc = parse_config(old)
     servers = doc.get("mcp_servers")
     if not isinstance(servers, dict):
         return 0
@@ -117,7 +115,7 @@ def _repair_toml(path: Path, command: str, args: list[str], write: bool) -> int:
             entry["args"] = plain["args"]
             changed += 1
     if changed and write:
-        file.write(doc)
+        write_config(path, old, doc)
     return changed
 
 
@@ -149,8 +147,11 @@ def _run(
         entry = Repair(CODEX_CONFIG)
         try:
             entry.servers = _repair_toml(toml_path, command, args, write)
-        except Exception as exc:  # tomlkit raises its own ParseError
+        except (NotEditable, OSError) as exc:
             entry.unreadable = str(exc)
+        except Exception as exc:
+            # The message of tomlkit can quote the file.
+            entry.unreadable = f"cgh cannot edit it ({type(exc).__name__})"
         result.files.append(entry)
 
     for rel in HOOK_SETTINGS_FILES:

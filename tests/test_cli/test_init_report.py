@@ -17,10 +17,10 @@ import errno
 import json
 import os
 import threading
+import tomllib
 from pathlib import Path
 
 import pytest
-from tomlkit.toml_file import TOMLFile
 
 from cgh.analysis.federation import add_subrepo
 from cgh.cli import commands_init
@@ -222,16 +222,31 @@ def test_git_hooks_and_a_new_empty_directory_are_listed(project, capsys, monkeyp
     monkeypatch.setattr(git_hooks, "_hooks_dir", lambda root: project / "githooks")
     config = project / ".codex" / "config.toml"
 
-    def refused(_file, _doc):
-        raise PermissionError(errno.EACCES, "Permission denied", str(config))
+    real = os.replace
+
+    def refused(src, dst, **kwargs):
+        if Path(dst) == config:
+            raise PermissionError(errno.EACCES, "Permission denied", str(config))
+        return real(src, dst, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(TOMLFile, "write", refused)
+        patch.setattr(os, "replace", refused)
         err, written = _fail(project, capsys, tools="codex")
 
     assert f"{STOPPED_PREFIX} .codex/config.toml: Permission denied" in err
     assert "githooks/post-merge" in written
     assert sorted(_listed(err)) == sorted([*written, ".codex/"])
+
+
+def test_init_goes_on_with_codex_servers_written_inline(project, capsys):
+    config = project / ".codex" / "config.toml"
+    config.parent.mkdir()
+    config.write_bytes(b'mcp_servers = { other = { command = "x" } }\n')
+
+    cmd_init(_args(project, tools="codex"))
+    assert "cgh is ready!" in capsys.readouterr().out
+    servers = tomllib.loads(config.read_text(encoding="utf-8"))["mcp_servers"]
+    assert set(servers) == {"other", "cgh"}
 
 
 def test_removed_leftover_is_listed(project, capsys, monkeypatch):

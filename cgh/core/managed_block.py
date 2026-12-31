@@ -168,6 +168,22 @@ def replace_file(target: Path, old: bytes, new: bytes) -> bool:
     return True
 
 
+def swap_file(path: Path, old: bytes | None, new: bytes) -> str:
+    """Swap ``path`` for a file holding exactly ``new``, with the same mode. A
+    link stays a link: its target is swapped, or created. Returns "" when
+    done, else why the file was left as it was: it no longer holds ``old``
+    (None: it did not exist), or it is a link that loops."""
+    target = Path(os.path.realpath(path))
+    if target.is_symlink():
+        return "it is a link that leads back to itself"
+    try:
+        with naming_path(target):
+            _replace(target, old, new)
+    except _Skip as why:
+        return str(why)
+    return ""
+
+
 def _marks(data: bytes, mark: str) -> list[re.Match[bytes]]:
     """The lines of ``data`` that hold ``mark`` alone, line ending included."""
     # Searched for by its bytes first: a regular expression that tries every

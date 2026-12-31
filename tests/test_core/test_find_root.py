@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from cgh.core.config import find_cgh_root
 
 
@@ -40,3 +42,34 @@ def test_nearest_root_wins(tmp_path):
     sub = child / "sub"
     sub.mkdir()
     assert find_cgh_root(sub) == child.resolve()
+
+
+@pytest.mark.parametrize("state_dir", [".cgh", ".codegraph"])
+@pytest.mark.parametrize("linked", [False, True])
+def test_the_global_state_dir_is_not_a_project(
+    tmp_path, monkeypatch, state_dir, linked
+):
+    home = tmp_path / "home"
+    deep = home / "a" / "b"
+    deep.mkdir(parents=True)
+    if linked:
+        (tmp_path / "elsewhere").mkdir()
+        (home / state_dir).symlink_to(tmp_path / "elsewhere")
+    else:
+        (home / state_dir).mkdir()
+    monkeypatch.setattr("cgh.core.config.GLOBAL_DIR", home / ".cgh")
+
+    assert find_cgh_root(deep) is None
+    assert find_cgh_root(home) == home.resolve()
+    # A real project above home, or below it, is found as usual.
+    (tmp_path / ".cgh").mkdir()
+    assert find_cgh_root(deep) == tmp_path.resolve()
+    (home / "a" / ".cgh").mkdir()
+    assert find_cgh_root(deep) == (home / "a").resolve()
+
+
+def test_a_missing_global_dir_changes_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr("cgh.core.config.GLOBAL_DIR", tmp_path / "none" / ".cgh")
+    (tmp_path / ".cgh").mkdir()
+    (tmp_path / "a").mkdir()
+    assert find_cgh_root(tmp_path / "a") == tmp_path.resolve()

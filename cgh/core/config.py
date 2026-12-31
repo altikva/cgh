@@ -42,6 +42,7 @@ import sys
 
 # Use tomllib (3.11+) or tomli fallback
 import tomllib  # type: ignore
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -259,12 +260,61 @@ def find_cgh_root(start: str | Path) -> Path | None:
 
     This lets every read command work from a subdirectory of an initialized
     repo: a file deep in the tree still knows it belongs to the cgh root.
+
+    The home directory is passed over on the way up (see ``project_dirs``).
     """
+    return _first_with_state(project_dirs(Path(start).resolve()))
+
+
+def find_rules_root(start: str | Path) -> Path | None:
+    """Like ``find_cgh_root``, home included: where the user's standing rules
+    for ``start`` are read. A refusal recorded in ~/.cgh must keep applying
+    in a directory that has no project; reading it reads nothing of home."""
     p = Path(start).resolve()
-    for d in [p, *p.parents]:
+    return _first_with_state([p, *p.parents])
+
+
+def _first_with_state(dirs: Iterable[Path]) -> Path | None:
+    for d in dirs:
         if _is_dir(d / CGH_DIR) or _is_dir(d / LEGACY_CGH_DIR):
             return d
     return None
+
+
+def project_dirs(start: Path) -> Iterator[Path]:
+    """``start`` and its parents, where a project's state dir may be. A parent
+    whose state dir is the global one is left out: it holds the user's
+    settings, and taking home for a project would read everything in it.
+    ``start`` itself is kept, for who made a project of home and is in it."""
+    yield start
+    for d in start.parents:
+        if not is_global_root(d):
+            yield d
+
+
+def is_global_root(directory: Path) -> bool:
+    """Whether the state dir in ``directory`` is the user's global one. The
+    file system compares them, so links and letter case do not matter."""
+    legacy = GLOBAL_DIR.parent / LEGACY_CGH_DIR
+    for name, state in ((CGH_DIR, GLOBAL_DIR), (LEGACY_CGH_DIR, legacy)):
+        try:
+            if os.path.samefile(directory / name, state):
+                return True
+        except OSError:
+            continue  # one of the two does not exist, or may not be read
+    return False
+
+
+def home_passed_over(start: str | Path) -> Path | None:
+    """The home directory ``find_cgh_root`` left out above ``start``."""
+    return next((d for d in Path(start).resolve().parents if is_global_root(d)), None)
+
+
+def has_graph(root: Path) -> bool:
+    """Whether a graph was ever built for ``root``: what tells a home directory
+    made a project from one whose state dir only holds settings."""
+    state = state_dir_for(root)
+    return _exists(state / "graph.duckdb") or _exists(state / "graph.sqlite")
 
 
 def _claude_project_slug_from_abs(abs_path: str) -> str:

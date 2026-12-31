@@ -27,7 +27,7 @@ import re
 import time
 from pathlib import Path
 
-from cgh.core.config import state_dir_for
+from cgh.core.config import project_dirs, state_dir_for
 
 IMAGE_EXTS = frozenset(
     {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
@@ -64,7 +64,7 @@ def _root_for(target: Path, cwd: str | None) -> Path | None:
     if cwd:
         starts.append(Path(cwd))
     for start in starts:
-        for parent in [start, *start.parents]:
+        for parent in project_dirs(start):
             if (state_dir_for(parent)).is_dir():
                 return parent
     return None

@@ -10,6 +10,13 @@ Global flag available on all commands:
 --root <DIR>    Target a different project root (default: current directory)
 ```
 
+A command goes up from there to the nearest directory with a `.cgh/`. The home
+directory is passed over: `~/.cgh/` holds your settings and does not make home a
+project. When nothing else is found, a command that needs an index writes
+nothing, says so and gives `cgh init`. Its exit code is 2 for `index`, `watch`
+and `force-index`, 1 for the others. If you made home a project with `cgh init`,
+use it from the home directory itself or with `--root ~`.
+
 Shared options on artifact-emitting verbs (`vision`, `impact`, more
 adopting over time):
 

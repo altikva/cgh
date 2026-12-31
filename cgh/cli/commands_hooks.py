@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 from cgh.cli import hook_advice, hook_answers, hook_check, hook_images
-from cgh.core.config import state_dir_for
+from cgh.core.config import project_dirs, state_dir_for
 
 # Bare identifier: starts with a letter or underscore, followed by 2+ word
 # chars, no regex metachars. Matches names like `user_manager` or `MyClass`
@@ -291,7 +291,7 @@ def _shell_answer(command: str, cwd: Path) -> str | None:
 
 
 def _in_cgh_repo(start: Path) -> bool:
-    return any((state_dir_for(p)).is_dir() for p in (start, *start.parents))
+    return any((state_dir_for(p)).is_dir() for p in project_dirs(start))
 
 
 _HINT_LABEL_RE = re.compile(r"`([^`]+)`")
@@ -791,7 +791,7 @@ def cmd_hook_precheck_read(args: argparse.Namespace) -> None:
     # Walk up to find the nearest .cgh dir; that's the repo cgh
     # considers root for this file. Stops at filesystem root.
     repo_root: Path | None = None
-    for parent in [target.parent, *target.parents]:
+    for parent in project_dirs(target.parent):
         if (state_dir_for(parent) / "fts.db").is_file():
             repo_root = parent
             break

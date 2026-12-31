@@ -191,15 +191,20 @@ def load_packages(start_dir: Path) -> dict[str, Path]:
 def _workspace_roots(start_dir: Path, folders: tuple[Path, ...]) -> tuple[Path, ...]:
     """The workspaces ``start_dir`` is in, the nearest first: an example app
     with workspaces of its own still sees the packages of the repo around it.
-    None outside ``folders``."""
+    With
+    ``folders``, the repo then its extra directories, those that are in one of
+    them or that hold an extra directory."""
     key = (start_dir, folders)
     if key not in _ROOTS_CACHE:
         roots: list[Path] = []
         root = _find_workspace_root(start_dir)
         while root is not None:
-            if folders and not any(root.is_relative_to(f) for f in folders):
-                break
-            roots.append(root)
+            if (
+                not folders
+                or any(root.is_relative_to(folder) for folder in folders)
+                or any(folder.is_relative_to(root) for folder in folders[1:])
+            ):
+                roots.append(root)
             root = _find_workspace_root(root.parent) if root != root.parent else None
         _ROOTS_CACHE[key] = tuple(roots)
     return _ROOTS_CACHE[key]
@@ -214,8 +219,7 @@ def resolve_workspace_import(
     extension / index-file resolution on top.
 
     Empty list when no workspace exists or the import doesn't match a
-    known package name. A workspace outside ``folders``, when given, is not
-    looked at.
+    known package name. ``folders``: see _workspace_roots.
     """
     parts = raw_import.split("/")
     size = 2 if raw_import.startswith("@") else 1

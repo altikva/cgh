@@ -312,7 +312,7 @@ def test_exports_lead_to_the_sources_they_are_built_from(tmp_path, raw, found):
 
 
 @pytest.mark.parametrize(
-    "how", ["above", "alone", "exports", "linked", "relative", "alias", "extra"]
+    "how", ["above", "alone", "exports", "linked", "relative", "alias", "extra", "mono"]
 )
 def test_a_package_outside_the_repo_is_not_recorded(tmp_path, how):
     from cgh.core.db import get_connection, reset_connection
@@ -337,14 +337,14 @@ def test_a_package_outside_the_repo_is_not_recorded(tmp_path, how):
         paths = '{"compilerOptions": {"paths": {"zz": ["../other/z/index.js"]}}}'
         (root / "tsconfig.json").write_text(paths)
     (root / ".cgh").mkdir()
-    if how == "extra":
+    if how in ("extra", "mono"):
         (root / ".cgh" / "config.toml").write_text('[cgh]\nextra_dirs = ["../other"]\n')
     index_repo(root, verbose=False)
     conn = get_connection(root)
     paths = [row["path"] for row in conn.find_nodes("File", return_fields=["path"])]
     links = conn.find_neighbors("IMPORTS", src_key=f"{root}/a.js", return_dst=["path"])
     reset_connection(root)
-    found = [f"{outside}/index.js"] if how == "extra" else []
+    found = [f"{outside}/index.js"] if how in ("extra", "mono") else []
     assert f"{root}/a.js" in paths
     assert [path for path in paths if path.endswith("z/index.js")] == found
     assert [row["dst_path"] for row in links] == found

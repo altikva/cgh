@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from cgh.state.ipc import owner_pidfile, port_file
+
 REPO = Path(__file__).resolve().parents[2]
 RULE = "Never push there.\n\ncgh-rule: refuse git.push branch=develop\n"
 
@@ -199,8 +201,8 @@ def test_serve_without_an_index_offers_no_tool(home, where):
 @pytest.mark.parametrize("argv", [["stop"], ["serve", "--stop"]])
 def test_stop_names_the_server_of_home_and_leaves_it(home, argv):
     with socket.create_server(("127.0.0.1", 0)) as server:
-        (home / ".cgh" / "owner.pid").write_text(f"{os.getpid()}\n")
-        (home / ".cgh" / "owner.port").write_text(f"{server.getsockname()[1]}\n")
+        owner_pidfile(home).write_text(f"{os.getpid()}\n", encoding="utf-8")
+        port_file(home).write_text(f"{server.getsockname()[1]}\n", encoding="utf-8")
         before = _files(home)
         run = _run(home, home / "new", *argv)
     assert run.returncode == 0

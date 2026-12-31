@@ -218,6 +218,8 @@ def cmd_index(args: argparse.Namespace) -> None:
 def _finish_seed(root: str, stats: dict) -> None:
     """What the incremental pass leaves to do on a store copied from another
     checkout. Adds what it did to ``stats``."""
+    import sqlite3
+
     from cgh.core.db import _backend, get_connection
     from cgh.indexer import _index_extra_dirs, index_repo
     from cgh.state.activity import log
@@ -238,7 +240,12 @@ def _finish_seed(root: str, stats: dict) -> None:
             # The names of the files just removed stay in free pages otherwise.
             raw = get_connection(root).raw
             raw.commit()
-            raw.execute("VACUUM")
+            try:
+                raw.execute("VACUUM")
+            except sqlite3.Error as exc:
+                # It needs room for a second copy of the file. The index is good
+                # without it.
+                log(root, "vacuum_failed", str(exc))
 
 
 def _scan_claude_state(root: str) -> None:

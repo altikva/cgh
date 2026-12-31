@@ -295,7 +295,7 @@ def test_the_tools_answer_with_the_paths_of_the_target(pair, git, monkeypatch, c
     )
     assert _seed(monkeypatch, src, dst) == 0
     assert parsed == [], "an unchanged file was parsed again"
-    assert "seeded from main" in capsys.readouterr().out
+    assert "seeded from main" in " ".join(capsys.readouterr().out.split())
     _holds(dst, *HERE)
 
     found = _tool("symbol_lookup", dst, monkeypatch)("helper")
@@ -463,6 +463,30 @@ def test_the_name_of_an_absent_file_leaves_the_sqlite_files(pair, backend, monke
     assert held == set()
 
 
+def test_a_disk_too_full_to_shrink_the_graph_does_not_fail_the_index(
+    pair, backend, monkeypatch
+):
+    if backend != "sqlite":
+        pytest.skip("a SQLite step")
+    from cgh.core import db_sqlite
+
+    class Full(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql == "VACUUM":
+                raise sqlite3.OperationalError("database or disk is full")
+            return super().execute(sql, *args)
+
+    real = sqlite3.connect
+    monkeypatch.setattr(
+        db_sqlite.sqlite3, "connect", lambda *a, **k: real(*a, factory=Full, **k)
+    )
+    src, dst = pair
+    assert _seed(monkeypatch, src, dst) == 0
+    _holds(dst, *HERE)
+    log = (dst / ".cgh" / "activity.log").read_text()
+    assert "vacuum_failed\tdatabase or disk is full" in log
+
+
 def test_a_change_not_committed_in_the_target_is_read(pair, monkeypatch):
     src, dst = pair
     _write(dst, {"b.py": "def not_committed(): pass\n"})
@@ -612,7 +636,7 @@ def test_a_wal_that_cannot_be_read_without_writing_is_not_read(
         assert _stats(src / ".cgh") == before
     finally:
         live.close()
-    assert "running a normal index" in capsys.readouterr().out
+    assert "running a normal index" in " ".join(capsys.readouterr().out.split())
     _holds(dst, *HERE)
 
 
@@ -695,7 +719,7 @@ def test_an_index_running_on_the_source_is_refused(pair, monkeypatch, capsys):
 def test_a_discovery_method_is_refused_with_from(pair, monkeypatch, capsys):
     src, dst = pair
     assert _seed(monkeypatch, src, dst, "--method", "os_walk") == 2
-    assert "--method" in capsys.readouterr().out
+    assert "--method" in " ".join(capsys.readouterr().out.split())
     assert not (dst / ".cgh").exists()
 
 
@@ -979,7 +1003,7 @@ def test_a_worktree_inside_its_repository_is_the_one_seeded(
     before = _bytes(src / ".cgh")
     monkeypatch.chdir(inside)
     assert _cgh(monkeypatch, "index", "--from", src, "--no-claude-state") == 0
-    assert "seeded from main" in capsys.readouterr().out
+    assert "seeded from main" in " ".join(capsys.readouterr().out.split())
     _holds(inside, *HERE)
     assert _bytes(src / ".cgh") == before
 
@@ -1018,7 +1042,7 @@ def test_with_git_a_new_worktree_starts_from_the_main_checkout(
     _write(dst, {"b.py": "def edited(): pass\n", "new.py": "def added(): pass\n"})
     before = _bytes(src)
     assert _seed(monkeypatch, src, dst) == 0
-    assert "seeded from main" in capsys.readouterr().out
+    assert "seeded from main" in " ".join(capsys.readouterr().out.split())
     assert _names(dst) == {"helper", "edited", "added"}
     assert _bytes(src) == before
 

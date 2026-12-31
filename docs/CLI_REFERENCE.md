@@ -237,6 +237,7 @@ cgh index [--verbose | -v] [--root DIR]
 | Flag | Description |
 |------|-------------|
 | `--verbose`, `-v` | Show per-file parsing details |
+| `--root DIR` | Directory to index. If it has no index and a directory above it has one, the command stops with exit code 2 and writes nothing. Without the option, or with `--root .`, the nearest index above the current directory is refreshed |
 
 **Example:**
 

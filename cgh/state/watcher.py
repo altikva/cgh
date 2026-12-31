@@ -16,9 +16,11 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import threading
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
@@ -27,7 +29,12 @@ from watchdog.observers import Observer
 from cgh.analysis.federation import child_paths_to_skip, is_under_any
 from cgh.core.config import state_dir_for
 from cgh.core.utils import quiet_subprocess_kwargs
-from cgh.indexer import _is_cghignored, index_file, skipped_path_parts
+from cgh.indexer import (
+    _is_cghignored,
+    _rel_or_abs,
+    index_file,
+    skipped_path_parts,
+)
 from cgh.parsers import is_supported
 
 _log = logging.getLogger(__name__)
@@ -48,9 +55,12 @@ class _CghHandler(FileSystemEventHandler):
     (`git check-ignore --stdin -z`) instead of once per file. On a busy
     monorepo this turns dozens of git processes per burst into one."""
 
-    def __init__(self, repo_root: Path) -> None:
+    def __init__(self, repo_root: Path, extra_dirs: Iterable[Path] = ()) -> None:
         super().__init__()
         self._root = repo_root
+        # Each watched directory as a full index writes it, and as the system
+        # may name it in an event when a symbolic link leads there.
+        self._dirs = [(d, {d, d.resolve()}) for d in (repo_root, *extra_dirs)]
         self._pending: set[str] = set()
         self._batch_timer: threading.Timer | None = None
         self._lock = threading.Lock()
@@ -58,25 +68,45 @@ class _CghHandler(FileSystemEventHandler):
         # restart the owner if the user runs `cgh federate add`.
         self._subrepos: list[Path] = child_paths_to_skip(repo_root)
 
-    def _cheap_ignore(self, path: str) -> bool:
-        """The zero-subprocess part of the ignore chain, safe to run in
-        the watchdog event thread."""
+    def _places(self, p: Path) -> list[tuple[Path, Path]]:
+        """The watched directories that hold ``p``, each with the path below."""
+        return [
+            (d, p.relative_to(name))
+            for d, names in self._dirs
+            for name in names
+            if p.is_relative_to(name)
+        ]
+
+    def _index_path(self, path: str) -> Path | None:
+        """The path a full index gives this file, or None when it is left out.
+        The zero-subprocess part of the ignore chain, safe to run in the
+        watchdog event thread."""
         p = Path(path)
 
         # 1. Unsupported extension
         if not is_supported(p):
-            return True
+            return None
 
-        # 2. Hardcoded ignored dirs and dot-names (MCP client configs kept)
-        if skipped_path_parts(p.parts):
-            return True
+        # 2. Hardcoded ignored dirs and dot-names (MCP client configs kept),
+        # below the watched directory only: where it is stored does not count.
+        # The disk is asked only for a path that is under none of them.
+        places = self._places(p) or self._places(
+            Path(os.path.realpath(p.parent), p.name)
+        )
+        kept = (d / rel for d, rel in places if not skipped_path_parts(rel.parts))
+        found = next(kept, None)
 
         # 3. .cghignore (fast, in-memory)
-        if _is_cghignored(p, self._root):
-            return True
+        if found is None or _is_cghignored(found, self._root):
+            return None
 
         # 4. Federated subrepo, owned by its own index
-        return bool(self._subrepos and is_under_any(p, self._subrepos))
+        if self._subrepos and is_under_any(found, self._subrepos):
+            return None
+        return found
+
+    def _cheap_ignore(self, path: str) -> bool:
+        return self._index_path(path) is None
 
     def _git_ignored_batch(self, paths: list[str]) -> set[str]:
         """One `git check-ignore --stdin -z` for the whole batch. Returns
@@ -117,10 +147,11 @@ class _CghHandler(FileSystemEventHandler):
         return {p: _GIT_IGNORE_CACHE.get(p, False) for p in paths}
 
     def _schedule(self, path: str) -> None:
-        if self._cheap_ignore(path):
+        found = self._index_path(path)
+        if found is None:
             return
         with self._lock:
-            self._pending.add(path)
+            self._pending.add(str(found))
             if self._batch_timer is not None:
                 self._batch_timer.cancel()
             self._batch_timer = threading.Timer(_DEBOUNCE, self._flush)
@@ -163,9 +194,9 @@ class _CghHandler(FileSystemEventHandler):
         try:
             ok = index_file(path, self._root)
             if ok:
-                rel = Path(path).relative_to(self._root)
+                rel = _rel_or_abs(Path(path), self._root)
                 _log.info("+ %s", rel)
-                _activity_log(self._root, "reindex", str(rel))
+                _activity_log(self._root, "reindex", rel)
         except Exception as exc:
             _log.error("error %s: %s", path, exc)
             _activity_log(self._root, "error", f"{path}: {exc}")
@@ -262,9 +293,7 @@ def start_watcher(repo_root: str | Path) -> Observer:
     global _active_observer, _active_handler
 
     root = Path(repo_root).resolve()
-    handler = _CghHandler(root)
     observer = Observer()
-    observer.schedule(handler, str(root), recursive=True)
 
     # Also watch extra_dirs from config
     extra_paths: list[Path] = []
@@ -277,11 +306,15 @@ def start_watcher(repo_root: str | Path) -> Observer:
                 data = tomllib.load(f)
             for rel in data.get("cgh", {}).get("extra_dirs", []):
                 p = (root / rel).resolve()
-                if p.exists() and p.is_dir():
-                    observer.schedule(handler, str(p), recursive=True)
+                if os.path.isdir(p) and os.access(p, os.R_OK):
                     extra_paths.append(p)
     except Exception:
         pass
+
+    # The root as it was given: a full index writes its paths that way
+    handler = _CghHandler(Path(repo_root), extra_paths)
+    for p in (root, *extra_paths):
+        observer.schedule(handler, str(p), recursive=True)
 
     # Memory + plans dirs (auto-discovered; env / config-overridable)
     from cgh.claude_state.memory import scan_memory_dir

@@ -160,6 +160,13 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   docs/MEMORY.md.
 
 ### Fixed
+- **The watcher follows a repository kept below a hidden folder, or below one
+  named `build`, `dist` or `venv`.** It looked at the whole path and ignored
+  every change. Only the path below the repository counts now, or below the
+  `extra_dirs` directory that holds the file. `cgh watch --root <link>` no longer
+  indexes a changed file a second time under its real path, a changed file of
+  `extra_dirs` is no longer logged as an error, and a directory of `extra_dirs`
+  that cannot be read no longer keeps the next ones from being watched (#742).
 - **A full index and an incremental one hold the same files.** The incremental
   pass took files that the full one leaves out (`dist/`, `.github/`, too big, an
   `ignore_patterns` match) and dropped every file of `extra_dirs`. The full pass

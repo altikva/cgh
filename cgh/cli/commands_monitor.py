@@ -1281,9 +1281,24 @@ def cmd_reset(args: argparse.Namespace) -> None:
         console.print("[yellow]Not initialized.[/yellow]")
         return
 
-    # 1. Kill the owner if it's running
+    # 1. Confirm, before anything is stopped or deleted
+    if not args.yes:
+        targets = _reset_targets(cg_dir)
+        server = owner_pidfile(root).exists() or _stray_owner_pids(root)
+        if targets:
+            console.print("[yellow]Will delete:[/yellow]")
+            for t in targets:
+                console.print(f"  - {t.relative_to(root)}")
+        if server:
+            console.print("[yellow]Will stop the cgh server of this repo.[/yellow]")
+        if targets or server:
+            resp = input("Proceed? [y/N] ").strip().lower()
+            if resp not in ("y", "yes"):
+                console.print("[dim]Aborted.[/dim]")
+                return
+
+    # 2. Kill the owner if it's running
     owner_pid_path = owner_pidfile(root)
-    killed = False
     if owner_pid_path.exists():
         try:
             pid = int(owner_pid_path.read_text(encoding="utf-8").strip())
@@ -1291,7 +1306,6 @@ def cmd_reset(args: argparse.Namespace) -> None:
             from cgh.state.pidfile import terminate
 
             terminate(pid, graceful_timeout=3.0)
-            killed = True
         except (ValueError, ProcessLookupError, OSError):
             pass
 
@@ -1304,7 +1318,49 @@ def cmd_reset(args: argparse.Namespace) -> None:
         except OSError:
             pass
 
-    # 2. Confirm destructive deletion
+    # 3. Delete. Listed again: a server adds and removes files as it stops.
+    targets = _reset_targets(cg_dir)
+    if not targets:
+        console.print("[dim]Nothing to delete.[/dim]")
+    else:
+        for t in targets:
+            try:
+                if t.is_dir():
+                    shutil.rmtree(t, ignore_errors=True)
+                else:
+                    t.unlink(missing_ok=True)
+            except OSError:
+                pass
+        console.print(f"[green]Cleaned {len(targets)} items.[/green]")
+
+    # 4. Optionally drop extra_dirs from config.toml
+    if args.drop_extra_dirs:
+        config_path = cg_dir / "config.toml"
+        if config_path.exists():
+            from cgh.core.config_edit import ConfigEditError, remove_key
+
+            try:
+                if remove_key(config_path, "cgh", "extra_dirs"):
+                    console.print("[green]Dropped extra_dirs from config.toml[/green]")
+            except ConfigEditError as exc:
+                console.print(f"[red]Could not drop extra_dirs:[/red] {exc}")
+
+    # 5. Re-index (unless --no-reindex)
+    if not args.no_reindex:
+        from cgh.cli.commands_index import cmd_index
+
+        cmd_index(
+            __import__("argparse").Namespace(
+                root=str(root),
+                verbose=False,
+                method="auto",
+            )
+        )
+
+
+def _reset_targets(cg_dir: Path) -> list[Path]:
+    """What `cgh reset` deletes in a state directory: the graph, the full-text
+    index and what a server left behind. Notes and settings are not in it."""
     targets = []
     # graph.duckdb is the DuckDB backend (default), graph.sqlite the
     # standalone-binary backend; a reset must remove whichever is present
@@ -1332,54 +1388,7 @@ def cmd_reset(args: argparse.Namespace) -> None:
         p = cg_dir / name
         if p.exists():
             targets.append(p)
-
-    if not targets:
-        console.print("[dim]Nothing to delete.[/dim]")
-    else:
-        if not args.yes:
-            console.print("[yellow]Will delete:[/yellow]")
-            for t in targets:
-                console.print(f"  - {t.relative_to(root)}")
-            if killed:
-                console.print(f"[dim]Already stopped owner (pid {pid}).[/dim]")
-            resp = input("Proceed? [y/N] ").strip().lower()
-            if resp not in ("y", "yes"):
-                console.print("[dim]Aborted.[/dim]")
-                return
-
-        for t in targets:
-            try:
-                if t.is_dir():
-                    shutil.rmtree(t, ignore_errors=True)
-                else:
-                    t.unlink(missing_ok=True)
-            except OSError:
-                pass
-        console.print(f"[green]Cleaned {len(targets)} items.[/green]")
-
-    # 3. Optionally drop extra_dirs from config.toml
-    if args.drop_extra_dirs:
-        config_path = cg_dir / "config.toml"
-        if config_path.exists():
-            from cgh.core.config_edit import ConfigEditError, remove_key
-
-            try:
-                if remove_key(config_path, "cgh", "extra_dirs"):
-                    console.print("[green]Dropped extra_dirs from config.toml[/green]")
-            except ConfigEditError as exc:
-                console.print(f"[red]Could not drop extra_dirs:[/red] {exc}")
-
-    # 4. Re-index (unless --no-reindex)
-    if not args.no_reindex:
-        from cgh.cli.commands_index import cmd_index
-
-        cmd_index(
-            __import__("argparse").Namespace(
-                root=str(root),
-                verbose=False,
-                method="auto",
-            )
-        )
+    return targets
 
 
 def _pid_alive(pid: int) -> bool:

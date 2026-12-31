@@ -508,6 +508,26 @@ fixtures/*.json
 
 cgh already respects `.gitignore` via `git ls-files`. The `.cghignore` is for files that are tracked by git but should not be indexed (e.g., generated code, vendored libs).
 
+### One repository in several folders
+
+A folder that is not a git repository can hold a repo and its linked worktrees. cgh indexes each of them, because their code may differ, so what they share appears once per folder. `cgh init`, `cgh index` and `cgh watch` then print a warning:
+
+```
+Same repository indexed 2 times: repo, repo-wt
+What they share appears once per folder. To keep only repo, add to .cghignore:
+  repo-wt/*
+then run: cgh reset
+  It stops the cgh server of this folder and rebuilds the index. Your notes stay;
+  pages kept by cgh fetch, files added by cgh force-index and the activity log are lost.
+```
+
+- Keep the `/*` at the end. `repo-wt/` would leave out every folder of that name, and `team/repo-wt/` matches nothing.
+- The line alone does not remove files that are already indexed: `cgh reset` does.
+- The folder to keep is the main checkout, or the first one by name. To keep another one, write the line for the folders you do not want.
+- At most 8 folders are named per repository, then their number.
+- The MCP tools `scan_repo` and `incremental_reindex` give the same in the `same_repository` key of their answer, which is absent when there is nothing to report.
+- A subrepo declared in `subrepos` is not counted. A worktree added through `extra_dirs` or `include_dirs` is not detected.
+
 ---
 
 ## Environment Variables

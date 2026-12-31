@@ -172,7 +172,8 @@ hook output) and in `cgh status` / `cgh doctor`. Delete the lines.
 | `ignore_dirs` | `list[str]` | See defaults below | Directory names to skip |
 | `ignore_patterns` | `list[str]` | See defaults below | Glob patterns for files to skip |
 | `max_file_size_kb` | `int` | `500` | Max file size in KB |
-| `extra_dirs` | `list[str]` | `[]` | Extra directories to index (relative paths) |
+| `extra_dirs` | `list[str]` | `[]` | Extra directories to index (relative paths). See [Files that leave the index](#files-that-leave-the-index) |
+| `include_dirs` | `list[str]` | `[]` | Folders of the project to index even when git ignores them |
 | `siblings` | `list[str]` | `[]` | Sibling git repos that `pattern_search(repo=, ref=)` and `file_at_ref` may read at any branch, straight from git (named by directory). Read-only, never fetched, nothing else reachable. Declarable in the global `~/.cgh/config.toml` (absolute or `~` paths) **or** a project's own `.cgh/config.toml` (relative paths allowed, resolved against the project root). The `subrepos` this workspace federates are readable the same way without being listed here. |
 | `log_max_mb` | `int` | `5` | Rotate `owner.log` when it exceeds this size at owner spawn. `0` disables rotation. |
 | `log_backup_count` | `int` | `3` | How many `owner.log.N` backups to keep. `0` truncates without keeping backups. |
@@ -586,6 +587,19 @@ Files are then filtered by:
 - Extension must match a registered parser
 - File size must be under `max_file_size_kb`
 - Parser must not be disabled
+- No line of `ignore_patterns` or `.cghignore` matches it
+- No folder between the project root and the file is one that is never indexed: `node_modules`, `dist`, `build`, or a name that starts with a dot, among others. A folder of `include_dirs` may be below one
+
+A full index and an incremental one apply the same filters. A file added by `cgh force-index` only needs a parser.
+
+### Files that leave the index
+
+In a git repository, `cgh index` removes the files that are gone and those the filters now leave out, whichever pass runs:
+
+- A file deleted from disk but still tracked stays until the deletion is committed.
+- When git cannot list the files, none is removed as deleted. `cgh index` says so, and the MCP tools answer `git_list_unread: true`.
+- The summary counts the files that `max_file_size_kb` or `ignore_patterns` leave out under `Removed (size or ignore_patterns)`, and the MCP tools under `excluded_removed`, absent when it is zero.
+- A folder of `extra_dirs` or `include_dirs` that is missing, empty or unreadable keeps its files: it may be a disk that is not mounted. So the last file you delete from such a folder stays too, and so do the files of a folder you delete for good. To remove them, take the folder out of the config, then run `cgh index`.
 
 ---
 

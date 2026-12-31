@@ -87,7 +87,8 @@ def cmd_index(args: argparse.Namespace) -> None:
 
             console.print(
                 f"[dim]Owner alive on port {owner_port}, routing through "
-                "incremental_reindex (drifted blobs only).[/dim]"
+                "incremental_reindex (drifted blobs, and files .cghignore now "
+                "matches). Follow it with[/dim] cgh tail -f"
             )
             console.print(
                 "[dim]For a full forced re-walk: stop the owner with "
@@ -138,6 +139,8 @@ def cmd_index(args: argparse.Namespace) -> None:
                 "incremental": "incremental",
             }.get(method, "os.walk")
             desc = f"Indexing ({label})"
+            if method == "cghignore":
+                desc = "Removing (.cghignore)"
             if total > 0:
                 task_id = progress.add_task(desc, total=total, status="")
             else:
@@ -233,12 +236,19 @@ def _print_index_summary(stats: dict) -> None:
     table.add_row("Files skipped", f"[dim]{skipped}[/dim]")
     if deleted:
         table.add_row("Files deleted", f"[yellow]{deleted}[/yellow]")
+    if ignored := stats.get("ignored_removed"):
+        table.add_row("Removed (.cghignore)", f"[yellow]{ignored}[/yellow]")
     errors = stats.get("errors", 0)
     table.add_row("Errors", f"[red]{errors}[/red]" if errors else "[dim]0[/dim]")
     elapsed = stats.get("elapsed_s", "?")
     table.add_row("Elapsed", f"[cyan]{elapsed}s[/cyan]")
     table.add_row("Method", f"[dim]{method}[/dim]")
     console.print(table)
+    if stats.get("cghignore_unread"):
+        console.print(
+            "[yellow].cghignore cannot be read:[/yellow] no file was removed, and "
+            "the lines of the last index that read it still apply."
+        )
     _print_same_repository(stats)
 
 
@@ -470,7 +480,7 @@ def cmd_path(args: argparse.Namespace) -> None:
 
 
 def cmd_force_index(args: argparse.Namespace) -> None:
-    from cgh.indexer import index_file
+    from cgh.indexer import index_file, mark_forced
     from cgh.parsers import get_parser_for_path
 
     root = Path(os.path.abspath(args.root))
@@ -500,9 +510,11 @@ def cmd_force_index(args: argparse.Namespace) -> None:
             if target.is_file():
                 ok = index_file(target, root, force=True)
                 if ok:
+                    mark_forced(root, target)
                     indexed += 1
                     status.update(
-                        f"[bold yellow]Indexed:[/bold yellow] {target.relative_to(root)}"
+                        "[bold yellow]Indexed:[/bold yellow] "
+                        f"{_short_path(str(target), str(root))}"
                     )
             elif target.is_dir():
                 for dirpath, _, filenames in os.walk(target):
@@ -511,9 +523,11 @@ def cmd_force_index(args: argparse.Namespace) -> None:
                         if get_parser_for_path(full) is not None:
                             ok = index_file(full, root, force=True)
                             if ok:
+                                mark_forced(root, full)
                                 indexed += 1
                                 status.update(
-                                    f"[bold yellow]Indexed:[/bold yellow] {full.relative_to(root)}"
+                                    "[bold yellow]Indexed:[/bold yellow] "
+                                    f"{_short_path(str(full), str(root))}"
                                 )
             else:
                 console.print(f"  [red]x[/red] {p} (not found)")

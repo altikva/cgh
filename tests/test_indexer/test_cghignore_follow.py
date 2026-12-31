@@ -249,10 +249,14 @@ def test_a_file_added_or_changed_while_ignored_stays_out(ws, git, index):
 def _graph(ws: Path) -> dict[str, list[str]]:
     """Every row of every table of the graph."""
     raw = get_connection(ws)._conn
-    names = raw.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+
+    def rows(query: str) -> list[tuple]:
+        return [tuple(r) for r in raw.execute(query).fetchall()]
+
+    names = rows("SELECT name FROM sqlite_master WHERE type = 'table'")
     return {
-        name: sorted(str(tuple(r)) for r in raw.execute(f"SELECT * FROM {name}"))
-        for name in sorted(n for (n,) in names.fetchall())
+        name: sorted(map(str, rows(f"SELECT * FROM {name}")))
+        for (name,) in sorted(names)
     }
 
 
@@ -360,6 +364,101 @@ def test_a_new_process_with_an_unreadable_cghignore_removes_nothing(ws, kind, in
         path.chmod(mode)
     assert stats["errors"] == 0
     _holds(ws, "a/m.py", "b/m.py", "b2/m.py")
+
+
+@needs_modes
+def test_an_unreadable_cghignore_lets_no_ignored_file_in(ws, kind, index):
+    """A new process follows the lines of the last pass that read them."""
+    _ignore(ws, "b/*")
+    indexer.index_repo(ws)
+    path = ws / ".cghignore"
+    mode = path.stat().st_mode & 0o777
+    path.chmod(0)
+    _forget()
+    try:
+        for _ in range(2):
+            assert index(ws)["errors"] == 0
+            _holds(ws, "a/m.py", "b2/m.py")
+    finally:
+        path.chmod(mode)
+    path.unlink()
+    index(ws)
+    path.mkdir()
+    _forget()
+    index(ws)
+    _holds(ws, "a/m.py", "b/m.py", "b2/m.py")
+
+
+@needs_modes
+def test_index_says_that_cghignore_can_not_be_read(ws, kind, index, capsys):
+    from cgh.cli.commands_index import cmd_index
+
+    _ignore(ws, "b/*")
+    indexer.index_repo(ws)
+    path = ws / ".cghignore"
+    mode = path.stat().st_mode & 0o777
+    path.chmod(0)
+    try:
+        assert index(ws)["cghignore_unread"] is True
+        cmd_index(argparse.Namespace(root=str(ws), no_claude_state=True))
+    finally:
+        path.chmod(mode)
+    said = " ".join(capsys.readouterr().out.split())
+    assert ".cghignore cannot be read: no file was removed" in said
+    assert "cghignore_unread" not in index(ws)
+
+
+@pytest.mark.parametrize("state", ["folder", "binary", "cut"])
+def test_damaged_last_lines_neither_fail_nor_remove(ws, kind, index, state):
+    """The kept lines only serve when .cghignore can not be read."""
+    _ignore(ws, "b/*", "a/*")
+    indexer.index_repo(ws)
+    (ws / ".cghignore").unlink()
+    indexer.index_repo(ws)
+    last = ws / ".cgh" / "cghignore.last"
+    last.unlink()
+    if state == "folder":
+        last.mkdir()
+    else:
+        last.write_bytes(b"\xff\xfe\x00a/*" if state == "binary" else b"b/")
+    (ws / ".cghignore").mkdir()
+    _forget()
+    assert index(ws)["errors"] == 0
+    _holds(ws, "a/m.py", "b/m.py", "b2/m.py")
+
+    (ws / ".cghignore").rmdir()
+    _ignore(ws, "b/*")
+    assert index(ws)["errors"] == 0
+    _holds(ws, "a/m.py", "b2/m.py")
+
+
+def test_a_reset_and_a_copied_store_leave_the_last_lines(ws, git):
+    from cgh.cli.commands_monitor import cmd_reset
+    from cgh.state.relocate import relocate_store
+
+    _ignore(ws, "b/*")
+    indexer.index_repo(ws)
+    last = ws / ".cgh" / "cghignore.last"
+    assert last.read_text(encoding="utf-8") == "b/*\n"
+    _forget()
+    other = ws.parent / "other"
+    shutil.copytree(ws, other, ignore=shutil.ignore_patterns(".cgh"))
+    relocate_store(ws, other)
+    assert not (other / ".cgh" / "cghignore.last").exists()
+    cmd_reset(
+        argparse.Namespace(
+            root=str(ws), yes=True, no_reindex=True, drop_extra_dirs=False
+        )
+    )
+    assert last.read_text(encoding="utf-8") == "b/*\n"
+
+
+def test_a_deleted_file_leaves_the_search_of_other_processes(ws, git):
+    indexer.index_repo(ws)
+    (ws / "b" / "m.py").unlink()
+    git.commit()
+    assert indexer.incremental_reindex(ws)["deleted_count"] == 1
+    _holds(ws, "a/m.py", "b2/m.py")
 
 
 def test_a_folder_named_cghignore_removes_nothing(ws, kind, index):

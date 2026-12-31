@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import sys
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -102,29 +103,72 @@ _IGNORE_DIRS = {
 _MAX_IMPORT_SYMBOLS = 50
 
 _CGHIGNORE_FILE = ".cghignore"
+_CGHIGNORE_LAST = "cghignore.last"
 # Keyed by resolved repo root for the same reason as _fts_conns: a global
 # cache would leak one repo's patterns into another in a multi-repo process.
-# Patterns are read once per repo per process; editing .cghignore needs a
-# restart to take effect.
-_cghignore_cache: dict[str, list[str]] = {}
+# The patterns go with the stat of the file they were read from, so a running
+# server reads the file again when it changes, and only then. A None stat says
+# that the file could not be read: the patterns are the last ones that were.
+_cghignore_cache: dict[str, tuple[tuple | None, list[str]]] = {}
 
 
 def _load_cghignore(repo_root: Path) -> list[str]:
     """Load .cghignore patterns (gitignore syntax). Cached per repo root."""
     key = str(Path(repo_root).resolve())
     cached = _cghignore_cache.get(key)
-    if cached is not None:
-        return cached
-
     ignore_file = repo_root / _CGHIGNORE_FILE
-    if not ignore_file.exists():
-        _cghignore_cache[key] = []
-        return _cghignore_cache[key]
+    try:
+        st = ignore_file.stat()
+        found = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+        if cached and cached[0] == found:
+            return cached[1]
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("not a regular file")  # a pipe would block the read
+        # A .cghignore is user-authored; tolerate a non-UTF-8 byte rather than
+        # crashing the scan on it.
+        text = ignore_file.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        found, text = (), ""
+    except OSError as exc:
+        if cached is None or cached[0] is not None:
+            from cgh.state.activity import log as _activity_log
 
+            _activity_log(repo_root, "scan_error", f"{_CGHIGNORE_FILE} unread: {exc}")
+        known = cached[1] if cached else _last_cghignore(repo_root)
+        _cghignore_cache[key] = (None, known)
+        return known
+
+    patterns = _cghignore_lines(text)
+    _cghignore_cache[key] = (found, patterns)
+    return patterns
+
+
+def _last_cghignore(repo_root: Path) -> list[str]:
+    """The lines the last index pass followed: a new process that can not read
+    .cghignore still leaves out what they match."""
+    from cgh.core.config import state_dir_for
+
+    try:
+        kept = state_dir_for(repo_root) / _CGHIGNORE_LAST
+        return _cghignore_lines(kept.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def _keep_cghignore(repo_root: Path, lines: list[str]) -> None:
+    from cgh.core.config import state_dir_for
+
+    if lines != _last_cghignore(repo_root):
+        kept = state_dir_for(repo_root) / _CGHIGNORE_LAST
+        part = kept.with_suffix(".part")
+        with suppress(OSError):
+            part.write_text("".join(f"{x}\n" for x in lines), encoding="utf-8")
+            os.replace(part, kept)  # never half written
+
+
+def _cghignore_lines(text: str) -> list[str]:
     patterns = []
-    # A .cghignore is user-authored; tolerate a non-UTF-8 byte rather than
-    # crashing the scan on it.
-    for line in ignore_file.read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -132,8 +176,6 @@ def _load_cghignore(repo_root: Path) -> list[str]:
         if line.startswith("!"):
             continue
         patterns.append(line)
-
-    _cghignore_cache[key] = patterns
     return patterns
 
 
@@ -2090,9 +2132,91 @@ def _filter_parseable(candidates: list[Path], scan_cfg, stats: dict) -> list[Pat
     return parseable
 
 
-def _delete_gone(repo_root: Path, deletions: list[Path], activity_log) -> None:
-    """Purge files git_diff reported as deleted; a failed delete is a
-    ghost file and is logged, never swallowed."""
+def _forced_table(repo_root: Path):
+    """The FTS connection, with the table of the files cgh force-index added."""
+    conn = _get_fts(repo_root)
+    conn.execute("CREATE TABLE IF NOT EXISTS forced_files (path TEXT PRIMARY KEY)")
+    return conn
+
+
+def mark_forced(repo_root: Path, path: Path) -> None:
+    """Remember that a person added ``path``, so no index pass removes it. The
+    path is kept relative to the root: a store copied to another checkout then
+    marks the file of that checkout."""
+    if path.is_relative_to(repo_root):
+        path = path.relative_to(repo_root)
+    conn = _forced_table(repo_root)
+    conn.execute("INSERT OR IGNORE INTO forced_files VALUES (?)", (path.as_posix(),))
+    fts_commit(conn)
+
+
+def _forced_files(repo_root: Path) -> set[str]:
+    rows = _forced_table(repo_root).execute("SELECT path FROM forced_files")
+    return {str(repo_root / name) for (name,) in rows}
+
+
+def _changed_on_disk(conn: GraphDB, path: Path) -> bool:
+    """Whether a file no discovery lists has another mtime than its index. A
+    file that is not there has not changed."""
+    try:
+        disk = path.stat().st_mtime
+    except OSError:
+        return False
+    try:
+        stored = conn.query_node_field("File", "path", str(path), "mtime")
+        return stored is None or abs(float(stored) - disk) > 0.01
+    except Exception:
+        return True
+
+
+def _drop_ignored(
+    repo_root: Path, forced: set[str], activity_log, on_file, on_discovery
+) -> dict:
+    """Remove the indexed files .cghignore matches. Returns what the pass has to
+    say of it: how many left, or that .cghignore can not be read. Only a match
+    removes a file: one that is absent or unreadable stays, and so does
+    everything while .cghignore itself can not be read."""
+    lines = _load_cghignore(repo_root)
+    if _cghignore_cache[str(repo_root.resolve())][0] is None:
+        return {"cghignore_unread": True}
+    _keep_cghignore(repo_root, lines)
+    if not lines:
+        return {}
+    conn = get_connection(repo_root)
+    # A File node without an mtime is only the target of an import.
+    gone = sorted(
+        path
+        for path, mtime in conn.list_node_fields("File", ["path", "mtime"])
+        if mtime is not None
+        and path not in forced
+        and _is_cghignored(Path(path), repo_root)
+    )
+    if not gone:
+        return {}
+    activity_log(repo_root, "ignored_remove", f"{len(gone)} file(s) in .cghignore")
+    if on_discovery:
+        on_discovery(len(gone), "cghignore")
+    removed = 0
+    with _go_links_once(repo_root):
+        for path in gone:
+            # The files that import it lose that link with it. Read again, they
+            # hold it for the day the file comes back.
+            for row in conn.find_neighbors(
+                "IMPORTS", dst_key=path, return_src=["path"]
+            ):
+                if os.access(row["src_path"], os.R_OK):
+                    conn.stamp_file(row["src_path"], _TO_DO_AGAIN)
+            removed += _delete_gone(repo_root, [Path(path)], activity_log)
+            if on_file:
+                on_file(Path(path), "removed", {"removed": removed})
+    return {"ignored_removed": removed}
+
+
+def _delete_gone(repo_root: Path, deletions: list[Path], activity_log) -> int:
+    """Purge files git_diff reported as deleted, or .cghignore now matches; a
+    failed delete is a ghost file and is logged, never swallowed. Returns how
+    many are gone."""
+    done = 0
     fts_conn = _get_fts(repo_root)
     conn = get_connection(repo_root)
     for gone in deletions:
@@ -2103,8 +2227,14 @@ def _delete_gone(repo_root: Path, deletions: list[Path], activity_log) -> None:
             from cgh.state.findings import purge_file_findings
 
             purge_file_findings(repo_root, str(gone))
+            done += 1
         except Exception as exc:
             activity_log(repo_root, "scan_error", f"delete {gone}: {exc}")
+    # Nothing else commits when no file is indexed after this: a search from
+    # another process would go on finding the files.
+    if fts_conn is not None:
+        fts_commit(fts_conn)
+    return done
 
 
 def _purge_fts_orphans(repo_root: Path, activity_log) -> int:
@@ -2669,6 +2799,9 @@ def _index_repo(
         if repeated := same_repository(repo_root, parseable):
             stats["same_repository"] = repeated
 
+    forced = _forced_files(repo_root)
+    stats.update(_drop_ignored(repo_root, forced, _activity_log, on_file, on_discovery))
+
     if on_discovery:
         on_discovery(len(parseable), actual_method)
     elif verbose:
@@ -2727,6 +2860,11 @@ def _index_repo(
                 on_file(full_path, status, stats)
             elif verbose:
                 print(f"  + {rel}")
+
+        for path in sorted(forced):
+            if _changed_on_disk(get_connection(repo_root), Path(path)):
+                ok = index_file(path, repo_root, force=True, cfg=scan_cfg)
+                stats["indexed" if ok else "errors"] += 1
 
         extra_dirs = _index_extra_dirs(
             repo_root, stats, _activity_log, reparse, tf_reparse
@@ -2959,33 +3097,30 @@ def _incremental_reindex(
             **index_repo(repo_root, on_file=on_file, on_discovery=on_discovery),
         }
 
+    forced = _forced_files(repo_root)
+    dropped = _drop_ignored(repo_root, forced, _activity_log, on_file, on_discovery)
+
     # Diff: paths whose blob_sha changed or that are new
     to_index: list[tuple[str, str]] = []  # (rel_path, blob_sha)
     for rel_path, head_sha in head_shas.items():
         stored_sha = stored.get(str(repo_root / rel_path))
         if stored_sha != head_sha:
-            # Only parseable files
+            # Only parseable files. HEAD lists those of .cghignore too.
             full = repo_root / rel_path
+            if str(full) not in forced and _is_cghignored(full, repo_root):
+                continue
             if is_supported(full) and full.exists():
                 to_index.append((rel_path, head_sha))
 
     # include_dirs: force-reindex by mtime (git-blob diff doesn't see gitignored files)
-    include_extras: list[Path] = []
-    for p in _walk_include_dirs(repo_root):
-        if not (is_supported(p) and p.exists()):
-            continue
-        try:
-            disk_mtime = p.stat().st_mtime
-        except OSError:
-            continue
-        stored_mtime: float | None = None
-        try:
-            raw = conn.query_node_field("File", "path", str(p), "mtime")
-            stored_mtime = float(raw) if raw is not None else None
-        except Exception:
-            stored_mtime = None
-        if stored_mtime is None or abs(stored_mtime - disk_mtime) > 0.01:
-            include_extras.append(p)
+    # The files cgh force-index added are read again the same way.
+    due = {str(repo_root / rel_path) for rel_path, _ in to_index}
+    extras = dict.fromkeys(
+        [*_walk_include_dirs(repo_root), *map(Path, sorted(forced - due))]
+    )
+    include_extras = [
+        p for p in extras if is_supported(p) and _changed_on_disk(conn, p)
+    ]
 
     # Paths that are gone from HEAD (deleted on this branch), but don't delete
     # include_dir files just because they're absent from git HEAD.
@@ -3000,33 +3135,29 @@ def _incremental_reindex(
             return False
         return is_under_any(path_str, subrepos)
 
+    def _kept(path_str: str) -> bool:
+        # What .cghignore matches and is still here is the target of an import,
+        # or could not be removed: _drop_ignored took the rest.
+        if path_str in forced:
+            return os.path.exists(path_str)
+        return _is_cghignored(Path(path_str), repo_root)
+
     to_delete = [
         p
         for p in stored
-        if p not in head_abs and not _under_include(p) and not _under_subrepo(p)
+        if p not in head_abs
+        and not _under_include(p)
+        and not _under_subrepo(p)
+        and not _kept(p)
     ]
-
-    fts_conn = _get_fts(repo_root) if repo_root else None
 
     # Delete stale File nodes + attached graph nodes. A failed delete
     # leaves ghost nodes and stale FTS rows behind, so it is logged
     # (same as the full-scan path), never swallowed.
     from cgh.state.activity import log as _act_log
 
-    deleted_count = 0
-    delete_errors = 0
-    for path in to_delete:
-        try:
-            _delete_file_relinking(conn, path, repo_root)
-            if fts_conn is not None:
-                delete_file_symbols(fts_conn, path)
-            from cgh.state.findings import purge_file_findings
-
-            purge_file_findings(repo_root, path)
-            deleted_count += 1
-        except Exception as exc:
-            delete_errors += 1
-            _act_log(repo_root, "scan_error", f"delete failed for {path}: {exc}")
+    deleted_count = _delete_gone(repo_root, [Path(p) for p in to_delete], _act_log)
+    delete_errors = len(to_delete) - deleted_count
 
     # Re-index changed/new files. Drive the progress callbacks (a spinner /
     # bar in the CLI) the same way the full scan does, so an incremental run
@@ -3091,6 +3222,7 @@ def _incremental_reindex(
         "unchanged_count": max(0, len(head_shas) - len(to_index)),
         "errors": errors + delete_errors,
         "elapsed_s": elapsed,
+        **dropped,
     }
     if delete_errors:
         result["delete_errors"] = delete_errors

@@ -151,6 +151,11 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   docs/MEMORY.md.
 
 ### Fixed
+- **`cgh index --root <dir>` no longer writes into the index of a parent.** When
+  `<dir>` has no index and a directory above it has one, the command stops with
+  exit code 2, writes nothing, and gives the two commands to choose from.
+  Without `--root`, or with `--root .`, it still goes up to the parent and says
+  so (#646).
 - **`cgh --root <dir> index` indexes `<dir>`.** A `--root` given before the
   command was dropped, and the current directory was indexed instead (#646).
 - **Calls between functions written inside another one are in the JavaScript and

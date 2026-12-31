@@ -1083,7 +1083,14 @@ def main() -> None:
         from cgh.core.config import find_cgh_root
 
         discovered = find_cgh_root(args.root)
-        if discovered is not None and discovered != Path(args.root).resolve():
+        asked = Path(args.root).resolve()
+        if discovered is not None and discovered != asked:
+            # "." means "here" and walks up like no --root at all: the reindex
+            # hook cgh installs passes it, from whatever directory it runs in.
+            if args.cmd == "index" and asked != Path.cwd().resolve():
+                print(_no_index_there(asked, discovered), file=sys.stderr)
+                raise SystemExit(2)
+
             from rich.console import Console as _Console
 
             _Console(stderr=True).print(f"[dim]Using cgh root: {discovered}[/dim]")
@@ -1174,6 +1181,29 @@ def main() -> None:
             raise
         print(hint, file=sys.stderr)
         raise SystemExit(1) from None
+
+
+def _no_index_there(asked: Path, parent: Path) -> str:
+    """Why `cgh index --root <asked>` stops, and the commands to run instead.
+
+    Going on would write into the index of ``parent``, which nobody named."""
+    from cgh.cli.init_report import shell_command
+    from cgh.core.config import GLOBAL_DIR
+
+    lines = [
+        f"{asked} has no cgh index, but its parent {parent} has one. "
+        "Nothing was indexed.",
+        "To give it an index of its own: "
+        + shell_command(["cgh", "init", "--root", str(asked)]),
+    ]
+    # The .cgh/ of the home directory holds the user's settings. Indexing home
+    # because of it would read every project the user has.
+    if parent != GLOBAL_DIR.parent.resolve():
+        lines.append(
+            "To index the parent, this directory included: "
+            + shell_command(["cgh", "index", "--root", str(parent)])
+        )
+    return "\n".join(lines)
 
 
 def _outdated_store_hint(args: argparse.Namespace, exc: Exception) -> str:

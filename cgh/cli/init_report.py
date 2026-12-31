@@ -104,6 +104,13 @@ def _git_hook_files(root: Path) -> list[Path]:
     return [target / event for event in HOOK_EVENTS]
 
 
+def shell_command(argv: list[str]) -> str:
+    """``argv`` as one line to paste in the shell, paths quoted."""
+    if os.name == "nt":
+        return subprocess.list2cmdline(argv)
+    return shlex.join(argv)
+
+
 def finish_command(args: argparse.Namespace) -> str:
     """The `cgh init` to run again, with the options the user passed."""
     argv = ["cgh", "init"]
@@ -122,9 +129,7 @@ def finish_command(args: argparse.Namespace) -> str:
         argv.append("--no-hide-footprint")
     if getattr(args, "secure", False):
         argv.append("--secure")
-    if os.name == "nt":
-        return subprocess.list2cmdline(argv)
-    return shlex.join(argv)
+    return shell_command(argv)
 
 
 class InitRun:

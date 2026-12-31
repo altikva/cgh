@@ -199,6 +199,12 @@ def _print_text(answer: dict) -> None:
     if answer.get("dropped"):
         out()
         out(f"{answer['dropped']} more evidence entries left out to stay short.")
+    if answer.get("warnings"):
+        unread = [f"{w['scope']} ({w['error']})" for w in answer["warnings"]]
+        if answer.get("warnings_more"):
+            unread.append(f"and {answer['warnings_more']} more")
+        out()
+        out(f"Not read: {', '.join(unread)}", "yellow")
     suggestion = answer.get("suggestion")
     if suggestion:
         out()

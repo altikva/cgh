@@ -160,12 +160,14 @@ def drop_parent_scope(rows: list[dict[str, Any]]) -> bool:
 # The ceiling and the narrowing advice for each tool's answer. A tool left
 # out gets ANSWER_MAX_BYTES and the generic advice. ``keys`` names the lists
 # that lose items first; the other lists the answer holds, nested in objects
-# included, only go when that is not enough.
+# included, only go when that is not enough. ``keep`` names the short lists that
+# say what the answer lacks: they lose nothing.
 @dataclass(frozen=True, slots=True)
 class ToolCap:
     max_bytes: int = ANSWER_MAX_BYTES
     hint: str = ""
     keys: tuple[str, ...] = ()
+    keep: tuple[str, ...] = ()
 
 
 # A summary by nature, or a tool already cut tighter in its own body.
@@ -214,7 +216,9 @@ TOOL_CAPS: dict[str, ToolCap] = {
             "tag, or find one entry with knowledge_search(query)."
         )
     ),
-    "knowledge_search": ToolCap(hint="Lower limit or filter with kind."),
+    "knowledge_search": ToolCap(
+        hint="Lower limit or filter with kind.", keep=("warnings",)
+    ),
     "knowledge_terms": ToolCap(hint="Raise min_count."),
     "memory_search": ToolCap(hint="Lower limit or filter with kind."),
     "packages": ToolCap(hint="Filter with name, or lower limit."),
@@ -236,6 +240,7 @@ TOOL_CAPS: dict[str, ToolCap] = {
             "digests",
             "known_dead_ends",
         ),
+        keep=("warnings",),
     ),
     "search_docs": ToolCap(hint="Lower limit or use a more specific query."),
     "shared_types": ToolCap(hint="Filter with name, or lower limit."),
@@ -358,7 +363,11 @@ def cap_tool_answer(tool: str, result: Any, kwargs: dict[str, Any]) -> Any:
     for keys in (spec.keys, ()) if spec.keys else ((),):
         dropped += _trim(
             payload,
-            lambda keys=keys: _nested_lists(payload, keys),
+            lambda keys=keys: {
+                path: items
+                for path, items in _nested_lists(payload, keys).items()
+                if path not in spec.keep
+            },
             budget,
             answer_bytes,
             item_bytes,

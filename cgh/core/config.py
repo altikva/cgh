@@ -507,13 +507,17 @@ class CghConfig:
     # the project-level subscription; knowledge_namespaces_global is the
     # machine-wide default (the "fleet"), set in the global ~/.cgh/config.toml
     # and bootstrapped to ["org-platform"]. The effective set a repo reads is
-    # their union (resolved_knowledge_namespaces). A store absent on disk is
-    # ignored; it is created on first write to that namespace. Set the global
-    # list to [] to unsubscribe the whole machine.
+    # their union (resolved_knowledge_namespaces). A store is created on first
+    # write to that namespace. A subscribed store that cannot be read, absent
+    # included, is named in the answer; only the built-in default, written in
+    # no config, may be absent in silence. Set the global list to [] to
+    # unsubscribe the whole machine.
     knowledge_namespaces: list[str] = field(default_factory=list)
     knowledge_namespaces_global: list[str] = field(
         default_factory=lambda: ["org-platform"]
     )
+    # Internal, not a setting: a config file wrote knowledge_namespaces_global.
+    knowledge_namespaces_global_written: bool = False
 
     # Where `cgh knowledge promote` / knowledge_promote send a matured learning
     # when no explicit target is given: the shared namespace it lands in, read
@@ -564,6 +568,14 @@ class CghConfig:
             if ns and ns not in out and valid_shared_namespace(ns):
                 out.append(ns)
         return out
+
+    def unwritten_knowledge_namespaces(self) -> list[str]:
+        """The subscriptions that come from the built-in default alone, named
+        by no config file."""
+        if self.knowledge_namespaces_global_written:
+            return []
+        written = {(ns or "").strip() for ns in self.knowledge_namespaces}
+        return [ns for ns in self.knowledge_namespaces_global if ns not in written]
 
 
 def _read_toml(path: Path) -> dict:
@@ -669,6 +681,7 @@ def _apply_toml(config: CghConfig, data: dict) -> None:
         config.knowledge_namespaces_global = [
             str(n) for n in cg["knowledge_namespaces_global"]
         ]
+        config.knowledge_namespaces_global_written = True
     if "knowledge_promote_default" in cg and isinstance(
         cg["knowledge_promote_default"], str
     ):
@@ -824,8 +837,9 @@ max_file_size_kb = 500
 # standing_instruction and glossary notes, and notes rated useful, never decay.
 # knowledge_recency_half_life_days = 0
 # Shared knowledge stores this repo reads by default, without scope="all".
-# Each resolves to ~/.cgh/shared/<name>/knowledge.db, is ignored while absent
-# and created on first write to that namespace. The machine-wide default lives
+# Each resolves to ~/.cgh/shared/<name>/knowledge.db, created on first write to
+# that namespace. A store named here that cannot be read, or is not there yet,
+# is reported in the answer (`partial`, `warnings`). The machine-wide default lives
 # in the global ~/.cgh/config.toml as knowledge_namespaces_global (bootstrapped
 # to ["org-platform"]); set it to [] there to unsubscribe the whole machine.
 # knowledge_namespaces = ["org-platform", "akonteo"]

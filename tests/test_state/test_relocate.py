@@ -337,10 +337,10 @@ _SEEDED_CONFIG = """\
 # how far the watcher looks
 include_dirs = ["docs"]
 subrepos = [
-    "/abs/ondonne-frontend",
+    "/abs/shop-frontend",
     "./nested-child",
 ]
-extra_dirs = ["../gcp-modules"]
+extra_dirs = ["../terraform-modules"]
 
 [mcp]
 port = 0
@@ -363,7 +363,7 @@ def test_relocate_drops_subrepos_and_reports_them(tmp_path):
 
     _, dst, result = _seed_with_config(tmp_path, _SEEDED_CONFIG)
 
-    assert result["dropped_subrepos"] == ["/abs/ondonne-frontend", "./nested-child"]
+    assert result["dropped_subrepos"] == ["/abs/shop-frontend", "./nested-child"]
     cfg = tomllib.loads((dst / ".cgh" / "config.toml").read_text())
     assert "subrepos" not in cfg["cgh"]
 
@@ -380,7 +380,7 @@ def test_relocate_keeps_the_rest_of_the_config_verbatim(tmp_path):
         in text
     )
     assert 'include_dirs = ["docs"]' in text
-    assert 'extra_dirs = ["../gcp-modules"]' in text
+    assert 'extra_dirs = ["../terraform-modules"]' in text
 
 
 def test_relocate_only_touches_subrepos_under_cgh(tmp_path):

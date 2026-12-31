@@ -29,8 +29,8 @@ def test_windows_launcher_path_uses_forward_slashes():
 
 def test_posix_paths_are_left_alone():
     assert (
-        launcher.shell_path("/Users/joy/.local/bin/cgh", windows=False)
-        == "/Users/joy/.local/bin/cgh"
+        launcher.shell_path("/Users/dev/.local/bin/cgh", windows=False)
+        == "/Users/dev/.local/bin/cgh"
     )
 
 

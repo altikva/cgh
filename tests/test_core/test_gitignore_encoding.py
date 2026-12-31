@@ -19,7 +19,7 @@ from cgh.core.config import init_project
 from cgh.state.auth import ensure_state_dir_ignored
 
 # 0x97 is an em dash in CP1252 and an invalid UTF-8 start byte.
-_CP1252_GITIGNORE = b"# Landing zone \x97 generated, do not edit\n*.tfstate\n"
+_CP1252_GITIGNORE = b"# Build output \x97 generated, do not edit\n*.tfstate\n"
 
 
 def test_init_ignores_the_state_dir_without_touching_the_root_gitignore(tmp_path):

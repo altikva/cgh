@@ -51,11 +51,11 @@ def _repo(tmp_path: Path) -> Path:
 def test_normalize_gommes_paths_numbers_hex_and_timestamps():
     line = (
         "2026-11-14T08:12:03Z ERROR pid 48213 at "
-        "/Users/joy/app/db.py:120 conn 0xDEADBEEF failed"
+        "/Users/dev/app/db.py:120 conn 0xDEADBEEF failed"
     )
     norm = normalize_symptom(line)
     assert "<ts>" in norm and "<path>" in norm and "<hex>" in norm and "<n>" in norm
-    assert "/Users/joy" not in norm
+    assert "/Users/dev" not in norm
     assert "48213" not in norm
 
 

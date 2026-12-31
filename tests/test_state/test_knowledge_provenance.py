@@ -148,7 +148,7 @@ def test_record_stores_explicit_provenance_and_normalises_symptom(tmp_path):
         kind="gotcha",
         repo_root=root,
         namespace="ticket:media#412",
-        origin_repo="media-service",
+        origin_repo="images-service",
         ticket="media#412",
         author="media-manager",
         symptom="docker is not installed at /usr/local/bin/docker (pid 12345)",
@@ -163,7 +163,7 @@ def test_record_stores_explicit_provenance_and_normalises_symptom(tmp_path):
         .fetchone()
     )
     assert row[0] == "ticket:media#412"
-    assert row[1] == "media-service"
+    assert row[1] == "images-service"
     assert row[2] == "media#412"
     assert row[3] == "media-manager"
     assert row[4] == "docker is not installed at /usr/local/bin/docker (pid 12345)"
@@ -212,7 +212,7 @@ def test_symptom_is_indexed_in_fts(tmp_path):
 def test_normalize_symptom_gums_volatile_fragments():
     assert normalize_symptom("") == ""
     assert (
-        normalize_symptom("failed at /Users/joy/app/main.py line 42")
+        normalize_symptom("failed at /Users/dev/app/main.py line 42")
         == "failed at <path> line <n>"
     )
     assert (

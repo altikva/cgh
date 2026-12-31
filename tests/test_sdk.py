@@ -30,7 +30,7 @@ class TestScanText:
     def test_pii_scanner_runs_on_provided_text(self):
         pytest.importorskip("cgh_pii")
         findings = sdk.scan_text(
-            "contact me at joy@example.com", path="note.txt", scanners=["pii"]
+            "contact me at dev@example.com", path="note.txt", scanners=["pii"]
         )
         assert any(f.key == "pii.email" for f in findings)
 

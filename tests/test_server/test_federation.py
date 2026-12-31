@@ -93,7 +93,7 @@ class TestIsUnderAny:
         assert not is_under_any(tmp_path / "x", [])
 
     def test_nested_subrepo_match(self, tmp_path):
-        # Mirrors the landing-zone layout: subrepos nested under a plain dir.
+        # Mirrors a folder that holds several repos, nested under a plain dir.
         # A git-ls-files style candidate (root / "edf-sa/services-backup/main.tf")
         # must match the resolved subrepo root, the case the parent scan skips.
         root = tmp_path / "edf-sa" / "services-backup"

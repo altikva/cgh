@@ -13,7 +13,7 @@ def test_digest_tags_always_carries_the_marker():
     from cgh.server.tools_session import _digest_tags
 
     assert _digest_tags("") == "compaction,session-digest"
-    assert _digest_tags("cards,ondonne") == "cards,ondonne,session-digest"
+    assert _digest_tags("cards,shop") == "cards,shop,session-digest"
     assert _digest_tags("x,session-digest") == "x,session-digest"
 
 

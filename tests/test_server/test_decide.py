@@ -275,7 +275,7 @@ def _shared_entry(repo: Path) -> None:
         kind="decision",
         repo_root=repo,
         namespace="org-platform",
-        origin_repo="media-service",
+        origin_repo="images-service",
     )
 
 
@@ -288,7 +288,7 @@ def test_a_shared_hit_is_reported_untrusted_and_never_recommended(decide, repo):
     (shared,) = out["evidence"]["untrusted"]
     assert shared["id"].startswith("org-platform:")
     assert shared["namespace"] == "org-platform"
-    assert shared["origin_repo"] == "media-service"
+    assert shared["origin_repo"] == "images-service"
     assert out["evidence"]["supporting"] == []
 
 
@@ -372,7 +372,7 @@ def test_a_sentence_reaches_a_shared_entry_worded_differently(decide, repo):
         kind="decision",
         repo_root=repo,
         namespace="org-platform",
-        origin_repo="media-service",
+        origin_repo="images-service",
     )
     out = decide(question="which merge method do we use on develop")
     # Found, listed apart as untrusted, never recommended.
@@ -380,4 +380,4 @@ def test_a_sentence_reaches_a_shared_entry_worded_differently(decide, repo):
     assert out["evidence"]["supporting"] == []
     (shared,) = out["evidence"]["untrusted"]
     assert shared["id"].startswith("org-platform:")
-    assert shared["origin_repo"] == "media-service"
+    assert shared["origin_repo"] == "images-service"

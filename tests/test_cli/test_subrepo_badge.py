@@ -16,7 +16,7 @@ class TestSubrepoBadge:
         cell = _format_subrepos_cell(
             [
                 {
-                    "name": "ondonne-api",
+                    "name": "shop-api",
                     "ok": True,
                     "owner_alive": False,
                     "owner_port": None,
@@ -30,7 +30,7 @@ class TestSubrepoBadge:
         cell = _format_subrepos_cell(
             [
                 {
-                    "name": "ondonne-api",
+                    "name": "shop-api",
                     "ok": True,
                     "owner_alive": True,
                     "owner_port": 54052,

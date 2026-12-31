@@ -36,6 +36,8 @@ def decide_answer(
         _dedup_by_origin,
         _read_shared_namespaces,
         _resolved_namespaces,
+        _unwritten_namespaces,
+        add_store_warnings,
     )
     from cgh.state import decision
     from cgh.state import knowledge_recall as _kr
@@ -61,8 +63,9 @@ def decide_answer(
     ns = (namespace or "").strip()
     local: list[dict] = []
     shared: list[dict] = []
+    warnings: list[dict] = []
     if ns and is_shared_namespace(ns):
-        shared = _read_shared_namespaces([ns], question, None, wide)
+        shared = _read_shared_namespaces([ns], question, None, wide, warnings, [])
     elif ns:
         local = knowledge_search(
             question, limit=wide, repo_root=root, recall=True, namespace=ns
@@ -71,7 +74,12 @@ def decide_answer(
         local = knowledge_search(question, limit=wide, repo_root=root, recall=True)
         if root is not None:
             shared = _read_shared_namespaces(
-                _resolved_namespaces(root), question, None, wide
+                _resolved_namespaces(root),
+                question,
+                None,
+                wide,
+                warnings,
+                _unwritten_namespaces(root),
             )
     for row in shared:
         row["confidence"] = _grade(row)
@@ -97,6 +105,7 @@ def decide_answer(
         suggestion=_kr.suggest_record(question, "decision"),
     )
     answer = json.loads(json.dumps(answer, default=str))
+    add_store_warnings(answer, warnings)
     decision.fit_answer(answer, SEARCH_TARGET_BYTES, answer_bytes)
     return answer
 

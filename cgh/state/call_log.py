@@ -14,9 +14,10 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -1790,6 +1791,84 @@ def _knowledge_search(
     return out
 
 
+# Why a notes store could not be read: the only words an answer says about it,
+# never the path of the file nor the text of the error.
+STORE_ABSENT = "absent"
+STORE_NOT_PERMITTED = "not_permitted"
+STORE_DAMAGED = "damaged"
+STORE_WAL_READ_ONLY = "wal_read_only"
+STORE_UNREADABLE = "unreadable"
+# A database that opens and holds no knowledge table. The caller says what it
+# means: a repo with no notes yet, or a shared store that lost its content.
+STORE_NO_TABLE = "no_table"
+
+
+def _sqlite_code(exc: sqlite3.Error) -> int | None:
+    """The base SQLite code of an error (READONLY for READONLY_DIRECTORY), or
+    None for one Python raised itself."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    return None if code is None else code & 0xFF
+
+
+def _unread_reason(db_path: Path, exc: sqlite3.Error) -> str:
+    """Why SQLite failed on the regular file ``db_path``, from its error code.
+    A denied file and a WAL store in a read-only folder can answer with the
+    same code, so the file's own header tells them apart."""
+    code = _sqlite_code(exc)
+    if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        return STORE_DAMAGED
+    if code not in (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY):
+        return STORE_UNREADABLE
+    try:
+        with open(db_path, "rb") as f:
+            head = f.read(20)
+    except PermissionError:
+        return STORE_NOT_PERMITTED
+    except OSError:
+        return STORE_UNREADABLE
+    # Bytes 18 and 19 are the write and read versions of the format, 2 in WAL.
+    folder = os.path.dirname(os.path.realpath(db_path))
+    if head[18:20] == b"\x02\x02" and not os.access(folder, os.W_OK):
+        return STORE_WAL_READ_ONLY
+    return STORE_UNREADABLE
+
+
+def _read_store_ro(
+    db_path: Path,
+    read: Callable[[sqlite3.Connection], list],
+    unread: list[str] | None,
+) -> list:
+    """``read(conn)`` on a fresh read-only connection to the notes store at
+    ``db_path``. A store that cannot be read gives [], and the reason (one of
+    the STORE_ words) goes to ``unread`` when the caller passes a list."""
+    from cgh.core.utils import ro_sqlite_uri
+
+    try:
+        # Only a regular file is opened: a named pipe would block for ever.
+        regular = stat.S_ISREG(os.stat(db_path).st_mode)
+        reason = STORE_UNREADABLE
+    except (FileNotFoundError, NotADirectoryError):
+        regular, reason = False, STORE_ABSENT
+    except PermissionError:
+        regular, reason = False, STORE_NOT_PERMITTED
+    except OSError:
+        regular, reason = False, STORE_UNREADABLE
+    if regular:
+        try:
+            conn = sqlite3.connect(ro_sqlite_uri(db_path), uri=True)
+            try:
+                if conn.execute("PRAGMA table_info(knowledge)").fetchall():
+                    return read(conn)
+                reason = STORE_NO_TABLE
+            finally:
+                conn.close()
+        except sqlite3.Error as exc:
+            reason = _unread_reason(db_path, exc)
+    if unread is not None:
+        unread.append(reason)
+    return []
+
+
 def knowledge_search_ro(
     db_path: Path,
     query: str,
@@ -1797,6 +1876,7 @@ def knowledge_search_ro(
     limit: int = 10,
     with_provenance: bool = False,
     recall: bool = False,
+    unread: list[str] | None = None,
 ) -> list[dict]:
     """Read-only knowledge search against an arbitrary knowledge store (a
     federated child's call_log.db, or a shared store's knowledge.db). Fresh
@@ -1813,26 +1893,18 @@ def knowledge_search_ro(
     English synonyms), not as one literal substring, so a question worded as
     a sentence finds an entry worded differently. Hits are ranked by the share
     of concepts they cover, newest first inside a share, and carry a
-    ``confidence``; weak hits only fill an answer that has nothing better."""
-    # os.path.exists, not Path.exists: a store under a directory that denies
-    # the lookup reads as absent on every Python version.
-    if not os.path.exists(db_path):
-        return []
-    from cgh.core.utils import ro_sqlite_uri
+    ``confidence``; weak hits only fill an answer that has nothing better.
 
-    try:
-        conn = sqlite3.connect(ro_sqlite_uri(db_path), uri=True)
-    except sqlite3.Error:
-        return []
+    A store that cannot be read gives [] and its reason in ``unread``."""
     from cgh.state import knowledge_recall as kr
 
     items = kr.concepts(query) if recall and query.strip() else []
     like = f"%{query}%"
     base = "id, kind, title, body, tags, file_refs, session_id, ts"
     prov = ", origin_repo, origin_id, namespace"
-    origin = ", NULL"  # until the store is known to have origin_ts
+    has_prov = with_provenance
 
-    def _run(cols: str) -> list:
+    def _run(conn: sqlite3.Connection, cols: str) -> list:
         sql = f"SELECT {cols} FROM knowledge WHERE superseded_by IS NULL "
         params: list = []
         if not items:
@@ -1847,21 +1919,19 @@ def knowledge_search_ro(
         params.append(_RO_RECALL_SCAN if items else limit)
         return conn.execute(sql, params).fetchall()
 
-    has_prov = with_provenance
-    try:
+    def _read(conn: sqlite3.Connection) -> list:
+        nonlocal has_prov
         columns = conn.execute("PRAGMA table_info(knowledge)").fetchall()
-        if any(c[1] == "origin_ts" for c in columns):
-            origin = ", origin_ts"
+        dated = any(c[1] == "origin_ts" for c in columns)
+        cols = base + (", origin_ts" if dated else ", NULL")
         try:
-            rows = _run(base + origin + (prov if with_provenance else ""))
+            return _run(conn, cols + (prov if with_provenance else ""))
         except sqlite3.Error:
             # A store without the provenance columns (an old child): retry bare.
-            rows = _run(base + origin)
             has_prov = False
-    except sqlite3.Error:
-        return []
-    finally:
-        conn.close()
+            return _run(conn, cols)
+
+    rows = _read_store_ro(db_path, _read, unread)
     if items:
         rows = _ro_recall_rank(rows, items, query, limit)
     out: list[dict] = []
@@ -2427,12 +2497,14 @@ def _symptom_hits(
     limit: int,
     namespace: str | None = None,
     min_overlap: float = _SYMPTOM_MIN_OVERLAP,
+    strict: bool = False,
 ) -> list[dict]:
     """Live entries whose recorded signature (or, failing that, body) resembles
     ``symptom_line``. A normalised signature matched by overlap scores in
     [min_overlap, 1]; a plain body / title mention found via FTS scores lower,
     so a signature match always ranks first. Caller holds the lock. Tolerant of
-    a store that predates the symptom columns (returns nothing from it)."""
+    a store that predates the symptom columns (returns nothing from it). With
+    ``strict``, only that is tolerated: a store that cannot be read raises."""
     norm = normalize_symptom(symptom_line)
     want = _symptom_tokens(norm)
     sel = ", ".join(_K_SYM_COLS)
@@ -2447,7 +2519,9 @@ def _symptom_hits(
         params.append(namespace)
     try:
         rows = conn.execute(sql, params).fetchall()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as exc:
+        if strict and _sqlite_code(exc) != sqlite3.SQLITE_ERROR:
+            raise
         return []  # a store without the symptom columns has nothing to match
     for row in rows:
         d = _sym_row_to_dict(row)
@@ -2480,7 +2554,9 @@ def _symptom_hits(
         fparams.append(max(limit * 3, 30))
         try:
             frows = conn.execute(fsql, fparams).fetchall()
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as exc:
+            if strict and _sqlite_code(exc) != sqlite3.SQLITE_ERROR:
+                raise
             frows = []
         for row in frows:
             d = _sym_row_to_dict(row)
@@ -2544,33 +2620,23 @@ def knowledge_symptom_search(
 
 
 def knowledge_symptom_search_ro(
-    db_path: Path, symptom_line: str, limit: int = 10
+    db_path: Path,
+    symptom_line: str,
+    limit: int = 10,
+    unread: list[str] | None = None,
 ) -> list[dict]:
     """Read-only symptom search against an arbitrary knowledge store (a shared
     store's knowledge.db). Fresh RO connection, verdicts attached from that
-    store's own outcomes. Returns [] for an absent store or on any read error,
-    so a search never fails over one unreadable store."""
+    store's own outcomes. A store that cannot be read gives [] and its reason
+    in ``unread``, so a search never fails over one unreadable store."""
     from cgh.state.knowledge_outcomes import DEFAULT_HALF_LIFE_DAYS
 
-    db_path = Path(db_path)
-    # os.path.exists, not Path.exists: a store under a directory that denies
-    # the lookup reads as absent on every Python version.
-    if not os.path.exists(db_path):
-        return []
-    from cgh.core.utils import ro_sqlite_uri
-
-    try:
-        conn = sqlite3.connect(ro_sqlite_uri(db_path), uri=True)
-    except sqlite3.Error:
-        return []
-    try:
-        hits = _symptom_hits(conn, symptom_line, limit)
+    def _read(conn: sqlite3.Connection) -> list[dict]:
+        hits = _symptom_hits(conn, symptom_line, limit, strict=True)
         _attach_verdicts(conn, hits, DEFAULT_HALF_LIFE_DAYS)
-    except sqlite3.Error:
-        return []
-    finally:
-        conn.close()
-    return hits
+        return hits
+
+    return _read_store_ro(Path(db_path), _read, unread)
 
 
 _K_BASE_COLS = ("id", "kind", "title", "body", "tags", "file_refs", "session_id", "ts")

@@ -151,6 +151,16 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   docs/MEMORY.md.
 
 ### Fixed
+- **A notes store that cannot be read is named, instead of reading as an empty
+  one.** `knowledge_search`, `knowledge_list`, `decide` and `resume(scope="all")`
+  answered as if a damaged or denied store held nothing, so an agent took a known
+  problem for a new one. The answer now carries `partial: true` and `warnings`,
+  each with the store (`scope`) and the reason (`error`): `absent`,
+  `not_permitted`, `damaged`, `wal_read_only` or `unreadable`. The notes of the
+  other stores are still returned. A shared store you never set up, and a
+  federated repo with no notes yet, stay silent. `cgh decide` prints the same. A
+  store linked out of the shared folder, or a pipe in its place, no longer fails
+  or hangs the search (#659).
 - **cgh no longer takes your home directory for a project.** `~/.cgh/` holds your
   settings, but a command run in a new project below home found it on the way up:
   `cgh index` and `cgh reset` read every file under home, and notes went to

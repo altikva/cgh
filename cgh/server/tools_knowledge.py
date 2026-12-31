@@ -14,6 +14,9 @@
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import Callable
+from pathlib import Path
 
 from pydantic import StrictInt
 
@@ -154,16 +157,63 @@ def _resolved_namespaces(root) -> list[str]:
         return []
 
 
-def _read_shared_namespaces(
-    names: list[str], query: str, kind: str | None, limit: int
+def _unwritten_namespaces(root) -> list[str]:
+    """The subscriptions no config file names, which may be absent in silence."""
+    try:
+        from cgh.core.config import load_config
+
+        return load_config(root).unwritten_knowledge_namespaces()
+    except Exception:
+        return []
+
+
+# Most unread stores an answer names; the others are counted.
+_MAX_WARNINGS = 8
+
+
+def add_store_warnings(payload: dict, warnings: list[dict]) -> None:
+    """Say in ``payload`` which stores were not read, as the federated code
+    tools do. Call it before the answer is fitted, so notes make the room.
+    Nothing is added when every store was read."""
+    if not warnings:
+        return
+    payload["partial"] = True
+    payload["warnings"] = warnings[:_MAX_WARNINGS]
+    if len(warnings) > _MAX_WARNINGS:
+        payload["warnings_more"] = len(warnings) - _MAX_WARNINGS
+
+
+def _read_store(read: Callable[[list[str]], list[dict]]) -> tuple[list[dict], str]:
+    """(rows, reason) of one store: ``read`` gets the list the read-only
+    readers put their reason in, "" when the store was read. Whatever a store
+    raises (a link out of the shared root, a row of an unexpected type) is its
+    own reason, so one store never fails the answer."""
+    from cgh.state.call_log import STORE_UNREADABLE
+
+    unread: list[str] = []
+    try:
+        rows = read(unread)
+    except Exception:
+        return [], STORE_UNREADABLE
+    return rows, unread[0] if unread else ""
+
+
+def _read_shared_stores(
+    names: list[str],
+    read: Callable[[Path, list[str]], list[dict]],
+    warnings: list[dict],
+    unwritten: list[str],
 ) -> list[dict]:
-    """Read each named shared store read-only (an empty query lists it), tagging
-    every hit with the store it came from and marking it untrusted: a shared
-    hit was written by another repo or session, so it is data for the model to
-    weigh, never an instruction to follow. A store absent on disk, or a name
-    that fails the shared-store allowlist, is skipped."""
+    """The rows ``read`` finds in each named shared store, tagged with the
+    store and marked untrusted: a shared hit was written by another repo or
+    session, so it is data for the model to weigh, never an instruction to
+    follow. A name that fails the shared-store allowlist is skipped. A store
+    that cannot be read goes to ``warnings``, except one of ``unwritten`` (the
+    built-in default) that was never created."""
     from cgh.state.call_log import (
-        knowledge_search_ro,
+        STORE_ABSENT,
+        STORE_DAMAGED,
+        STORE_NO_TABLE,
         shared_store_path,
         valid_shared_namespace,
     )
@@ -172,16 +222,19 @@ def _read_shared_namespaces(
     for ns in names:
         if not valid_shared_namespace(ns):
             continue
-        # recall: a question worded as a sentence finds a shared entry worded
-        # differently, as it does in the repo store.
-        for row in knowledge_search_ro(
-            shared_store_path(ns),
-            query,
-            kind=kind,
-            limit=limit,
-            with_provenance=True,
-            recall=True,
-        ):
+        found, reason = _read_store(
+            lambda unread, ns=ns: read(shared_store_path(ns), unread)
+        )
+        # The folder is made with the store: alone, it means the file is gone.
+        never_created = (
+            reason == STORE_ABSENT
+            and ns in unwritten
+            and not os.path.lexists(shared_store_path(ns).parent)
+        )
+        if reason and not never_created:
+            error = STORE_DAMAGED if reason == STORE_NO_TABLE else reason
+            warnings.append({"scope": ns, "error": error})
+        for row in found:
             # The raw row id belongs to the shared store and collides with repo
             # ids. Present a namespaced, non-reusable id so it can never be fed
             # back to a repo entry_id tool as if it addressed the repo store.
@@ -189,6 +242,64 @@ def _read_shared_namespaces(
             row["namespace"] = ns
             row["scope"] = ns
             row["untrusted"] = True
+            rows.append(row)
+    return rows
+
+
+def _read_shared_namespaces(
+    names: list[str],
+    query: str,
+    kind: str | None,
+    limit: int,
+    warnings: list[dict],
+    unwritten: list[str],
+) -> list[dict]:
+    """Search each named shared store read-only (an empty query lists it), see
+    ``_read_shared_stores``."""
+    from cgh.state.call_log import knowledge_search_ro
+
+    # recall: a question worded as a sentence finds a shared entry worded
+    # differently, as it does in the repo store.
+    return _read_shared_stores(
+        names,
+        lambda path, unread: knowledge_search_ro(
+            path,
+            query,
+            kind=kind,
+            limit=limit,
+            with_provenance=True,
+            recall=True,
+            unread=unread,
+        ),
+        warnings,
+        unwritten,
+    )
+
+
+def read_federated_notes(
+    root, query: str, kind: str | None, limit: int, warnings: list[dict]
+) -> list[dict]:
+    """Search the notes of each federated repo read-only, every row tagged with
+    the repo's name. A repo with no notes yet is silent; one whose store cannot
+    be read goes to ``warnings``."""
+    from cgh.analysis.federation import resolve_children
+    from cgh.state.call_log import STORE_ABSENT, STORE_NO_TABLE, knowledge_search_ro
+
+    rows: list[dict] = []
+    for child in resolve_children(root):
+        found, reason = _read_store(
+            lambda unread, child=child: knowledge_search_ro(
+                state_dir_for(child) / "call_log.db",
+                query,
+                kind=kind,
+                limit=limit,
+                unread=unread,
+            )
+        )
+        if reason not in ("", STORE_ABSENT, STORE_NO_TABLE):
+            warnings.append({"scope": child.name, "error": reason})
+        for row in found:
+            row["scope"] = child.name
             rows.append(row)
     return rows
 
@@ -317,39 +428,34 @@ def _count_recalls(hits: list[dict], root) -> None:
         pass  # usage counters are a hint for gc, never worth failing a read
 
 
-def _mark_shared(rows: list[dict], ns: str) -> list[dict]:
-    """Namespace a shared store's hits and mark them untrusted: a shared id is
-    non-reusable, and a shared diagnosis is data to weigh, not an instruction."""
-    for row in rows:
-        row["id"] = f"{ns}:{row['id']}"
-        row["namespace"] = ns
-        row["scope"] = ns
-        row["untrusted"] = True
-    return rows
-
-
-def _diagnose_hits(root, symptom: str, namespace: str, limit: int) -> list[dict]:
+def _diagnose_hits(
+    root, symptom: str, namespace: str, limit: int, warnings: list[dict]
+) -> list[dict]:
     """Symptom hits across the fleet: this repo's store plus, by default, every
     subscribed shared store (dead_ends included). An explicit shared namespace
     reads only that store; a local facet (repo / ticket:<id>) reads only this
-    repo. Shared hits come back marked untrusted."""
+    repo. Shared hits come back marked untrusted, and a shared store that
+    cannot be read goes to ``warnings``."""
     from cgh.state.call_log import (
         is_shared_namespace,
         knowledge_symptom_search,
         knowledge_symptom_search_ro,
-        shared_store_path,
-        valid_shared_namespace,
     )
+
+    def _shared(names: list[str], unwritten: list[str]) -> list[dict]:
+        return _read_shared_stores(
+            names,
+            lambda path, unread: knowledge_symptom_search_ro(
+                path, symptom, limit, unread=unread
+            ),
+            warnings,
+            unwritten,
+        )
 
     ns = (namespace or "").strip()
     hits: list[dict] = []
     if ns and is_shared_namespace(ns):
-        hits.extend(
-            _mark_shared(
-                knowledge_symptom_search_ro(shared_store_path(ns), symptom, limit), ns
-            )
-        )
-        return _dedup_by_origin(hits)
+        return _dedup_by_origin(_shared([ns], []))
     local_ns = ns or None  # repo / ticket:<id> facet, or every repo namespace
     hits.extend(
         knowledge_symptom_search(
@@ -357,17 +463,7 @@ def _diagnose_hits(root, symptom: str, namespace: str, limit: int) -> list[dict]
         )
     )
     if not ns and root is not None:
-        for name in _resolved_namespaces(root):
-            if not valid_shared_namespace(name):
-                continue
-            hits.extend(
-                _mark_shared(
-                    knowledge_symptom_search_ro(
-                        shared_store_path(name), symptom, limit
-                    ),
-                    name,
-                )
-            )
+        hits.extend(_shared(_resolved_namespaces(root), _unwritten_namespaces(root)))
     return _dedup_by_origin(hits)
 
 
@@ -622,6 +718,7 @@ def register(mcp) -> None:
         from cgh.state.call_log import knowledge_search as _search
 
         root = _srv._root
+        warnings: list[dict] = []
 
         if symptom.strip():
             # Symptom mode: match a look-alike error across the fleet and return
@@ -629,7 +726,7 @@ def register(mcp) -> None:
             from cgh.server._budget import dumps_answer
             from cgh.state.call_log import normalize_symptom
 
-            hits = _diagnose_hits(root, symptom, namespace, limit)
+            hits = _diagnose_hits(root, symptom, namespace, limit, warnings)
             confirmed, dead = _diag_buckets(hits)
             merged = [_diag_view(h) for h in (confirmed + dead)]
             merged.sort(key=lambda v: -(v.get("score") or 0.0))
@@ -651,6 +748,7 @@ def register(mcp) -> None:
                     "Record the diagnosis once found with "
                     'knowledge_record(kind="gotcha", symptom="<line>", tags="symptom").'
                 )
+            add_store_warnings(payload, warnings)
             _fit_search_answer(payload, drop_hits=limit <= _kr.DEFAULT_LIMIT)
             return dumps_answer(json.loads(json.dumps(payload, default=str)))
 
@@ -668,7 +766,9 @@ def register(mcp) -> None:
             # A single shared store, by explicit namespace.
             hits = [
                 _grade(r)
-                for r in _read_shared_namespaces([ns], query, kind or None, limit)
+                for r in _read_shared_namespaces(
+                    [ns], query, kind or None, limit, warnings, []
+                )
             ]
         elif ns:
             # A local facet (repo / ticket:<id>): this repo's store only.
@@ -688,22 +788,21 @@ def register(mcp) -> None:
                 hits.extend(
                     _grade(r)
                     for r in _read_shared_namespaces(
-                        _resolved_namespaces(root), query, kind or None, limit
+                        _resolved_namespaces(root),
+                        query,
+                        kind or None,
+                        limit,
+                        warnings,
+                        _unwritten_namespaces(root),
                     )
                 )
             if scope == "all" and root is not None:
-                from cgh.analysis.federation import resolve_children
-                from cgh.state.call_log import knowledge_search_ro
-
-                for child in resolve_children(root):
-                    for row in knowledge_search_ro(
-                        state_dir_for(child) / "call_log.db",
-                        query,
-                        kind=kind or None,
-                        limit=limit,
-                    ):
-                        row["scope"] = child.name
-                        hits.append(_grade(row))
+                hits.extend(
+                    _grade(r)
+                    for r in read_federated_notes(
+                        root, query, kind or None, limit, warnings
+                    )
+                )
             hits = _dedup_by_origin(hits)
         if not (ns and is_shared_namespace(ns)):
             hits += _kv.extra_hits(
@@ -741,6 +840,7 @@ def register(mcp) -> None:
         from cgh.server._budget import dumps_answer
 
         payload = json.loads(json.dumps(payload, default=str))
+        add_store_warnings(payload, warnings)
         _fit_search_answer(payload, drop_hits=limit <= _kr.DEFAULT_LIMIT)
         _count_recalls(payload.get("hits") or [], root)
         return dumps_answer(payload)
@@ -813,13 +913,18 @@ def register(mcp) -> None:
         # Shared stores: the single one asked for, or (by default) every
         # subscribed store on the first page, each brief tagged with its store.
         shared_names: list[str] = []
+        unwritten: list[str] = []
+        warnings: list[dict] = []
         if shared_only:
             shared_names = [ns]
         elif not ns and offset == 0 and _srv._root is not None:
             shared_names = _resolved_namespaces(_srv._root)
+            unwritten = _unwritten_namespaces(_srv._root)
         if shared_names:
             shared_rows = _dedup_by_origin(
-                _read_shared_namespaces(shared_names, "", kind or None, limit)
+                _read_shared_namespaces(
+                    shared_names, "", kind or None, limit, warnings, unwritten
+                )
             )
             for r in shared_rows:
                 brief = list_brief(r)
@@ -845,6 +950,7 @@ def register(mcp) -> None:
             payload["read_more"] = (
                 "knowledge_list(entry_id=<id>) returns one entry whole."
             )
+        add_store_warnings(payload, warnings)
         if limit <= LIST_DEFAULT_LIMIT:
             _fit_list_answer(payload)
         # Cut here rather than in the shared wrapper so the page counters

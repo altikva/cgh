@@ -20,7 +20,6 @@ from __future__ import annotations
 import json
 import re
 
-from cgh.core.config import state_dir_for
 from cgh.server._budget import dumps_answer
 
 # The share of the post-instructions budget reserved for the knowledge bucket,
@@ -178,9 +177,10 @@ def _digests(repo_root, session_id: str = "") -> list[dict]:
 
 
 def _collect_sections(
-    repo_root, session_id: str = "", task: str = "", scope: str = ""
+    repo_root, session_id: str, task: str, scope: str, warnings: list[dict]
 ) -> list[tuple[str, list[dict]]]:
-    """Every section of the bundle, uncapped, in priority order."""
+    """Every section of the bundle, uncapped, in priority order. A federated
+    store that cannot be read goes to ``warnings``."""
     from cgh.core.fts import get_fts_conn, list_plan_entries
     from cgh.state.call_log import (
         knowledge_dead_ends,
@@ -243,19 +243,13 @@ def _collect_sections(
     sections.append(("knowledge", [k for k in knowledge if k["id"] not in seen_ids]))
 
     if scope == "all" and repo_root is not None:
-        from cgh.analysis.federation import resolve_children
-        from cgh.state.call_log import knowledge_search_ro
+        from cgh.server.tools_knowledge import read_federated_notes
         from cgh.state.knowledge_recall import recorded_at
 
-        federated: list[dict] = []
-        for child in resolve_children(repo_root):
-            for row in knowledge_search_ro(
-                state_dir_for(child) / "call_log.db", task or "", limit=5
-            ):
-                row["scope"] = child.name
-                row["recorded"] = recorded_at(row)
-                row.pop("origin_ts", None)
-                federated.append(row)
+        federated = read_federated_notes(repo_root, task or "", None, 5, warnings)
+        for row in federated:
+            row["recorded"] = recorded_at(row)
+            row.pop("origin_ts", None)
         sections.append(("federated_knowledge", federated))
 
     plans: list[dict] = []
@@ -339,7 +333,20 @@ def build_resume_bundle(
 ) -> dict:
     """The whole bundle, priority-ordered and budget-capped: what
     resume(detail=True) returns."""
-    return _fit_bundle(_collect_sections(repo_root, session_id, task, scope), budget_kb)
+    warnings: list[dict] = []
+    sections = _collect_sections(repo_root, session_id, task, scope, warnings)
+    note, room_kb = _warning_note(warnings, budget_kb)
+    return {**_fit_bundle(sections, room_kb), **note}
+
+
+def _warning_note(warnings: list[dict], budget_kb: float) -> tuple[dict, float]:
+    """What the answer says of the stores it could not read, and the budget
+    left for the rest."""
+    from cgh.server.tools_knowledge import add_store_warnings
+
+    note: dict = {}
+    add_store_warnings(note, warnings)
+    return note, budget_kb - _size(note) / 1024 if note else budget_kb
 
 
 def resume_section(
@@ -361,11 +368,15 @@ def resume_section(
         }
     if key == "federated_knowledge":
         scope = "all"
-    by_name = dict(_collect_sections(repo_root, session_id, task, scope))
+    warnings: list[dict] = []
+    by_name = dict(_collect_sections(repo_root, session_id, task, scope, warnings))
     entries = by_name.get(key, [])
     out: dict = {"section": section, key: entries, "truncated": False}
     if key == "standing_instructions":
         return out
+    if key == "federated_knowledge":
+        note, budget_kb = _warning_note(warnings, budget_kb)
+        out.update(note)
     budget, used, kept = int(budget_kb * 1024), 0, []
     for entry in entries:
         used += _size(entry)

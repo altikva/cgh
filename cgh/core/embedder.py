@@ -157,7 +157,7 @@ class MultilingualEmbedder:
         )
         try:
             whole = self._loaded_whole()
-        except (OSError, EOFError):
+        except (OSError, EOFError, ValueError):
             self.close()
             raise
         for reason in whole:
@@ -175,7 +175,11 @@ class MultilingualEmbedder:
         line = self._process.stdout.readline()
         if not line.endswith(b"\n"):
             raise EOFError(f"the model process ended: {self._last_error()}")
-        return json.loads(line)
+        whole = json.loads(line)
+        # A library may have written on the output first.
+        if not isinstance(whole, list) or not all(isinstance(w, str) for w in whole):
+            raise ValueError("the model process did not say what it loaded")
+        return whole
 
     def _answer(self) -> np.ndarray:
         from cgh.core.meaning_worker import HEADER

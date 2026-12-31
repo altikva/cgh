@@ -169,6 +169,7 @@ def test_on_without_the_model_is_refused_before_spending(
     monkeypatch.setattr(agent_trial, "WORK_DIR", tmp_path / "w")
     monkeypatch.setattr(module, "personal_rules_above", lambda _w: [])
     monkeypatch.setattr(module.shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(agent_trial, "versions", lambda: {})
     monkeypatch.setattr(agent_trial, "load_yaml", lambda _p: {"tasks": []})
     monkeypatch.setattr(agent_tasks, "_checkout", lambda *_a: tmp_path)
     for name in ("session", "_session"):

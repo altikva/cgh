@@ -95,14 +95,15 @@ class _Git:
 
     def run(self, cmd, *args, **kwargs):
         out = None
+        end = "\0" if "-z" in cmd else "\n"
         if cmd[:2] == ["git", "ls-files"]:
             if "--cached" in cmd:
-                out = "\n".join(sorted({*self.committed, *self._files()}))
+                out = end.join(sorted({*self.committed, *self._files()}))
             elif "--others" in cmd:
                 out = "\0".join(n for n in self._files() if n not in self.committed)
         elif cmd[:2] == ["git", "ls-tree"]:
             rows = self.committed.items()
-            out = "\n".join(f"100644 blob {sha}\t{name}" for name, sha in rows)
+            out = end.join(f"100644 blob {sha}\t{name}" for name, sha in rows)
         elif cmd[:2] == ["git", "hash-object"]:
             paths = kwargs["input"].splitlines() if "input" in kwargs else cmd[2:]
             out = "\n".join(_blob(Path(p)) for p in paths)

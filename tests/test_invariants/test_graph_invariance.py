@@ -331,8 +331,8 @@ def _ordered(how: str):
 
     original = indexer._filter_parseable
 
-    def _filter(candidates, scan_cfg, stats):
-        files = sorted(original(candidates, scan_cfg, stats))
+    def _filter(*args):
+        files = sorted(original(*args))
         if how == "reversed":
             files.reverse()
         elif how == "shuffled":

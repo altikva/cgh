@@ -108,15 +108,16 @@ class _Git:
     def run(self, cmd, *args, **kwargs):
         root = Path(kwargs.get("cwd") or ".").resolve()
         out = None
+        end = "\0" if "-z" in cmd else "\n"
         if root in self.heads:
             head = self.heads[root]
             if cmd[:2] == ["git", "ls-files"]:
                 if "--cached" in cmd:
-                    out = "\n".join(sorted({*head, *self._files(root)}))
+                    out = end.join(sorted({*head, *self._files(root)}))
                 elif "--others" in cmd:
                     out = "\0".join(n for n in self._files(root) if n not in head)
             elif cmd[:2] == ["git", "ls-tree"]:
-                out = "\n".join(f"100644 blob {s}\t{n}" for n, s in head.items())
+                out = end.join(f"100644 blob {s}\t{n}" for n, s in head.items())
             elif cmd[:2] == ["git", "hash-object"]:
                 paths = kwargs["input"].splitlines() if "input" in kwargs else cmd[2:]
                 out = "\n".join(_blob(Path(p)) for p in paths)

@@ -312,7 +312,18 @@ def test_exports_lead_to_the_sources_they_are_built_from(tmp_path, raw, found):
 
 
 @pytest.mark.parametrize(
-    "how", ["above", "alone", "exports", "linked", "relative", "alias", "extra", "mono"]
+    "how",
+    [
+        "above",
+        "alone",
+        "exports",
+        "linked",
+        "relative",
+        "alias",
+        "extra",
+        "mono",
+        "include",
+    ],
 )
 def test_a_package_outside_the_repo_is_not_recorded(tmp_path, how):
     from cgh.core.db import get_connection, reset_connection
@@ -323,7 +334,7 @@ def test_a_package_outside_the_repo_is_not_recorded(tmp_path, how):
     _package(tmp_path, {"workspaces": ["other/*"]})
     root = tmp_path / "repo"
     _package(root, {} if how == "alone" else {"workspaces": ["packages/*"]}, "a.js")
-    name = "../other/z/index" if how in ("relative", "extra") else "zz"
+    name = "../other/z/index" if how in ("relative", "extra", "include") else "zz"
     (root / "a.js").write_text(
         f"const z = require('{name}');\nfunction f() {{ z(); }}\n"
     )
@@ -339,12 +350,16 @@ def test_a_package_outside_the_repo_is_not_recorded(tmp_path, how):
     (root / ".cgh").mkdir()
     if how in ("extra", "mono"):
         (root / ".cgh" / "config.toml").write_text('[cgh]\nextra_dirs = ["../other"]\n')
+    elif how == "include":
+        (root / ".cgh" / "config.toml").write_text(
+            f"[cgh]\ninclude_dirs = ['{tmp_path / 'other'}']\n"
+        )
     index_repo(root, verbose=False)
     conn = get_connection(root)
     paths = [row["path"] for row in conn.find_nodes("File", return_fields=["path"])]
     links = conn.find_neighbors("IMPORTS", src_key=f"{root}/a.js", return_dst=["path"])
     reset_connection(root)
-    found = [f"{outside}/index.js"] if how in ("extra", "mono") else []
+    found = [f"{outside}/index.js"] if how in ("extra", "mono", "include") else []
     assert f"{root}/a.js" in paths
     assert [path for path in paths if path.endswith("z/index.js")] == found
     assert [row["dst_path"] for row in links] == found

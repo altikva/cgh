@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import os
 import sys
-import tomllib
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -311,26 +310,29 @@ def _js_source_roots(importer_dir: Path, repo_root: Path) -> tuple[Path, ...]:
 
 
 @lru_cache(maxsize=16)
-def _repo_folders(root: Path, config: Path, _mtime_ns: int) -> tuple[Path, ...]:
+def _repo_folders(root: Path, _mtimes: tuple[int, ...]) -> tuple[Path, ...]:
+    from cgh.core.config import load_config, resolve_include_dirs
+
     try:
-        data = tomllib.loads(config.read_text(encoding="utf-8"))
-        extra = data.get("cgh", {}).get("extra_dirs", [])
-        return (root, *((root / str(folder)).resolve() for folder in extra))
-    except (OSError, ValueError, AttributeError, TypeError):
+        extra = [root / str(folder) for folder in load_config(root).extra_dirs]
+        extra += resolve_include_dirs(root)
+        return (root, *(folder.resolve() for folder in extra))
+    except (OSError, ValueError, TypeError):
         return (root,)
 
 
 def repo_folders(repo_root: Path) -> tuple[Path, ...]:
-    """The folders cgh indexes for a repo: its root, and the extra_dirs of its
-    config."""
-    from cgh.core.config import CONFIG_FILE, state_dir_for
+    """The folders cgh indexes for a repo: its root, then the extra_dirs and
+    include_dirs of the config."""
+    from cgh.core.config import CONFIG_FILE, global_config_path, state_dir_for
 
-    config = state_dir_for(repo_root) / CONFIG_FILE
-    try:
-        mtime = config.stat().st_mtime_ns
-    except OSError:
-        return (repo_root.resolve(),)
-    return _repo_folders(repo_root.resolve(), config, mtime)
+    mtimes = []
+    for config in (state_dir_for(repo_root) / CONFIG_FILE, global_config_path()):
+        try:
+            mtimes.append(Path(config).stat().st_mtime_ns)
+        except OSError:
+            mtimes.append(0)
+    return _repo_folders(repo_root.resolve(), tuple(mtimes))
 
 
 def within(path: Path, folders: tuple[Path, ...]) -> bool:

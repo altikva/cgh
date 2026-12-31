@@ -387,7 +387,9 @@ def _register_setup_and_serve(sub) -> None:
     # --- index ---
     p = sub.add_parser("index", help="Full index / re-index the repository")
     p.add_argument("--verbose", "-v", action="store_true")
-    _add_root(p)
+    # No default of its own: argparse would put it in place of a --root given
+    # before the command, and index the current directory instead.
+    p.add_argument("--root", default=argparse.SUPPRESS)
     p.add_argument(
         "--method",
         "-m",

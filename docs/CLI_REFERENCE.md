@@ -120,6 +120,20 @@ is dropped, since those paths point at other checkouts on their own branches;
 init prints the `cgh federate add` lines to restore the ones this checkout
 should query. And the target keeps its own `[plugins]` table.
 
+To start from the index alone, use [`cgh index --from`](#index---from) instead.
+What each command takes from the source:
+
+| | `cgh init --from` | `cgh index --from` |
+|---|---|---|
+| Code graph and symbol index | copied | copied |
+| Knowledge and call log (`call_log.db`) | copied | not copied |
+| Memory entries, plan entries, pages of `cgh fetch` | copied | not copied |
+| Files marked by `cgh force-index` | copied | not copied |
+| `config.toml` | copied, but for `subrepos` and `[plugins]` | not copied: the target keeps its own, or gets the default one |
+| `auth.key`, owner files, logs, `findings.db` | not copied | not copied |
+| MCP config, client settings, skills, usage blocks, git hooks | written, as any `cgh init` | not written: nothing outside `.cgh/` |
+| Entries the target already had | replaced by the source's | kept |
+
 ### `reset`
 
 Nuke the graph + FTS DBs, stop this repo's owner (owners of other repos are left alone), and re-index from scratch. Useful after schema migrations or when the graph gets into a weird state.
@@ -158,6 +172,39 @@ cgh index --method {auto,git_ls_files,os_walk,find,git_diff,incremental}
 - `find`: GNU `find -type f`, fast on big repos
 - `git_diff`: only files changed since the last scan
 - `incremental`: only files whose git blob SHA drifted
+
+### `index --from`
+
+Start from the graph and the symbol index of another checkout of the same
+repository, then reindex only the files that differ:
+
+```bash
+cgh index --from ~/code/myrepo    # in the new worktree
+```
+
+`.cgh/` is prepared as `cgh init` does it, and nothing is written outside it.
+The directory seeded is the current one, or `--root`: never a parent that has an
+index. The source is only read, and none of its files changes. The table under
+"Seeding a new checkout with `--from`" says what is copied.
+
+- It stops with exit code 1, and creates nothing, when the source has no
+  `.cgh/`, is the same checkout, or has a running owner or index, or when an
+  index is running here. An owner running here is stopped.
+- When the source cannot be used, the command says why and runs a normal index:
+  no finished index, another version of the graph, a damaged file, a source
+  written to during the copy. On Windows, a SQLite file of the source that still
+  has a `-wal` file is one of these cases.
+- A copy that fails leaves the store as it was. If the command is killed, the
+  next index removes what it left, and rebuilds the graph if it has to.
+- A file is parsed again when its content differs between the two checkouts,
+  committed or not.
+- The findings of plugin scanners are not copied, and a file that did not change
+  is not scanned. A plain `cgh index` afterwards reads each file whose date is
+  not the source's, all of them in a new worktree, and scans it.
+- With DuckDB, no query returns the files that the target does not have, but
+  `graph.duckdb` can still contain their names until a `cgh reset`.
+
+`--method` can only be `auto` or `incremental` with this option.
 
 ### `stats --live`
 
@@ -250,13 +297,14 @@ Build or rebuild the full code graph. Discovers files via `git ls-files` (falls 
 A CLI index builds the graph and search index only: plugin scanners that call an LLM per file are skipped, so the command never waits on a model. A running owner still runs them on the files it indexes.
 
 ```
-cgh index [--verbose | -v] [--root DIR]
+cgh index [--verbose | -v] [--root DIR] [--from CHECKOUT]
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--verbose`, `-v` | Show per-file parsing details |
 | `--root DIR` | Directory to index. If it has no index and a directory above it has one, the command stops with exit code 2 and writes nothing. Without the option, or with `--root .`, the nearest index above the current directory is refreshed |
+| `--from CHECKOUT` | Start from the graph and symbol index of another checkout, see [`index --from`](#index---from) |
 
 **Example:**
 

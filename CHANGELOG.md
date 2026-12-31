@@ -120,6 +120,14 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   and date. With `scope="all"`, notes of other repos are dated too (#683).
 
 ### Added
+- **`cgh index --from <checkout>` starts a checkout with the index of another
+  one, and nothing else.** `cgh init --from` also copies the notes, the call
+  log, memory, plans, fetched pages and settings, and sets up the agents. The new
+  option brings the graph and the symbols, reindexes the files that differ, and
+  writes only in `.cgh/`. What the checkout already had stays, and the source is
+  not changed. On 1,500 invented files it takes 0.9 s instead of 4.2 s, and 1.4 s
+  instead of 14.8 s with SQLite. See "index --from" in docs/CLI_REFERENCE.md
+  (#652).
 - **`cgh setup refresh` updates the texts cgh installed in a repo, and nothing
   else.** The rules, skills and blocks of `AGENTS.md`, `GEMINI.md` and
   `CLAUDE.md` stayed as they were after an upgrade, and could name tools that no

@@ -79,13 +79,15 @@ def test_transcript_adds_the_routing_calls_to_the_bill(tmp_path):
     assert row["mcp"] == {"cgh": "connected"}
 
 
-def test_only_the_cgh_arm_gets_the_server_and_no_arm_gets_user_settings():
+def test_only_the_cgh_arm_gets_the_server_and_no_arm_gets_user_settings(tmp_path):
     for arm in at.ARMS:
-        cmd = at.claude_command("claude", arm, "s1", "opus", 3.0)
+        cmd = at.claude_command("claude", arm, "s1", "opus", 3.0, "servers")
         assert cmd[cmd.index("--setting-sources") + 1] == "project,local"
         assert "--strict-mcp-config" in cmd
         assert ("mcp__cgh" in cmd[-1]) == (arm == "cgh")
-        assert (cmd[cmd.index("--mcp-config") + 1] == ".mcp.json") == (arm == "cgh")
+        assert cmd[cmd.index("--mcp-config") + 1] == "servers"
+    none = at._prepare("control", tmp_path, tmp_path, {})
+    assert json.loads(none) == {"mcpServers": {}}
 
 
 def test_nothing_runs_without_yes(monkeypatch, capsys, tmp_path):
@@ -114,3 +116,42 @@ def test_a_work_folder_under_personal_rules_stops_before_any_session(
     monkeypatch.setattr(at, "_checkout", lambda *a: pytest.fail("went on"))
     assert at.main(["--work", str(tmp_path / "w"), "--yes"]) == 1
     assert "would reach every session" in capsys.readouterr().out
+
+
+def test_a_stop_keeps_the_paid_sessions_and_only_the_same_series_resumes(
+    monkeypatch, capsys, tmp_path
+):
+    from bench import arm_guard
+
+    work = tmp_path / "w"
+    monkeypatch.setattr(at, "personal_rules_above", lambda _w: [])
+    monkeypatch.setattr(at.shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(at, "_checkout", lambda *_a: tmp_path)
+    monkeypatch.setattr(at, "grade", lambda *_a: (1, 1))
+
+    def session(name, *_a):
+        if name == "s1_cgh_1":
+            arm_guard.stop(work, name, "no server", 0.5)
+        return {"usd": 0.1, "seconds": 1, "answer": ""}
+
+    monkeypatch.setattr(at, "_session", session)
+    args = ["--work", str(work), "--tasks", "s1", "--yes"]
+    assert at.main(args) == 1
+    said = capsys.readouterr().out
+    assert "$0.50" in said and "spent $0.80" in said
+    row = json.loads((work / "s1_control_1.json").read_text(encoding="utf-8"))
+    assert row["knowledge_semantic"] == "off"
+    assert not (work / "s1_cgh_1.json").exists()
+
+    monkeypatch.setattr(arm_guard, "model_available", lambda: True)
+    assert at.main([*args, "--semantic", "on"]) == 1
+    assert "knowledge_semantic" in capsys.readouterr().out
+    monkeypatch.setattr(arm_guard, "checkout_version", lambda: "0+other")
+    assert at.main(args) == 1
+    assert "cgh_version" in capsys.readouterr().out
+
+
+def test_the_setting_reaches_the_server():
+    text = '{"mcpServers": {"cgh": {"command": "x", "env": {"A": "1"}}}}'
+    server = json.loads(at.server_config(text, "on"))["mcpServers"]["cgh"]
+    assert server["env"] == {"A": "1", "CGH_KNOWLEDGE_SEMANTIC": "on"}

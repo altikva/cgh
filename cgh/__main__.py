@@ -445,6 +445,16 @@ def _register_setup_and_serve(sub) -> None:
             "index. They read ~/.claude, not the repository."
         ),
     )
+    p.add_argument(
+        "--from",
+        dest="from_",
+        default="",
+        metavar="CHECKOUT",
+        help="Start from the graph and symbol index of another checkout of this "
+        "repo (its owner must be stopped), then reindex only the files that "
+        "differ. Its notes, calls, memory, plans, fetched pages and settings "
+        "are not copied, and nothing is written outside .cgh/.",
+    )
 
     # --- watch ---
     p = sub.add_parser("watch", help="Index then watch for file changes")
@@ -1111,8 +1121,11 @@ def main() -> None:
         from cgh.core.config import find_cgh_root, find_rules_root
 
         find = find_rules_root if args.cmd == "check" else find_cgh_root
-        discovered = find(args.root)
         asked = Path(args.root).resolve()
+        # `index --from` fills the directory it is given, as init does: a
+        # worktree kept inside its repository would reach the index of that one.
+        seeds = args.cmd == "index" and args.from_
+        discovered = asked if seeds else find(args.root)
         if args.cmd in core_commands and not args.cmd.startswith("_"):
             _stop_without_index(args, asked, discovered)
         if discovered is not None and discovered != asked:

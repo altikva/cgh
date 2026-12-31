@@ -73,6 +73,23 @@ def cmd_index(args: argparse.Namespace) -> None:
     console.print(LOGO)
     console.print(f"[dim]Repository:[/dim] [bold]{root}[/bold]\n")
 
+    method = getattr(args, "method", "auto")
+    seeded = False
+    if seed_from := getattr(args, "from_", ""):
+        from cgh.cli.commands_init import _seed_from_checkout
+
+        if method not in ("auto", "incremental"):
+            console.print("  [red]--from[/red] cannot be used with that --method.")
+            raise SystemExit(2)
+        root, source = (os.path.realpath(p) for p in (root, seed_from))
+        seeded = _seed_from_checkout(Path(root), Path(source), graph_only=True)
+        if seeded:
+            method = "incremental"
+            console.print(
+                "  [dim]Its notes, calls, memory, plans, fetched pages and "
+                "settings were not copied.[/dim]"
+            )
+
     # Owner-aware routing: when an owner is alive it holds the graph DB write
     # lock for its entire lifetime, so a direct index_repo() call would race the
     # lock and fail. Route through the owner's incremental_reindex MCP tool
@@ -162,8 +179,10 @@ def cmd_index(args: argparse.Namespace) -> None:
                 root,
                 on_file=on_file,
                 on_discovery=on_discovery,
-                method=getattr(args, "method", "auto"),
+                method=method,
             )
+            if seeded:
+                _finish_seed(root, stats)
         except RuntimeError as exc:
             from cgh.state.index_lock import IndexBusy
 
@@ -194,6 +213,32 @@ def cmd_index(args: argparse.Namespace) -> None:
     _print_index_summary(stats)
     if not getattr(args, "no_claude_state", False):
         _scan_claude_state(root)
+
+
+def _finish_seed(root: str, stats: dict) -> None:
+    """What the incremental pass leaves to do on a store copied from another
+    checkout. Adds what it did to ``stats``."""
+    from cgh.core.db import _backend, get_connection
+    from cgh.indexer import _index_extra_dirs, index_repo
+    from cgh.state.activity import log
+    from cgh.state.index_lock import index_lock
+
+    with index_lock(root):
+        if stats.get("mode") == "fallback_full":
+            # A full pass does not look for the files that are gone.
+            again = index_repo(root, method="incremental")
+            stats["deleted_count"] = again.get("deleted_count", 0)
+        # An incremental pass removes the files of the declared extra_dirs, which
+        # git does not list: without this they would miss until a full index.
+        extra = {"indexed": 0, "skipped": 0, "errors": 0}
+        _index_extra_dirs(Path(root), extra, log)
+        stats["reindexed_count"] = stats.get("reindexed_count", 0) + extra["indexed"]
+        stats["errors"] = stats.get("errors", 0) + extra["errors"]
+        if _backend(root) == "sqlite":
+            # The names of the files just removed stay in free pages otherwise.
+            raw = get_connection(root).raw
+            raw.commit()
+            raw.execute("VACUUM")
 
 
 def _scan_claude_state(root: str) -> None:

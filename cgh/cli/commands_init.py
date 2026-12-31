@@ -1164,8 +1164,9 @@ def _run_init(root: Path, args: argparse.Namespace, run: InitRun) -> None:
     _print_init_summary()
 
 
-def _seed_from_checkout(root: Path, from_root: Path) -> bool:
+def _seed_from_checkout(root: Path, from_root: Path, graph_only: bool = False) -> bool:
     """Copy another checkout's store into ``root`` and rewrite it to this root.
+    With ``graph_only``, bring its graph and symbol index and nothing else.
 
     Both owners must be down. The source graph is an embedded DB whose writer
     holds an exclusive lock for the lifetime of its connection, so a running
@@ -1182,7 +1183,7 @@ def _seed_from_checkout(root: Path, from_root: Path) -> bool:
         read_owner_pid,
         stop_owner,
     )
-    from cgh.state.relocate import RelocateError, relocate_store
+    from cgh.state.relocate import RelocateError, relocate_store, seed_graph
 
     if not (state_dir_for(from_root)).is_dir():
         console.print(f"  [red]--from:[/red] no .cgh store under {from_root}")
@@ -1226,6 +1227,17 @@ def _seed_from_checkout(root: Path, from_root: Path) -> bool:
             "  [dim]Wait for it to finish ([/dim]cgh tail -f[dim]) and re-run.[/dim]"
         )
         raise SystemExit(1)
+    if graph_only:
+        if busy := holder(from_root):
+            console.print(
+                f"  [red]--from:[/red] an index of the source is running "
+                f"(pid {busy['pid']}).\n"
+                "  [dim]Wait for it to finish and re-run.[/dim]"
+            )
+            raise SystemExit(1)
+        from cgh.core.config import init_project
+
+        init_project(root)
 
     from cgh.state.scan_meta import (
         GRAPH_FORMAT,
@@ -1234,7 +1246,7 @@ def _seed_from_checkout(root: Path, from_root: Path) -> bool:
     )
 
     source_format = recorded_graph_format(read_meta(from_root))
-    if source_format is not None and source_format < GRAPH_FORMAT:
+    if not graph_only and source_format is not None and source_format < GRAPH_FORMAT:
         # The copy keeps the source's knowledge and call log, but its graph
         # gets the one-time full re-parse right after, which takes longer than
         # a fresh index. Reindexing the source once makes every later seed cheap.
@@ -1247,7 +1259,7 @@ def _seed_from_checkout(root: Path, from_root: Path) -> bool:
 
     with phase_status("[bold cyan]Seeding the index from the source checkout..."):
         try:
-            result = relocate_store(from_root, root)
+            result = (seed_graph if graph_only else relocate_store)(from_root, root)
         except RelocateError as exc:
             console.print(f"  [yellow]--from:[/yellow] {exc}, running a normal index")
             return False

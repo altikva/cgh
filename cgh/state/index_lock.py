@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import threading
 from collections.abc import Generator
 from pathlib import Path
@@ -24,6 +25,8 @@ from pathlib import Path
 from cgh.core.config import state_dir_for
 
 _LOCK_FILE = "index.lock"
+# Where `cgh index --from` builds its copy, with this lock held.
+SEED_DIR = "seed.tmp"
 
 # Per resolved repo root: a reentrant lock that keeps a second thread of this
 # process out, and how deep the owning thread is nested (the file is taken on
@@ -91,6 +94,17 @@ def _acquire_file(root: Path) -> None:
     raise IndexBusy(running["pid"] if running else -1)
 
 
+def drop_seed_leftovers(repo_root: str | Path) -> None:
+    """Remove the copy a killed `cgh index --from` left. A link of that name
+    goes, never what it points to."""
+    path = state_dir_for(repo_root) / SEED_DIR
+    with contextlib.suppress(OSError):
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.exists():
+            shutil.rmtree(path, ignore_errors=True)
+
+
 def _release_file(root: Path) -> None:
     path = _lock_path(root)
     try:
@@ -118,6 +132,9 @@ def index_lock(repo_root: str | Path) -> Generator[None]:
         try:
             if depth == 0:
                 _acquire_file(Path(key))
+                # Only here: a pass nested in the one that copies must not take
+                # its copy for a leftover.
+                drop_seed_leftovers(key)
             try:
                 yield
             finally:

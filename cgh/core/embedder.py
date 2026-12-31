@@ -23,10 +23,11 @@ import re
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
 from typing import IO, Protocol
 
 import numpy as np
+
+from cgh.core import meaning_model
 
 _DEFAULT_DIM = 512
 _TOKEN = re.compile(r"[A-Za-z0-9]+")
@@ -117,13 +118,6 @@ class NeuralEmbedder:
         return mat / np.where(norms == 0, 1.0, norms)
 
 
-MULTILINGUAL_MODEL = "ibm-granite/granite-embedding-107m-multilingual"
-# The one the threshold was measured on; docs/MEMORY.md downloads it.
-MULTILINGUAL_REVISION = "d6cffd338414d6a1c1f5decfad5fec62eebc90d5"
-_MULTILINGUAL_FILES = ("model.onnx", "tokenizer.json")
-_MULTILINGUAL_FOLDER = "models--ibm-granite--granite-embedding-107m-multilingual"
-
-
 class MultilingualEmbedder:
     """The multilingual model, for texts in several languages. It runs in a
     process of its own (cgh/core/meaning_worker.py) that ends when it is no
@@ -133,14 +127,16 @@ class MultilingualEmbedder:
     mode = "multilingual"
 
     def __init__(self) -> None:
-        folder = cached_multilingual_model()
+        folder = meaning_model.cached_multilingual_model()
         if folder is None:
-            raise EmbedderUnavailable(f"{MULTILINGUAL_MODEL} is not cached")
+            raise EmbedderUnavailable(
+                f"{meaning_model.MULTILINGUAL_MODEL} is not cached"
+            )
         self._folder = folder
         self._process: subprocess.Popen[bytes] | None = None
         self._errors: IO[bytes] | None = None
         # The revision is part of the name: vectors of two do not compare.
-        self.model = f"{MULTILINGUAL_MODEL}@{folder.name}"
+        self.model = f"{meaning_model.MULTILINGUAL_MODEL}@{folder.name}"
         self._start()
 
     def _start(self) -> None:
@@ -213,30 +209,6 @@ class MultilingualEmbedder:
                 pipe.close()
             except OSError:  # a request it never read
                 pass
-
-
-def multilingual_model_dir() -> Path:
-    """Where the model is looked for: FASTEMBED_CACHE_PATH, else ~/.cgh/models.
-    The Hugging Face layout, so its own download command fills it."""
-    from cgh.core import config
-
-    chosen = os.getenv("FASTEMBED_CACHE_PATH")
-    return Path(chosen).expanduser() if chosen else config.GLOBAL_DIR / "models"
-
-
-def cached_multilingual_model() -> Path | None:
-    """The folder of the multilingual model already on this machine, or None.
-    Only looks at files: nothing is imported, created or downloaded."""
-    try:
-        for folder in sorted(multilingual_model_dir().iterdir()):
-            if folder.name.lower() != _MULTILINGUAL_FOLDER:
-                continue
-            for snapshot in sorted((folder / "snapshots").iterdir()):
-                if all((snapshot / name).is_file() for name in _MULTILINGUAL_FILES):
-                    return snapshot
-    except OSError:
-        return None
-    return None
 
 
 class EmbedderUnavailable(RuntimeError):

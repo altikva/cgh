@@ -36,6 +36,12 @@ def _no_inherited_call_origin(monkeypatch):
     monkeypatch.delenv("CGH_ANSWER_FORMAT", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _notes_searched_by_words(monkeypatch):
+    """A machine that holds the model would add notes close in meaning."""
+    monkeypatch.setenv("CGH_KNOWLEDGE_SEMANTIC", "off")
+
+
 @pytest.fixture
 def sample_python(tmp_path: Path) -> Path:
     """Create a sample Python file for parser tests."""

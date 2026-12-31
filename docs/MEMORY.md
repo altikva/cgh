@@ -35,15 +35,16 @@ that connects:
 
 `knowledge_search` matches words. It can also add the notes closest in meaning,
 so a question worded otherwise than the note, or asked in another language,
-still finds it. This is **off by default**: the model takes about 750 MB of
-memory while notes are searched, and 1.1 GB for a moment when it loads.
+still finds it. It is on **once its model is on the machine**, which cgh never
+does by itself: the model takes about 750 MB of memory while notes are searched,
+and 1.1 GB for a moment when it loads.
 
-To turn it on:
+To install it:
 
 1. Install the `neural` extra: `pip install 'cgh[neural]'`.
 2. Put the model in `~/.cgh/models`, once (about 440 MB). It is
    [granite-embedding-107m-multilingual](https://huggingface.co/ibm-granite/granite-embedding-107m-multilingual)
-   from IBM, under Apache 2.0. cgh never downloads it by itself:
+   from IBM, under Apache 2.0:
 
    ```bash
    hf download ibm-granite/granite-embedding-107m-multilingual model.onnx tokenizer.json \
@@ -56,8 +57,12 @@ To turn it on:
    On a machine without network access, copy that folder from another one. To
    keep it elsewhere, set `FASTEMBED_CACHE_PATH` for the server and use the same
    path in the command.
-3. Give the server `CGH_KNOWLEDGE_SEMANTIC=on`, or your own similarity threshold
-   between 0 and 1. `on` means 0.64.
+3. Restart the server.
+
+To search by words only, give the server `CGH_KNOWLEDGE_SEMANTIC=off`. The same
+variable takes your own similarity threshold, between 0 and 1. The default is
+0.64, which `on` means too. With `on` or a threshold, the log says when the model
+is missing.
 
 Without a cached model, the answers are exactly those of the word search. Your
 notes and questions never leave the machine.

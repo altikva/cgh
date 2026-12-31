@@ -28,6 +28,7 @@ import pytest
 import cgh
 import cgh.server as _srv
 from cgh.core import embedder as core_embedder
+from cgh.core import meaning_model
 from cgh.server.tools_knowledge import register
 from cgh.state import knowledge_vectors as kv
 from cgh.state.call_log import (
@@ -159,18 +160,8 @@ def _vectors(root) -> dict[int, tuple]:
 # -- off: today's answers -----------------------------------------------------
 
 
-def test_off_by_default_even_with_the_model(store, model, monkeypatch):
-    monkeypatch.delenv(kv.ENV_VAR)
-    _seed(store)
-    assert kv.meaning_for(ASKED, repo_root=store) is None
-    assert _search(store) == []
-    assert model.seen == []
-    assert not _has_table(store)
-
-
 @pytest.mark.parametrize("value", ["off", "no", "0", "1.5", "true"])
 def test_the_variable_turns_it_off(store, model, monkeypatch, value):
-    monkeypatch.setattr(kv, "DEFAULT_THRESHOLD", 0.5)
     monkeypatch.setenv(kv.ENV_VAR, value)
     _seed(store)
     assert kv.meaning_for(ASKED, repo_root=store) is None
@@ -184,10 +175,10 @@ def test_on_takes_the_measured_threshold(store, model, monkeypatch):
     assert _ids(_search(store)) == [ids["lock"]]
 
 
-def test_one_default_value_turns_it_on(store, model, monkeypatch):
+def test_on_by_default_with_the_model(store, model, monkeypatch):
     monkeypatch.delenv(kv.ENV_VAR)
-    monkeypatch.setattr(kv, "DEFAULT_THRESHOLD", 0.5)
     ids = _seed(store)
+    assert kv.threshold() == kv.MEASURED_THRESHOLD
     assert _ids(_search(store)) == [ids["lock"]]
 
 
@@ -562,11 +553,11 @@ def _cached_model(store, *files: str) -> Path:
 
 
 def test_a_cached_model_is_recognised(store):
-    assert core_embedder.cached_multilingual_model() is None
+    assert meaning_model.cached_multilingual_model() is None
     folder = _cached_model(store, "model.onnx")
-    assert core_embedder.cached_multilingual_model() is None  # half a download
+    assert meaning_model.cached_multilingual_model() is None  # half a download
     _cached_model(store, "tokenizer.json")
-    assert core_embedder.cached_multilingual_model() == folder
+    assert meaning_model.cached_multilingual_model() == folder
 
 
 def test_a_missing_model_is_said_once(store, monkeypatch, caplog):
@@ -579,21 +570,28 @@ def test_a_missing_model_is_said_once(store, monkeypatch, caplog):
     ]
 
 
+def test_a_missing_model_is_not_said_when_nobody_asked(store, caplog):
+    _seed(store)
+    assert kv.meaning_for(ASKED, repo_root=store) is None
+    assert not [r for r in caplog.records if kv.ENV_VAR in r.message]
+
+
 def test_the_model_folder_is_the_users_not_the_temporary_one(store, monkeypatch):
     monkeypatch.delenv("FASTEMBED_CACHE_PATH")
-    assert core_embedder.multilingual_model_dir() == store / "home/.cgh/models"
+    assert meaning_model.multilingual_model_dir() == store / "home/.cgh/models"
     monkeypatch.setenv("FASTEMBED_CACHE_PATH", str(store / "mine"))
-    assert core_embedder.multilingual_model_dir() == store / "mine"
+    assert meaning_model.multilingual_model_dir() == store / "mine"
 
 
 def test_off_does_not_look_at_the_model_folder(store, monkeypatch):
     _seed(store)
+    monkeypatch.setenv(kv.ENV_VAR, "off")
     before = _tool()("owner lock")
 
     def _never():
         raise AssertionError("looked for the model")
 
-    monkeypatch.setattr(core_embedder, "multilingual_model_dir", _never)
+    monkeypatch.setattr(meaning_model, "multilingual_model_dir", _never)
     assert _tool()("owner lock") == before
 
 
@@ -680,7 +678,7 @@ def test_a_model_process_that_ended_is_started_again(worker):
 
 def test_a_failed_restart_is_tried_again(worker):
     embedder = worker()
-    model = core_embedder.cached_multilingual_model() / "model.onnx"
+    model = meaning_model.cached_multilingual_model() / "model.onnx"
     content = model.read_bytes()
     model.write_bytes(b"")
     embedder._process.kill()
@@ -695,7 +693,7 @@ def test_a_failed_restart_is_tried_again(worker):
 def test_the_documented_download_is_the_measured_revision():
     page = Path(__file__).parents[2] / "docs" / "MEMORY.md"
     text = page.read_text(encoding="utf-8")
-    assert f"--revision {core_embedder.MULTILINGUAL_REVISION} " in text
+    assert f"--revision {meaning_model.MULTILINGUAL_REVISION} " in text
 
 
 def test_a_text_that_breaks_the_model_raises(worker):
@@ -707,7 +705,7 @@ def test_a_text_that_breaks_the_model_raises(worker):
 
 def test_a_model_that_cannot_load_raises(store, worker):
     _cached_model(store)
-    (core_embedder.cached_multilingual_model() / "model.onnx").write_bytes(b"")
+    (meaning_model.cached_multilingual_model() / "model.onnx").write_bytes(b"")
     with pytest.raises(EOFError, match="ValueError: corrupted model"):
         worker()
 
@@ -717,7 +715,7 @@ def test_the_model_process_ends_when_idle_or_abandoned(worker, monkeypatch):
         "import sys; from pathlib import Path; from cgh.core import meaning_worker as w;"
         "w.serve(Path(sys.argv[1]), sys.stdin.buffer, sys.stdout.buffer, 0.3)"
     )
-    folder = str(core_embedder.cached_multilingual_model())
+    folder = str(meaning_model.cached_multilingual_model())
     pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE}
     with subprocess.Popen([sys.executable, "-c", code, folder], **pipes) as idle:
         assert idle.wait(30) == 0  # its input is still open

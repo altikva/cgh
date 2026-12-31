@@ -36,7 +36,7 @@ from knowledge_eval_filler import filler
 from knowledge_eval_fresh import OFF_TOPIC, QUESTIONS
 from knowledge_eval_set import CHOOSE, JUDGE, NOTES, half
 
-from cgh.core.embedder import (
+from cgh.core.meaning_model import (
     MULTILINGUAL_MODEL,
     MULTILINGUAL_REVISION,
     cached_multilingual_model,

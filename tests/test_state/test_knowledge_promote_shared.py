@@ -252,7 +252,7 @@ def test_cli_promote_to_named_namespace_with_tags(home, capsys):
     repo = _repo(home)
     knowledge_record("keep", "b", kind="decision", tags="infra", repo_root=repo)
     knowledge_record("drop", "c", kind="decision", tags="ui", repo_root=repo)
-    cmd_knowledge(_promote_args(repo, to="akonteo", tags="infra"))
+    cmd_knowledge(_promote_args(repo, to="team-notes", tags="infra"))
     out = json.loads(capsys.readouterr().out)
-    assert out["to_namespace"] == "akonteo" and out["promoted"] == 1
-    assert _titles("akonteo") == ["keep"]
+    assert out["to_namespace"] == "team-notes" and out["promoted"] == 1
+    assert _titles("team-notes") == ["keep"]

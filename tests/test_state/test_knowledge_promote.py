@@ -77,7 +77,7 @@ def test_promote_preserves_origin_ts_and_provenance(tmp_path):
 
     promote_knowledge(
         src, dst, source_branch="feature/z", source_commit="abc123",
-        source_pr="ondonne-api#42", source_session="sess-1",
+        source_pr="shop-api#42", source_session="sess-1",
     )  # fmt: skip
     row = (
         _get_conn(dst)
@@ -88,7 +88,7 @@ def test_promote_preserves_origin_ts_and_provenance(tmp_path):
         .fetchone()
     )
     assert row[0] == "feature/z"
-    assert row[2] == "ondonne-api#42"
+    assert row[2] == "shop-api#42"
     assert row[4] == pytest.approx(origin_ts)  # origin ts preserved
     assert row[5] is not None and row[5] >= origin_ts  # promoted_at is set, later
 
@@ -273,7 +273,7 @@ def test_provenance_columns_and_read_side(tmp_path):
     src = _store(tmp_path, "wt")
     dst = _store(tmp_path, "main")
     sid = knowledge_record("Cache key", "include tenant", kind="gotcha", repo_root=src)
-    promote_knowledge(src, dst, source_branch="f/c", source_pr="ondonne-api#7")
+    promote_knowledge(src, dst, source_branch="f/c", source_pr="shop-api#7")
 
     from cgh.state.call_log import knowledge_search
 
@@ -283,7 +283,7 @@ def test_provenance_columns_and_read_side(tmp_path):
     ):
         prov = entry["provenance"]
         assert prov["source_branch"] == "f/c"
-        assert prov["source_pr"] == "ondonne-api#7"
+        assert prov["source_pr"] == "shop-api#7"
         assert prov["source_worktree"] == str(src.resolve())
         assert prov["origin_id"] == sid
         assert prov["promoted_at"] > 0

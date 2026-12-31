@@ -54,7 +54,7 @@ def _repo(tmp_path: Path, name: str = "repo") -> Path:
 
 def test_is_shared_namespace_classifies_names():
     assert is_shared_namespace("org-platform")
-    assert is_shared_namespace("akonteo")
+    assert is_shared_namespace("team-notes")
     assert not is_shared_namespace("repo")
     assert not is_shared_namespace("branch")
     assert not is_shared_namespace("ticket:media#412")
@@ -75,7 +75,7 @@ def test_shared_namespace_routes_to_shared_store(home):
         kind="decision",
         repo_root=root,
         namespace="org-platform",
-        origin_repo="media-service",
+        origin_repo="images-service",
         author="media-manager",
     )
     # Nothing landed in the repo store.
@@ -87,7 +87,7 @@ def test_shared_namespace_routes_to_shared_store(home):
     hits = knowledge_search_ro(sp, "handlers", with_provenance=True)
     assert len(hits) == 1
     assert hits[0]["title"] == "fleet convention"
-    assert hits[0]["origin_repo"] == "media-service"
+    assert hits[0]["origin_repo"] == "images-service"
     assert hits[0]["namespace"] == "org-platform"
     assert hits[0]["origin_id"] is None  # a native entry has no promotion origin
 
@@ -106,11 +106,11 @@ def test_ticket_namespace_stays_in_the_repo_store(home):
 
 def test_shared_store_created_on_first_write_only(home):
     # No write yet: the store is absent and reads as empty, silently.
-    assert not shared_store_path("akonteo").exists()
-    assert knowledge_search_ro(shared_store_path("akonteo"), "anything") == []
+    assert not shared_store_path("team-notes").exists()
+    assert knowledge_search_ro(shared_store_path("team-notes"), "anything") == []
     root = _repo(home)
-    knowledge_record("x", "y", kind="note", repo_root=root, namespace="akonteo")
-    assert shared_store_path("akonteo").exists()
+    knowledge_record("x", "y", kind="note", repo_root=root, namespace="team-notes")
+    assert shared_store_path("team-notes").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -191,13 +191,14 @@ def test_resolution_is_global_union_project(home):
     )
     proj = _repo(home)
     (proj / ".cgh" / "config.toml").write_text(
-        '[cgh]\nknowledge_namespaces = ["akonteo", "org-platform"]\n', encoding="utf-8"
+        '[cgh]\nknowledge_namespaces = ["team-notes", "org-platform"]\n',
+        encoding="utf-8",
     )
     from cgh.core.config import load_config
 
     cfg = load_config(proj)
     # Global first, project appended, de-duplicated, order preserved.
-    assert cfg.resolved_knowledge_namespaces() == ["org-platform", "akonteo"]
+    assert cfg.resolved_knowledge_namespaces() == ["org-platform", "team-notes"]
 
 
 def test_unsubscribe_via_empty_global(home):
@@ -219,7 +220,7 @@ def test_unsubscribe_via_empty_global(home):
 
 def test_valid_shared_namespace_allowlist():
     assert valid_shared_namespace("org-platform")
-    assert valid_shared_namespace("akonteo")
+    assert valid_shared_namespace("team-notes")
     assert valid_shared_namespace("team.1_x")
     # Traversal and separators are rejected.
     assert not valid_shared_namespace("../../etc")

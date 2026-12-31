@@ -36,10 +36,10 @@ class TestFindingsStoredAsIs:
             tmp_path,
             "/r/a.py",
             "pii",
-            [ScanFinding(key="pii.email", value="joy@altikva.com", severity="warn")],
+            [ScanFinding(key="pii.email", value="dev@example.com", severity="warn")],
         )
         rows = store.query_findings(tmp_path, key_prefix="pii.")
-        assert rows[0]["value"] == "joy@altikva.com"
+        assert rows[0]["value"] == "dev@example.com"
         assert not (tmp_path / ".cgh" / "pseudo.key").exists()
 
     def test_existing_pseudonyms_are_left_alone(self, tmp_path):

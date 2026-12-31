@@ -15,16 +15,16 @@ from cgh.core.config import _claude_project_slug_from_abs
 
 def test_posix_path():
     assert (
-        _claude_project_slug_from_abs("/Users/joy/IdeaProjects/cgh")
-        == "-Users-joy-IdeaProjects-cgh"
+        _claude_project_slug_from_abs("/Users/dev/projects/cgh")
+        == "-Users-dev-projects-cgh"
     )
 
 
 def test_windows_path_matches_real_claude_dir():
-    # Claude Code names the project dir of C:\Users\dev\IdeaProjects\example
-    # ~/.claude/projects/C--Users-dev-IdeaProjects-example
-    win = "C:\\Users\\dev\\IdeaProjects\\example"
-    assert _claude_project_slug_from_abs(win) == "C--Users-dev-IdeaProjects-example"
+    # Claude Code names the project dir of C:\Users\dev\projects\example
+    # ~/.claude/projects/C--Users-dev-projects-example
+    win = "C:\\Users\\dev\\projects\\example"
+    assert _claude_project_slug_from_abs(win) == "C--Users-dev-projects-example"
 
 
 def test_windows_drive_colon_and_backslashes_both_become_dash():

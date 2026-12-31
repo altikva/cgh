@@ -37,11 +37,11 @@ def _keys(text: str) -> dict[str, object]:
 
 class TestPatterns:
     def test_email(self):
-        found = _keys("contact: joy.ndjama@altikva.com et sales@ex.co\n")
+        found = _keys("contact: jane.doe@example.com et sales@ex.co\n")
         assert found["pii.email"].value == "2"
         assert found["pii.email"].line == 1
         # The value never contains the matched address.
-        assert "altikva" not in found["pii.email"].value
+        assert "example" not in found["pii.email"].value
 
     def test_phone_international(self):
         assert "pii.phone" in _keys("call +33 6 12 34 56 78 today")
@@ -169,10 +169,10 @@ class TestPatterns:
         assert _scan("def add(a, b):\n    return a + b\n") == []
 
     def test_disable_keys(self):
-        found = _keys("joy@altikva.com")
+        found = _keys("dev@example.com")
         assert "pii.email" in found
         assert "pii.email" not in {
-            f.key for f in _scan("joy@altikva.com", disabled={"pii.email"})
+            f.key for f in _scan("dev@example.com", disabled={"pii.email"})
         }
 
 
@@ -200,7 +200,7 @@ class TestEndToEnd:
         subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
         (tmp_path / "clean.py").write_text("def ok():\n    return 1\n")
         (tmp_path / "leaky.py").write_text(
-            "SUPPORT = 'joy@altikva.com'\nKEY = 'AKIAIOSFODNN7EXAMPLE'\n"
+            "SUPPORT = 'dev@example.com'\nKEY = 'AKIAIOSFODNN7EXAMPLE'\n"
         )
 
         from cgh.core.db import reset_connection
@@ -237,7 +237,7 @@ class TestEndToEnd:
 
 class TestSecretsOnly:
     def test_pii_false_keeps_only_secrets(self):
-        text = "joy@altikva.com\nKEY = 'AKIAIOSFODNN7EXAMPLE'\n"
+        text = "dev@example.com\nKEY = 'AKIAIOSFODNN7EXAMPLE'\n"
         keys = {f.key for f in RegexPiiScanner(pii=False).scan(Path("x"), text, None)}
         assert keys == {"secret.aws_key"}
 
@@ -277,19 +277,19 @@ class TestRegistration:
             "_iter_entry_points",
             lambda: [SimpleNamespace(name="pii", load=lambda: cgh_pii)],
         )
-        found = sdk.scan_text("mail joy@altikva.com", scanners=["pii"])
+        found = sdk.scan_text("mail dev@example.com", scanners=["pii"])
         assert [f.key for f in found] == ["pii.email"]
 
     def test_scan_on_index_is_secrets_only_by_default(self, tmp_path):
         self._register(tmp_path, {"scan_on_index": True})
         (_, scanner), *_ = plugins._registries.scanners
-        found = {f.key for f in scanner.scan(Path("x"), "joy@altikva.com\n", None)}
+        found = {f.key for f in scanner.scan(Path("x"), "dev@example.com\n", None)}
         assert found == set()
 
     def test_scan_on_index_with_pii(self, tmp_path):
         self._register(tmp_path, {"scan_on_index": True, "pii": True})
         (_, scanner), *_ = plugins._registries.scanners
-        found = {f.key for f in scanner.scan(Path("x"), "joy@altikva.com\n", None)}
+        found = {f.key for f in scanner.scan(Path("x"), "dev@example.com\n", None)}
         assert found == {"pii.email"}
 
 
@@ -311,7 +311,7 @@ class TestScanCommand:
 
     def _tree(self, tmp_path):
         (tmp_path / "ok.py").write_text("def f():\n    return 1\n")
-        (tmp_path / "contact.md").write_text("mail joy@altikva.com\n")
+        (tmp_path / "contact.md").write_text("mail dev@example.com\n")
         return tmp_path
 
     def test_clean_tree_exits_zero(self, tmp_path, capsys):
@@ -324,7 +324,7 @@ class TestScanCommand:
         assert self._run(["scan", str(root), "--pii"]) == 0
         out = capsys.readouterr().out
         assert "contact.md:1" in out and "pii.email" in out
-        assert "altikva" not in out.split("contact.md")[1]
+        assert "example.com" not in out.split("contact.md")[1]
 
     def test_block_secret_exits_one(self, tmp_path, capsys):
         root = self._tree(tmp_path)
@@ -361,6 +361,6 @@ class TestScanCommand:
 
     def test_redact_still_takes_one_file(self, tmp_path, capsys):
         f = tmp_path / "n.txt"
-        f.write_text("mail joy@altikva.com\n")
+        f.write_text("mail dev@example.com\n")
         assert self._run(["redact", str(f), "--only", "email"]) == 0
-        assert "joy@altikva.com" not in capsys.readouterr().out
+        assert "dev@example.com" not in capsys.readouterr().out

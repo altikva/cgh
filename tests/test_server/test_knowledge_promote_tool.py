@@ -83,6 +83,6 @@ def test_tool_explicit_namespace_and_entry_id(tools):
     t, _ = tools
     a = json.loads(t["knowledge_record"](title="a", body="x", kind="decision"))["id"]
     json.loads(t["knowledge_record"](title="b", body="y", kind="decision"))
-    out = json.loads(t["knowledge_promote"](entry_id=str(a), to="akonteo"))
-    assert out["promoted"] == 1 and out["target_namespace"] == "akonteo"
-    assert _shared_titles("akonteo") == ["a"]
+    out = json.loads(t["knowledge_promote"](entry_id=str(a), to="team-notes"))
+    assert out["promoted"] == 1 and out["target_namespace"] == "team-notes"
+    assert _shared_titles("team-notes") == ["a"]

@@ -57,7 +57,7 @@ def src(tmp_path):
                            tags="queue", repo_root=root)  # fmt: skip
     promoted = knowledge_record(
         "Promoted pattern", "the fix itself", kind="pattern", tags="x",
-        repo_root=root, source_pr="ondonne-api#2488", source_branch="fix/2488",
+        repo_root=root, source_pr="shop-api#2488", source_branch="fix/2488",
     )  # fmt: skip
     old_digest = knowledge_record(
         "Session digest a", "early session", kind="note",

@@ -103,7 +103,7 @@ class TestFanOutRecovers:
         conn = get_connection(repo)  # child owner's write conn, lock held
         conn.upsert_node("File", "path", str(repo / "a.py"), {"lang": "python"})
         with open_graphdb_ro(repo) as ro:
-            assert ro is None  # locked: exactly the landing-zone failure
+            assert ro is None  # locked: exactly the multi-repo folder failure
 
         reset_connection()  # the idle release
         with open_graphdb_ro(repo) as ro:

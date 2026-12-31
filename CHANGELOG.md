@@ -166,6 +166,9 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 - **A repository kept below a folder named `build`, `dist` or `venv` is
   indexed.** The full index looked at the whole path and found no file. A folder
   of `include_dirs` below such a name goes in too (#736).
+- **A folder that cannot be read no longer cuts an index short on Python 3.11 to
+  3.13.** A file that imports from it, or that it imports, is indexed, and a
+  folder of the settings below it is left as it was (#736).
 - **`cgh init --from` moves Terraform files at the root of the repository.** They
   kept the source's directory, so a file changed in the new checkout no longer
   found the variables of the others (#652).

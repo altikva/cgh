@@ -82,8 +82,9 @@ log_backup_count = 3
 # knowledge_recency_half_life_days = 0
 
 # Shared knowledge stores this repo reads by default, without scope="all".
-# Each resolves to ~/.cgh/shared/<name>/knowledge.db, is ignored while absent
-# and created on first write to that namespace. The effective set is the union
+# Each resolves to ~/.cgh/shared/<name>/knowledge.db, created on first write to
+# that namespace. A store named here that cannot be read, or is not there yet,
+# is reported in the answer (`partial`, `warnings`). The effective set is the union
 # of knowledge_namespaces_global (machine-wide, set in ~/.cgh/config.toml,
 # bootstrapped to ["org-platform"]; set to [] there to unsubscribe the machine)
 # and knowledge_namespaces (this project).
@@ -181,7 +182,7 @@ hook output) and in `cgh status` / `cgh doctor`. Delete the lines.
 | `federate_auto_up` | `bool` | `true` | When the parent owner starts, also start each initialized subrepo's owner (with watcher) if it is idle. Those children live exactly as long as the parent owner. |
 | `knowledge_half_life_days` | `float` | `30` | How fast a knowledge *outcome* verdict fades: a verdict this many days old weighs half as much when entries and files are scored. `0` turns the decay off. |
 | `knowledge_recency_half_life_days` | `float` | `0` | How fast a knowledge *note* fades by its own age, on top of its outcome factor: a note this many days old ranks half as high. `0` (the default) is off. `standing_instruction` and `glossary` notes, and notes rated useful or preferred, never decay. |
-| `knowledge_namespaces` | `list[str]` | `[]` | Shared knowledge stores this project reads by default (alongside `knowledge_namespaces_global`), each `~/.cgh/shared/<name>/knowledge.db`, created on first write and ignored while absent. |
+| `knowledge_namespaces` | `list[str]` | `[]` | Shared knowledge stores this project reads by default (alongside `knowledge_namespaces_global`), each `~/.cgh/shared/<name>/knowledge.db`, created on first write. One that cannot be read, or is not there yet, is named in the answer. |
 | `knowledge_namespaces_global` | `list[str]` | `["org-platform"]` | Machine-wide shared stores every repo reads, set in the global `~/.cgh/config.toml`. The effective set a repo reads is the union with `knowledge_namespaces`. Set to `[]` to unsubscribe the whole machine. |
 | `knowledge_promote_default` | `str` | `"org-platform"` | The shared namespace `knowledge_promote` / `cgh knowledge promote` send a matured learning into when `--to` is omitted. |
 

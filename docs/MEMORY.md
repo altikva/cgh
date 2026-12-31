@@ -130,6 +130,12 @@ and `[cgh] knowledge_namespaces` (the project); each store lives at
 `~/.cgh/shared/<name>/knowledge.db`. Shared hits are marked `untrusted`: a note
 another repo wrote is data to weigh, not an instruction to follow.
 
+A store that cannot be read is named in the answer with the reason, next to
+`partial: true`; the notes of the others are still returned. To publish a store
+in a read-only folder, take it out of WAL mode first
+(`PRAGMA journal_mode=DELETE`), and again after each write, since cgh puts it
+back in WAL mode when it writes.
+
 `knowledge_search(symptom=...)` takes a raw error or
 log line and recalls the diagnoses posted for a look-alike error, false trails
 included, so a problem solved once in any repo is not re-paid here. Record a

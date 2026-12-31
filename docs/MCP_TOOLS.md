@@ -65,6 +65,15 @@ detail is here.
   show only the old one.
 - **`knowledge_search`** and `knowledge_list` say when each note was first
   `recorded` (UTC), also for a copy promoted or shared later.
+- **`knowledge_search`, `knowledge_list`, `decide` and `resume`** say when a
+  shared or federated notes store could not be read: `partial: true`, and
+  `warnings` with one `{scope, error}` per store, 8 at most (`warnings_more`
+  counts the others). Such an answer does not mean the problem is new. `error`
+  is `absent`, `not_permitted`, `damaged`, `wal_read_only` (WAL mode in a
+  read-only folder) or `unreadable` (anything else, a lock for instance). Two
+  absences are normal and silent: the default `org-platform` store when no config
+  names it and it was never created, and a federated repo with no notes yet.
+  `knowledge_list` reads the shared stores on its first page only.
 - **`check_action`** gives the deciding `rule`, how the input was read
   (`actions`), and with `no_rule` the `related` standing instructions. Rules
   come from this repo's store only. It is a reminder for an agent acting in good

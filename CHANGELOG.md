@@ -137,16 +137,17 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   note in `supersedes` when a value changes.
 - **`knowledge_search` can add notes close in meaning.** The
   store matched words only, so a question worded otherwise than the note, or in
-  another language, missed it. With `CGH_KNOWLEDGE_SEMANTIC=on` and a
-  multilingual model already cached, the tool adds up to three of this repo's
+  another language, missed it. Once a multilingual model is on
+  the machine, the tool adds up to three of this repo's
   notes after the word hits, marked `match: "meaning"`. Word hits keep their
   place, and a dead end, corrected or superseded entry is never added. On 80
   invented questions kept aside, the right note was found for 48 instead of 23.
-  Nothing is downloaded or sent, and the model takes about 640 MB of memory.
+  Nothing is downloaded or sent.
   The model is read from `~/.cgh/models`. When an answer is too large, the added
   notes go first and `meaning_dropped` counts them. On a store of 500 notes or
   more, it also brings notes for questions that have no answer there.
-  Off, answers are unchanged. See "Search by meaning" in docs/MEMORY.md.
+  Without the model, answers are unchanged. See "Search by meaning" in
+  docs/MEMORY.md.
 
 ### Fixed
 - **Calls between functions written inside another one are in the JavaScript and

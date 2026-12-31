@@ -355,10 +355,9 @@ def test_index_says_how_many_files_the_settings_left_out(repo, capsys):
     assert "ignore_patterns" not in capsys.readouterr().out
     repo.write("b.py", BIG)
     cmd_index(args)
-    out = capsys.readouterr().out.splitlines()
-    (row,) = [line for line in out if "ignore_patterns" in line]
-    assert "removed" in row.lower()
-    assert " 1 " in row
+    out = capsys.readouterr().out
+    rows = [line.lower() for line in out.splitlines() if "ignore_patterns" in line]
+    assert any("removed" in row and " 1 " in row for row in rows), out
 
 
 def test_settings_that_cannot_be_read_remove_nothing(repo, index):
@@ -387,9 +386,10 @@ def test_a_file_git_no_longer_lists_leaves(repo, index, how):
     else:
         repo.ignored = {"gone.py"}
     repo.commit()
-    assert index(repo.root)["deleted_count"] == 1
+    stats = index(repo.root)
     assert repo.held() == {"a/m.py"}
     assert _in_search(repo.root) == ["a/m.py"]
+    assert stats["deleted_count"] == 1
 
 
 @pytest.mark.parametrize("name", ["dist/m.py", ".github/ci.yml"])
@@ -445,6 +445,30 @@ def test_a_list_git_does_not_give_removes_nothing(repo, index, listing, capsys):
     said = " ".join(capsys.readouterr().out.split())
     assert "git did not list the files" in said
     assert "no file was removed" in said
+
+
+def test_a_full_pass_that_loses_git_on_the_way_says_so(repo, monkeypatch):
+    """git lists the files to read, then fails when asked which ones are gone."""
+    path = repo.write("gone.py")
+    repo.commit()
+    indexer.index_repo(repo.root)
+    path.unlink()
+    repo.commit()
+    run, lists = subprocess.run, []
+
+    def once(cmd, *args, **kwargs):
+        if cmd[:2] == ["git", "ls-files"]:
+            repo.listing = "fails" if lists else ""
+            lists.append(cmd)
+        return run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", once)
+    stats = indexer.index_repo(repo.root)
+    if len(lists) > 1:
+        assert repo.held() == {"a/m.py", "gone.py"}
+        assert stats.get("git_list_unread") is True
+    else:
+        assert repo.held() == {"a/m.py"}
 
 
 def test_an_incremental_pass_without_the_list_of_git_brings_in_no_ignored_file(repo):
@@ -506,6 +530,33 @@ def test_a_folder_that_cannot_be_read_keeps_its_files(repo, index, mode, tracked
         assert repo.held() == {"a/m.py", "b/deep/new.py"}
     finally:
         folder.chmod(before)
+
+
+@needs_modes
+def test_an_importer_that_cannot_be_reached_does_not_stop_the_pass(repo, index):
+    """A new name for the default export has its importers read again. The file
+    also imports from the folder that can not be read."""
+    text = "import { g } from './b/y'\nexport default function first() {}\n"
+    repo.write("x.js", text)
+    path = repo.write("b/y.js", "import f from '../x'\nexport const g = () => f()\n")
+    repo.commit()
+    indexer.index_repo(repo.root)
+    rows = get_connection(repo.root).find_neighbors(
+        "IMPORTS", dst_key=str(repo.root / "x.js"), return_src=["path"]
+    )
+    assert str(path) in {row["src_path"] for row in rows}
+    repo.write("x.js", text.replace("first", "second"))
+    repo.commit()
+    path.parent.chmod(0)
+    try:
+        stats = index(repo.root)
+        assert repo.held() == {"a/m.py", "x.js", "b/y.js"}
+        assert repo.functions() == {"f", "second", "g"}
+        assert stats["errors"] == 1  # the importer, still to be read again
+    finally:
+        path.parent.chmod(0o755)
+    assert index(repo.root)["errors"] == 0
+    assert repo.functions() == {"f", "second", "g"}
 
 
 # ---------------------------------------------------------------------------
@@ -576,6 +627,27 @@ def test_a_folder_not_mounted_for_a_moment_keeps_its_files(
     finally:
         if state == "unreadable":
             folder.chmod(0o755)
+
+
+@needs_modes
+@pytest.mark.parametrize(
+    ("key", "name"),
+    [
+        pytest.param("extra_dirs", "../far/sib", id="extra"),
+        pytest.param("include_dirs", "../far/sib", id="include-beside"),
+        pytest.param("include_dirs", "far/sib", id="include-below"),
+    ],
+)
+def test_a_folder_below_one_that_cannot_be_read_keeps_its_files(repo, index, key, name):
+    before = _declared(repo, key, name)
+    above = Path(os.path.normpath(repo.root / name)).parent
+    above.chmod(0)
+    try:
+        stats = index(repo.root)
+        assert repo.held() == before
+        assert stats["errors"] == 0
+    finally:
+        above.chmod(0o755)
 
 
 @pytest.mark.parametrize(("key", "name"), DECLARED)

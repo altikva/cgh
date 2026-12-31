@@ -19,7 +19,9 @@
 
 from __future__ import annotations
 
+import glob
 import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -42,6 +44,14 @@ _FOOTPRINT_GLOBS = (
     ".claude/skills/cgh-*",
     ".cursor/rules/cgh-*",
 )
+# How much of a .git or commondir file is read, in bytes.
+_POINTER_MAX = 4096
+# How many folders a warning names for one repository.
+_NAMED_MAX = 8
+_RESET_ADVICE = """\
+then run: cgh reset
+  It stops the cgh server of this folder and rebuilds the index. Your notes stay;
+  pages kept by cgh fetch, files added by cgh force-index and the activity log are lost."""
 
 
 def _git(root: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -125,6 +135,120 @@ def worktree_sibling(current_root: str | Path, subrepo: str | Path) -> Path | No
     # beside the current one and any pick would read another ticket's
     # branch. Keep the configured path then.
     return candidates[0] if len(candidates) == 1 else None
+
+
+def _pointer(path: Path) -> str:
+    """The text of a small git pointer file, "" for anything else. Only a
+    regular file is opened: reading a named pipe would never end."""
+    if not stat.S_ISREG(path.stat().st_mode):
+        return ""
+    with open(path, "rb") as fh:
+        return os.fsdecode(fh.read(_POINTER_MAX)).rstrip("\r\n")
+
+
+def _common_git_dir(folder: Path) -> tuple[Path, bool] | None:
+    """The git directory ``folder`` shares with the other checkouts of its
+    repository, and whether it is the main checkout. None when it is not the
+    top of a checkout, is a submodule, or its .git leads nowhere. Reads the
+    files git wrote, git is not run."""
+    dot_git = folder / ".git"
+    try:
+        if stat.S_ISDIR(dot_git.stat().st_mode):
+            return dot_git.resolve(), True
+        target = _pointer(dot_git)
+        if not target.startswith("gitdir: "):
+            return None
+        git_dir = folder / target.removeprefix("gitdir: ")
+        # Only a linked worktree has a commondir; a submodule has none.
+        shared = _pointer(git_dir / "commondir")
+        common = (git_dir / shared).resolve()
+        return (common, False) if shared and common.is_dir() else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _ignore_line(folder: str, keep: str) -> str | None:
+    """The .cghignore line that leaves out ``folder`` and nothing beside it.
+    None when no line can: a leading "!" is a negation, a character that does
+    not print may end the line, and ``keep`` may sit inside ``folder``."""
+    if folder.startswith("!") or not folder.isprintable():
+        return None
+    if keep.startswith(f"{folder}/"):
+        return None
+    line = glob.escape(folder) + "/*"
+    # A leading "#" is a comment, a leading space is stripped.
+    return f"[{line[0]}]{line[1:]}" if line[0] in "# " else line
+
+
+def same_repository(root: Path, files: list[Path]) -> list[dict]:
+    """The checkouts of one repository that ``files``, found by a walk of
+    ``root``, come from: one entry per repository present more than once.
+
+    ``keep`` is the main checkout, else the first by name; ``others`` the
+    rest, relative to ``root``; ``ignore`` the .cghignore lines that leave
+    them out; ``more`` how many were left unnamed. A declared subrepo is not
+    counted, it has its own index."""
+    from cgh.analysis.federation import child_paths_to_skip, is_under_any
+
+    seen = {root}
+    for folder in {f.parent for f in files}:
+        while folder not in seen:
+            seen.add(folder)
+            folder = folder.parent
+    checkouts: dict[Path, list[tuple[bool, str]]] = {}
+    for folder in seen - {root}:
+        if found := _common_git_dir(folder):
+            common, main = found
+            name = folder.relative_to(root).as_posix()
+            checkouts.setdefault(common, []).append((not main, name))
+    if all(len(group) < 2 for group in checkouts.values()):
+        return []
+
+    subrepos = child_paths_to_skip(root)
+    out: list[dict] = []
+    for group in checkouts.values():
+        names = [n for _, n in sorted(group) if not is_under_any(root / n, subrepos)]
+        if len(names) < 2:
+            continue
+        keep, *others = names
+        named = others[:_NAMED_MAX]
+        lines = [_ignore_line(name, keep) for name in named]
+        entry = {
+            "keep": _printable(keep),
+            "others": [_printable(name) for name in named],
+            "ignore": [line for line in lines if line],
+        }
+        if len(others) > len(named):
+            entry["more"] = len(others) - len(named)
+        out.append(entry)
+    return sorted(out, key=lambda entry: entry["keep"])
+
+
+def _printable(name: str) -> str:
+    """``name`` on one line, a character that does not print escaped."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in name)
+
+
+def same_repository_warning(entry: dict) -> str:
+    """The warning for one entry of same_repository."""
+    keep, others, lines = entry["keep"], entry["others"], entry["ignore"]
+    more = entry.get("more", 0)
+    rest = f", and {more} more" if more else ""
+    text = [
+        f"Same repository indexed {1 + len(others) + more} times: "
+        f"{', '.join([keep, *others])}{rest}",
+        "What they share appears once per folder.",
+    ]
+    if lines:
+        text[-1] += f" To keep only {keep}, add to .cghignore:"
+        text += [f"  {line}" for line in lines]
+        if more:
+            text.append(f"  and {more} more")
+    if unnamed := [n for n in others if _ignore_line(n, keep) not in lines]:
+        text.append(f"No line of .cghignore can name exactly: {', '.join(unnamed)}")
+    if lines:
+        text.append(_RESET_ADVICE)
+    return "\n".join(text)
 
 
 def _exclude_file(root: Path) -> Path | None:

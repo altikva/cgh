@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sqlite3
 import subprocess
@@ -297,6 +298,43 @@ def test_a_store_linked_out_of_the_shared_folder_does_not_fail_the_answer(fleet,
 
     assert _unread(out) == {"fleet": "unreadable"}
     assert _titles(out) == {"repo lock"}
+
+
+@every_read
+def test_a_defect_while_reading_a_store_is_logged_by_its_type(
+    fleet, read, monkeypatch, caplog
+):
+    fleet.configure("broken", "good")
+    fleet.note(fleet.shared("broken"), "broken lock")
+    fleet.note(fleet.shared("good"), "good lock")
+    broken = fleet.shared("broken")
+    for name in ("knowledge_search_ro", "knowledge_symptom_search_ro"):
+        real = getattr(cl, name)
+
+        def reader(path, *args, _real=real, **kwargs):
+            if path == broken.resolve():
+                raise TypeError(f"secret text about {path}")
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(cl, name, reader)
+
+    # Listen on the module's own logger: once cgh has set its log file up, its
+    # records no longer reach the root one.
+    log = logging.getLogger(tools_knowledge.__name__)
+    monkeypatch.setattr(log, "handlers", [caplog.handler])
+    monkeypatch.setattr(log, "propagate", False)
+    with caplog.at_level("WARNING", logger=log.name):
+        out = _ask(fleet, read)
+
+    assert _unread(out) == {"broken": "unreadable"}
+    assert _titles(out) == {"repo lock", "good lock"}
+    logged = [
+        r.getMessage() for r in caplog.records if r.name == tools_knowledge.__name__
+    ]
+    assert len(logged) == 1
+    assert "TypeError" in logged[0]
+    assert "secret text" not in caplog.text
+    assert str(fleet.base) not in caplog.text
 
 
 @every_read

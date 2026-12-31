@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -23,6 +24,8 @@ from pydantic import StrictInt
 from cgh.core.config import state_dir_for
 from cgh.errors import SharedStoreUnavailable
 from cgh.server._budget import dumps_answer
+
+_log = logging.getLogger(__name__)
 
 # Byte target for a knowledge_search answer. Every byte is re-read on each
 # later turn of the session, so a search answers with what decides the next
@@ -187,13 +190,16 @@ def _read_store(read: Callable[[list[str]], list[dict]]) -> tuple[list[dict], st
     """(rows, reason) of one store: ``read`` gets the list the read-only
     readers put their reason in, "" when the store was read. Whatever a store
     raises (a link out of the shared root, a row of an unexpected type) is its
-    own reason, so one store never fails the answer."""
+    own reason, so one store never fails the answer. The log keeps the type of
+    the error, so a defect of cgh is not mistaken for a broken store; its text
+    may hold a path or a note, so it is left out."""
     from cgh.state.call_log import STORE_UNREADABLE
 
     unread: list[str] = []
     try:
         rows = read(unread)
-    except Exception:
+    except Exception as exc:
+        _log.warning("a notes store was not read: %s", type(exc).__name__)
         return [], STORE_UNREADABLE
     return rows, unread[0] if unread else ""
 

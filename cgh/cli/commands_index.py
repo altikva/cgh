@@ -158,6 +158,8 @@ def cmd_index(args: argparse.Namespace) -> None:
             desc = f"Indexing ({label})"
             if method == "cghignore":
                 desc = "Removing (.cghignore)"
+            elif method == "excluded":
+                desc = "Removing (size or ignore_patterns)"
             if total > 0:
                 task_id = progress.add_task(desc, total=total, status="")
             else:
@@ -182,7 +184,7 @@ def cmd_index(args: argparse.Namespace) -> None:
                 method=method,
             )
             if seeded:
-                _finish_seed(root, stats)
+                _finish_seed(root)
         except RuntimeError as exc:
             from cgh.state.index_lock import IndexBusy
 
@@ -215,27 +217,16 @@ def cmd_index(args: argparse.Namespace) -> None:
         _scan_claude_state(root)
 
 
-def _finish_seed(root: str, stats: dict) -> None:
+def _finish_seed(root: str) -> None:
     """What the incremental pass leaves to do on a store copied from another
-    checkout. Adds what it did to ``stats``."""
+    checkout."""
     import sqlite3
 
     from cgh.core.db import _backend, get_connection
-    from cgh.indexer import _index_extra_dirs, index_repo
     from cgh.state.activity import log
     from cgh.state.index_lock import index_lock
 
     with index_lock(root):
-        if stats.get("mode") == "fallback_full":
-            # A full pass does not look for the files that are gone.
-            again = index_repo(root, method="incremental")
-            stats["deleted_count"] = again.get("deleted_count", 0)
-        # An incremental pass removes the files of the declared extra_dirs, which
-        # git does not list: without this they would miss until a full index.
-        extra = {"indexed": 0, "skipped": 0, "errors": 0}
-        _index_extra_dirs(Path(root), extra, log)
-        stats["reindexed_count"] = stats.get("reindexed_count", 0) + extra["indexed"]
-        stats["errors"] = stats.get("errors", 0) + extra["errors"]
         if _backend(root) == "sqlite":
             # The names of the files just removed stay in free pages otherwise.
             raw = get_connection(root).raw
@@ -290,6 +281,10 @@ def _print_index_summary(stats: dict) -> None:
         table.add_row("Files deleted", f"[yellow]{deleted}[/yellow]")
     if ignored := stats.get("ignored_removed"):
         table.add_row("Removed (.cghignore)", f"[yellow]{ignored}[/yellow]")
+    if excluded := stats.get("excluded_removed"):
+        table.add_row(
+            "Removed (size or ignore_patterns)", f"[yellow]{excluded}[/yellow]"
+        )
     errors = stats.get("errors", 0)
     table.add_row("Errors", f"[red]{errors}[/red]" if errors else "[dim]0[/dim]")
     elapsed = stats.get("elapsed_s", "?")
@@ -300,6 +295,11 @@ def _print_index_summary(stats: dict) -> None:
         console.print(
             "[yellow].cghignore cannot be read:[/yellow] no file was removed, and "
             "the lines of the last index that read it still apply."
+        )
+    if stats.get("git_list_unread"):
+        console.print(
+            "[yellow]git did not list the files:[/yellow] no file was removed as "
+            "deleted. Run cgh index again."
         )
     _print_same_repository(stats)
 

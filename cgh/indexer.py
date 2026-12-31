@@ -18,7 +18,7 @@ import re
 import stat
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
@@ -181,11 +181,14 @@ def _cghignore_lines(text: str) -> list[str]:
     return patterns
 
 
-def _is_cghignored(file_path: Path, repo_root: Path) -> bool:
-    """Check if a file matches any .cghignore pattern."""
+def _is_cghignored(
+    file_path: Path, repo_root: Path, lines: list[str] | None = None
+) -> bool:
+    """Check if a file matches any .cghignore pattern. A caller with many files
+    gives the ``lines``: asking the disk for them each time is what costs."""
     import fnmatch
 
-    patterns = _load_cghignore(repo_root)
+    patterns = _load_cghignore(repo_root) if lines is None else lines
     if not patterns:
         return False
 
@@ -216,6 +219,53 @@ def _is_cghignored(file_path: Path, repo_root: Path) -> bool:
             return True
 
     return False
+
+
+def _left_out(path: Path, repo_root: Path, cfg, lines: list[str] | None = None) -> str:
+    """Why a file that was found is not indexed, or "". Every pass asks here,
+    so they all give the same answer. A file that a person forced only needs a
+    parser. A size that can not be read is not over the limit."""
+    import fnmatch
+
+    if not is_supported(path):
+        return "unsupported"
+    why, name = "", path.name
+    if _is_cghignored(path, repo_root, lines):
+        why = "cghignore"
+    elif any(fnmatch.fnmatch(name, pat) for pat in cfg.ignore_patterns):
+        why = "pattern"
+    else:
+        with suppress(OSError):
+            why = "size" if path.stat().st_size > cfg.max_file_size_kb * 1024 else ""
+    return "" if why and str(path) in _forced_files(repo_root) else why
+
+
+def _on_disk(path: str | Path) -> bool | None:
+    """None when nothing can tell, as in a folder that can not be read."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return None
+    return True
+
+
+def _settings_readable(repo_root: Path) -> bool:
+    """False while a config.toml is there and can not be read. The defaults
+    stand in for it then, and they must not remove a file."""
+    import tomllib
+
+    from cgh.core.config import global_config_path, state_dir_for
+
+    for path in (global_config_path(), state_dir_for(repo_root) / "config.toml"):
+        try:
+            tomllib.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -1509,14 +1559,14 @@ def index_file(
     Args:
         path: File to index.
         repo_root: Repository root (default: CWD).
-        force: If True, index even if the file is in .gitignore or .git/info/exclude.
-               Skips mtime cache check too, always re-parses.
+        force: A person asked for this file: index it whatever its size, its
+               name or .cghignore, and parse it again. An index pass that only
+               wants another parse uses reparse.
         cfg: Pre-loaded CghConfig. index_repo passes one so the size /
              ignore-pattern gate doesn't re-read config.toml per file. When
              None (standalone callers) it is loaded once for this call.
-        reparse: Skip only the mtime cache check (unlike force, the ignore
-             rules still apply). Used by a full index after a graph format
-             upgrade, when unchanged files still need their new data.
+        reparse: Skip only the mtime cache check: the rules of _left_out still
+             apply.
     """
     from cgh.state.index_lock import write_lock
 
@@ -1547,27 +1597,12 @@ def _index_file(
     if parser is None:
         return False
 
-    # Check .cghignore (skip if force)
     root = Path(repo_root) if repo_root else Path.cwd()
-    if not force and _is_cghignored(path, root):
-        return False
-
-    # Respect the configured size cap + ignore_patterns (skip if force). These
-    # were defined and documented but never enforced, so a huge minified or
-    # generated file would still be fully read and tree-sitter parsed.
     if not force:
-        import fnmatch as _fnmatch
-
         from cgh.core.config import load_config
 
-        _cfg = cfg if cfg is not None else load_config(root)
-        if any(_fnmatch.fnmatch(path.name, pat) for pat in _cfg.ignore_patterns):
+        if _left_out(path, root, cfg if cfg is not None else load_config(root)):
             return False
-        try:
-            if path.stat().st_size > _cfg.max_file_size_kb * 1024:
-                return False
-        except OSError:
-            pass
 
     conn = get_connection(repo_root)
     try:
@@ -1759,7 +1794,7 @@ def _index_file(
         # Path.exists() raises up to Python 3.13 when a parent folder denies
         # access; os.path answers no.
         if os.path.exists(importer):
-            _index_file(Path(importer), root, True, None, cfg)
+            _index_file(Path(importer), root, False, None, cfg, reparse=True)
 
     # Last, so a run killed halfway leaves the file unstamped and the next
     # index parses it again (see _reparse_unstamped).
@@ -1791,12 +1826,12 @@ def _reparse_unstamped(repo_root: Path, activity_log) -> list[str]:
     for path in stale:
         p = Path(path)
         try:
-            if not p.exists():
+            if _on_disk(p) is False:
                 _delete_file_relinking(conn, path, repo_root)
                 if fts_conn is not None:
                     delete_file_symbols(fts_conn, path)
                 continue
-            if index_file(p, repo_root, force=True):
+            if index_file(p, repo_root, reparse=True):
                 done.append(path)
                 continue
             # Not indexable by this version: keep what is there, and stamp it
@@ -1855,20 +1890,25 @@ def _git_names(repo_root: Path) -> list[str] | None:
     return [name for name in result.stdout.split("\0") if name]
 
 
-def _git_tracked_files(repo_root: Path) -> list[Path] | None:
+def _git_tracked_files(
+    repo_root: Path, names: list[str] | None = None
+) -> list[Path] | None:
     """
     Use `git ls-files` to get tracked + untracked-not-ignored files.
     Also filters out _IGNORE_DIRS (node_modules, .venv, etc.) as extra safety.
     Files inside any federated subrepo path are skipped, those repos
     own their own index and the parent acts as a passe-plat for them.
     Returns None if not a git repo or git command fails (fallback to os.walk).
+    ``names`` is the list of git when the caller has it.
     """
     from cgh.analysis.federation import child_paths_to_skip, is_under_any
 
-    names = _git_names(repo_root)
+    if names is None:
+        names = _git_names(repo_root)
     if names is None:
         return None
     subrepos = child_paths_to_skip(repo_root)
+    lines = _load_cghignore(repo_root)
     files = []
     for name in names:
         # Skip files inside ignored directories
@@ -1876,7 +1916,7 @@ def _git_tracked_files(repo_root: Path) -> list[Path] | None:
             continue
         # Skip files matching .cghignore
         full = repo_root / name
-        if _is_cghignored(full, repo_root):
+        if _is_cghignored(full, repo_root, lines):
             continue
         # Skip files inside a federated subrepo
         if subrepos and is_under_any(full, subrepos):
@@ -1885,15 +1925,6 @@ def _git_tracked_files(repo_root: Path) -> list[Path] | None:
     # Merge in include_dirs (force-index even when gitignored)
     files.extend(_walk_include_dirs(repo_root, seen=set(files)))
     return files
-
-
-def resolve_include_dirs_safe(repo_root: Path) -> list[Path]:
-    try:
-        from cgh.core.config import resolve_include_dirs
-
-        return resolve_include_dirs(repo_root)
-    except Exception:
-        return []
 
 
 def _walk_include_dirs(repo_root: Path, seen: set[Path] | None = None) -> list[Path]:
@@ -2119,30 +2150,18 @@ def _discover_candidates(
     return candidates, deletions, actual_method
 
 
-def _filter_parseable(candidates: list[Path], scan_cfg, stats: dict) -> list[Path]:
-    """Keep supported, existing, non-ignored files under the size cap;
-    every rejection counts as skipped."""
-    import fnmatch as _fnmatch
-
-    size_cap = scan_cfg.max_file_size_kb * 1024
-    parseable: list[Path] = []
-    for p in candidates:
-        if not is_supported(p):
-            stats["skipped"] += 1
-            continue
-        if not p.exists():
-            stats["skipped"] += 1
-            continue
-        if any(_fnmatch.fnmatch(p.name, pat) for pat in scan_cfg.ignore_patterns):
-            stats["skipped"] += 1
-            continue
-        try:
-            if p.stat().st_size > size_cap:
-                stats["skipped"] += 1
-                continue
-        except OSError:
-            pass
-        parseable.append(p)
+def _filter_parseable(
+    candidates: list[Path], scan_cfg, stats: dict, repo_root: Path
+) -> list[Path]:
+    """Keep the files that are there and that _left_out lets in; every
+    rejection counts as skipped."""
+    lines = _load_cghignore(repo_root)
+    parseable = [
+        p
+        for p in candidates
+        if os.path.exists(p) and not _left_out(p, repo_root, scan_cfg, lines)
+    ]
+    stats["skipped"] += len(candidates) - len(parseable)
     return parseable
 
 
@@ -2169,47 +2188,58 @@ def _forced_files(repo_root: Path) -> set[str]:
     return {str(repo_root / name) for (name,) in rows}
 
 
-def _changed_on_disk(conn: GraphDB, path: Path) -> bool:
-    """Whether a file no discovery lists has another mtime than its index. A
+def _changed_on_disk(stored: float | None, path: Path) -> bool:
+    """Whether a file git does not follow has another mtime than its index. A
     file that is not there has not changed."""
     try:
         disk = path.stat().st_mtime
     except OSError:
         return False
-    try:
-        stored = conn.query_node_field("File", "path", str(path), "mtime")
-        return stored is None or abs(float(stored) - disk) > 0.01
-    except Exception:
-        return True
+    return stored is None or abs(float(stored) - disk) > 0.01
 
 
-def _drop_ignored(
-    repo_root: Path, forced: set[str], activity_log, on_file, on_discovery
-) -> dict:
-    """Remove the indexed files .cghignore matches. Returns what the pass has to
-    say of it: how many left, or that .cghignore can not be read. Only a match
-    removes a file: one that is absent or unreadable stays, and so does
-    everything while .cghignore itself can not be read."""
+def _indexed_files(repo_root: Path) -> dict[str, float]:
+    """{path: mtime} of the indexed files. A File node without an mtime is only
+    the target of an import."""
+    rows = get_connection(repo_root).list_node_fields("File", ["path", "mtime"])
+    return {path: mtime for path, mtime in rows if mtime is not None}
+
+
+def _drop_left_out(repo_root: Path, cfg, activity_log, on_file, on_discovery) -> dict:
+    """Remove the indexed files that .cghignore or the settings now leave out.
+    Returns what the pass has to say of it: how many left, or that .cghignore
+    can not be read. Only a rule that was read removes a file: one that is
+    absent or unreadable stays."""
     lines = _load_cghignore(repo_root)
+    said: dict = {}
+    rules: dict[str, tuple[str, ...]] = {}
     if _cghignore_cache[str(repo_root.resolve())][0] is None:
-        return {"cghignore_unread": True}
-    _keep_cghignore(repo_root, lines)
-    if not lines:
-        return {}
+        said["cghignore_unread"] = True
+    else:
+        _keep_cghignore(repo_root, lines)
+        rules["ignored"] = ("cghignore",)
+    if _settings_readable(repo_root):
+        rules["excluded"] = ("pattern", "size")
+    why = {
+        p: _left_out(Path(p), repo_root, cfg, lines) for p in _indexed_files(repo_root)
+    }
+    for kind, reasons in rules.items():
+        gone = sorted(p for p, reason in why.items() if reason in reasons)
+        if gone:
+            said[f"{kind}_removed"] = _drop_with_links(
+                repo_root, gone, kind, activity_log, on_file, on_discovery
+            )
+    return said
+
+
+def _drop_with_links(
+    repo_root: Path, gone: list[str], kind: str, activity_log, on_file, on_discovery
+) -> int:
+    """Remove files that may come back, and return how many left."""
     conn = get_connection(repo_root)
-    # A File node without an mtime is only the target of an import.
-    gone = sorted(
-        path
-        for path, mtime in conn.list_node_fields("File", ["path", "mtime"])
-        if mtime is not None
-        and path not in forced
-        and _is_cghignored(Path(path), repo_root)
-    )
-    if not gone:
-        return {}
-    activity_log(repo_root, "ignored_remove", f"{len(gone)} file(s) in .cghignore")
+    activity_log(repo_root, f"{kind}_remove", f"{len(gone)} file(s)")
     if on_discovery:
-        on_discovery(len(gone), "cghignore")
+        on_discovery(len(gone), {"ignored": "cghignore"}.get(kind, kind))
     removed = 0
     with _go_links_once(repo_root):
         for path in gone:
@@ -2223,13 +2253,62 @@ def _drop_ignored(
             removed += _delete_gone(repo_root, [Path(path)], activity_log)
             if on_file:
                 on_file(Path(path), "removed", {"removed": removed})
-    return {"ignored_removed": removed}
+    return removed
+
+
+def _unlisted(repo_root: Path, names: list[str], cfg) -> list[str] | None:
+    """The indexed files that are gone, judged on the list of git as it came:
+    those it no longer lists, those it lists in a folder that is never indexed,
+    and those deleted from a folder of the settings. None when the list is empty
+    although files of the repository are indexed.
+
+    What can not be read is not gone: a file or a folder without access, a
+    folder of the settings that is absent or empty (a mount point), any file
+    while the settings can not be read. A forced file only leaves once deleted.
+    """
+    from cgh.analysis.federation import child_paths_to_skip, is_under_any
+
+    if not _settings_readable(repo_root):
+        return []
+    listed = {
+        str(repo_root / n) for n in names if not skipped_path_parts(Path(n).parts)
+    }
+    forced = _forced_files(repo_root)
+    subrepos = child_paths_to_skip(repo_root)
+    declared = [
+        (repo_root / Path(d).expanduser()).resolve()
+        for d in (*cfg.extra_dirs, *cfg.include_dirs)
+    ]
+    all_there = all(map(os.path.isdir, declared))
+
+    def readable(folder: Path) -> bool:
+        return folder == repo_root or (
+            os.access(folder, os.R_OK) and readable(folder.parent)
+        )
+
+    gone, own = [], False
+    for name in sorted(_indexed_files(repo_root).keys() - listed):
+        path, there = Path(name), _on_disk(name)
+        if there is None or (there and name in forced) or is_under_any(path, subrepos):
+            continue
+        home = next((d for d in declared if path.is_relative_to(d)), None)
+        if home:
+            with suppress(OSError):
+                if not there and os.listdir(home):
+                    gone.append(name)
+        elif not path.is_relative_to(repo_root):
+            if all_there:
+                gone.append(name)
+        # git leaves out the untracked files of a folder it can not list.
+        elif not there or readable(path.parent):
+            gone.append(name)
+            own = True
+    return None if own and not names else gone
 
 
 def _delete_gone(repo_root: Path, deletions: list[Path], activity_log) -> int:
-    """Purge files git_diff reported as deleted, or .cghignore now matches; a
-    failed delete is a ghost file and is logged, never swallowed. Returns how
-    many are gone."""
+    """Purge files that are gone, or that a rule now leaves out; a failed delete
+    is a ghost file and is logged, never swallowed. Returns how many are gone."""
     done = 0
     fts_conn = _get_fts(repo_root)
     conn = get_connection(repo_root)
@@ -2294,15 +2373,9 @@ def _purge_fts_orphans(repo_root: Path, activity_log) -> int:
     return len(orphans)
 
 
-def _index_extra_dirs(
-    repo_root: Path,
-    stats: dict,
-    activity_log,
-    reparse: bool = False,
-    tf_reparse: bool = False,
-) -> list[str]:
-    """Index the sibling directories declared in config.toml. A
-    malformed config must not silently shrink coverage."""
+def _extra_dir_files(repo_root: Path, activity_log) -> tuple[list[str], list[Path]]:
+    """The sibling directories declared in config.toml, and the files in them
+    that have a parser. A malformed config must not silently shrink coverage."""
     extra_dirs: list[str] = []
     try:
         import tomllib
@@ -2320,12 +2393,12 @@ def _index_extra_dirs(
             f"config.toml unreadable, extra_dirs skipped: {exc}",
         )
 
+    files: list[Path] = []
     for rel in extra_dirs:
         extra_root = (repo_root / rel).resolve()
         if not os.path.isdir(extra_root):
             continue
         activity_log(repo_root, "extra_dir_scan", str(extra_root))
-        files: list[Path] = []
         for dirpath, dirnames, filenames in os.walk(extra_root):
             dirnames[:] = [
                 d for d in dirnames if d not in _IGNORE_DIRS and not d.startswith(".")
@@ -2334,24 +2407,36 @@ def _index_extra_dirs(
                 full_path = Path(dirpath) / filename
                 if is_supported(full_path):
                     files.append(full_path)
-        # One git run hashes them all; index_file would spawn one per file.
-        from cgh.state.scan_meta import git_hash_objects
+    return extra_dirs, files
 
-        shas = git_hash_objects(repo_root, files)
-        for full_path in files:
-            try:
-                ok = index_file(
-                    full_path,
-                    repo_root,
-                    git_blob_sha=shas.get(str(full_path)),
-                    reparse=reparse or (tf_reparse and _is_terraform(full_path)),
-                )
-                if ok:
-                    stats["indexed"] += 1
-                else:
-                    stats["skipped"] += 1
-            except Exception:
-                stats["errors"] += 1
+
+def _index_extra_dirs(
+    repo_root: Path,
+    stats: dict,
+    activity_log,
+    reparse: bool = False,
+    tf_reparse: bool = False,
+) -> list[str]:
+    """Index every file of the declared sibling directories."""
+    from cgh.state.scan_meta import git_hash_objects
+
+    extra_dirs, files = _extra_dir_files(repo_root, activity_log)
+    # One git run hashes them all; index_file would spawn one per file.
+    shas = git_hash_objects(repo_root, files)
+    for full_path in files:
+        try:
+            ok = index_file(
+                full_path,
+                repo_root,
+                git_blob_sha=shas.get(str(full_path)),
+                reparse=reparse or (tf_reparse and _is_terraform(full_path)),
+            )
+            if ok:
+                stats["indexed"] += 1
+            else:
+                stats["skipped"] += 1
+        except Exception:
+            stats["errors"] += 1
     return extra_dirs
 
 
@@ -2802,7 +2887,7 @@ def _index_repo(
     from cgh.core.config import load_config as _load_config
 
     scan_cfg = _load_config(repo_root)
-    parseable = _filter_parseable(candidates, scan_cfg, stats)
+    parseable = _filter_parseable(candidates, scan_cfg, stats, repo_root)
     tf_reparse = _module_sources_reparse(repo_root, scan_cfg, reparse, _activity_log)
 
     # git lists the files of one checkout. A walk enters every checkout below
@@ -2813,8 +2898,21 @@ def _index_repo(
         if repeated := same_repository(repo_root, parseable):
             stats["same_repository"] = repeated
 
-    forced = _forced_files(repo_root)
-    stats.update(_drop_ignored(repo_root, forced, _activity_log, on_file, on_discovery))
+    stats.update(
+        _drop_left_out(repo_root, scan_cfg, _activity_log, on_file, on_discovery)
+    )
+    # Only the list of git says that a file is gone: a walk removes nothing.
+    gone: list[str] | None = []
+    if actual_method == "git_ls_files":
+        names = _git_names(repo_root)
+        gone = None if names is None else _unlisted(repo_root, names, scan_cfg)
+    if gone:
+        stats["deleted_count"] = _delete_gone(
+            repo_root, [Path(p) for p in gone], _activity_log
+        )
+    # HEAD has files, so this is a repository, and git should have listed some.
+    if gone is None or (actual_method == "os_walk" and method == "auto" and blob_shas):
+        stats["git_list_unread"] = True
 
     if on_discovery:
         on_discovery(len(parseable), actual_method)
@@ -2875,9 +2973,15 @@ def _index_repo(
             elif verbose:
                 print(f"  + {rel}")
 
-        for path in sorted(forced):
-            if _changed_on_disk(get_connection(repo_root), Path(path)):
-                ok = index_file(path, repo_root, force=True, cfg=scan_cfg)
+        # The files a person forced that no discovery lists.
+        left = sorted(_forced_files(repo_root) - {str(p) for p in parseable})
+        mtimes = _indexed_files(repo_root) if left else {}
+        for path in left:
+            again = reparse or (tf_reparse and _is_terraform(path))
+            if (again and os.path.exists(path)) or _changed_on_disk(
+                mtimes.get(path), Path(path)
+            ):
+                ok = index_file(path, repo_root, cfg=scan_cfg, reparse=True)
                 stats["indexed" if ok else "errors"] += 1
 
         extra_dirs = _index_extra_dirs(
@@ -2920,35 +3024,6 @@ def _index_repo(
         f"indexed={stats['indexed']} skipped={stats['skipped']} errors={stats['errors']} elapsed={stats['elapsed_s']}s",
     )
     return stats
-
-
-def _untracked_blob_shas(repo_root: Path) -> dict[str, str]:
-    """{relative path: blob sha of the disk content} for the parseable files
-    git does not track yet. The HEAD tree alone misses a file an agent just
-    created: incremental reindex never indexed it, and dropped it from the
-    graph when the watcher had already added it. Same filters as the full
-    scan's discovery (ignored dirs, dot dirs, .cghignore)."""
-    from cgh.state.scan_meta import (
-        git_hash_object,
-        git_hash_objects,
-        git_untracked_files,
-    )
-
-    paths: list[Path] = []
-    for rel in git_untracked_files(repo_root):
-        if skipped_path_parts(Path(rel).parts):
-            continue
-        full = repo_root / rel
-        if not is_supported(full) or _is_cghignored(full, repo_root):
-            continue
-        paths.append(full)
-    shas = git_hash_objects(repo_root, paths)
-    out: dict[str, str] = {}
-    for full in paths:
-        sha = shas.get(str(full)) or git_hash_object(repo_root, full)
-        if sha:
-            out[str(full.relative_to(repo_root))] = sha
-    return out
 
 
 def incremental_reindex(
@@ -3036,10 +3111,6 @@ def _incremental_reindex(
             **index_repo(repo_root, on_file=on_file, on_discovery=on_discovery),
         }
 
-    from cgh.analysis.federation import child_paths_to_skip, is_under_any
-
-    subrepos = child_paths_to_skip(repo_root)
-
     head_shas = git_tree_blob_shas(repo_root)
     if head_shas is None:
         # Not a git repo, fall back to full scan
@@ -3049,8 +3120,6 @@ def _incremental_reindex(
             **index_repo(repo_root, on_file=on_file, on_discovery=on_discovery),
         }
 
-    # Drop any path that lives under a federated subrepo. The subrepo
-    # owns its own index; the parent acts as a passe-plat.
     # An index from an older graph format needs one full re-parse; the blob
     # diff below would leave every unchanged file without the new data.
     from cgh.state.scan_meta import graph_format_outdated
@@ -3074,18 +3143,9 @@ def _incremental_reindex(
             **index_repo(repo_root, on_file=on_file, on_discovery=on_discovery),
         }
 
-    head_shas.update(_untracked_blob_shas(repo_root))
-
     from cgh.core.db import invalidation_count
 
     invalidations_before = invalidation_count(repo_root)
-
-    if subrepos:
-        head_shas = {
-            rel: sha
-            for rel, sha in head_shas.items()
-            if not is_under_any(repo_root / rel, subrepos)
-        }
 
     conn = get_connection(repo_root)
 
@@ -3111,59 +3171,56 @@ def _incremental_reindex(
             **index_repo(repo_root, on_file=on_file, on_discovery=on_discovery),
         }
 
-    forced = _forced_files(repo_root)
-    dropped = _drop_ignored(repo_root, forced, _activity_log, on_file, on_discovery)
+    from cgh.core.config import load_config
+    from cgh.state.scan_meta import git_hash_object, git_hash_objects
 
-    # Diff: paths whose blob_sha changed or that are new
-    to_index: list[tuple[str, str]] = []  # (rel_path, blob_sha)
-    for rel_path, head_sha in head_shas.items():
-        stored_sha = stored.get(str(repo_root / rel_path))
-        if stored_sha != head_sha:
-            # Only parseable files. HEAD lists those of .cghignore too.
-            full = repo_root / rel_path
-            if str(full) not in forced and _is_cghignored(full, repo_root):
-                continue
-            if is_supported(full) and full.exists():
-                to_index.append((rel_path, head_sha))
+    cfg = load_config(repo_root)
+    dropped = _drop_left_out(repo_root, cfg, _activity_log, on_file, on_discovery)
 
-    # include_dirs: force-reindex by mtime (git-blob diff doesn't see gitignored files)
-    # The files cgh force-index added are read again the same way.
-    due = {str(repo_root / rel_path) for rel_path, _ in to_index}
-    extras = dict.fromkeys(
-        [*_walk_include_dirs(repo_root), *map(Path, sorted(forced - due))]
-    )
-    include_extras = [
-        p for p in extras if is_supported(p) and _changed_on_disk(conn, p)
-    ]
+    # Without the list of git, only the files of HEAD are followed: a walk of
+    # the folders does not know .gitignore.
+    names = _git_names(repo_root)
+    gone = None if names is None else _unlisted(repo_root, names, cfg)
+    if gone is None:
+        dropped["git_list_unread"] = True
+    to_delete = gone or []
+    if names is None:
+        names = list(head_shas)
 
-    # Paths that are gone from HEAD (deleted on this branch), but don't delete
-    # include_dir files just because they're absent from git HEAD.
-    include_roots = [str(r) for r in resolve_include_dirs_safe(repo_root)]
-    head_abs = {str(repo_root / p) for p in head_shas}
+    # The same files as a full index, found and filtered the same way. A file of
+    # HEAD is due when its blob changed, one git lists beside HEAD (untracked,
+    # staged) when its content did, and any other one when its mtime did: the
+    # files of include_dirs and extra_dirs, and those a person forced. The filter
+    # comes after: an unchanged file was already judged just above.
+    listed = set(names)
+    changed: dict[Path, str] = {}
+    beside_head: list[Path] = []
+    by_date = [Path(p) for p in sorted(_forced_files(repo_root))]
+    by_date += _extra_dir_files(repo_root, _activity_log)[1]
+    for full in _git_tracked_files(repo_root, names) or []:
+        rel = _rel_or_abs(full, repo_root).replace(os.sep, "/")
+        if rel in head_shas:
+            if stored.get(str(full)) != head_shas[rel]:
+                changed[full] = head_shas[rel]
+        else:
+            (beside_head if rel in listed else by_date).append(full)
 
-    def _under_include(path_str: str) -> bool:
-        return any(path_str.startswith(root + os.sep) for root in include_roots)
+    def let_in(files: Iterable[Path]) -> list[Path]:
+        return _filter_parseable(list(files), cfg, {"skipped": 0}, repo_root)
 
-    def _under_subrepo(path_str: str) -> bool:
-        if not subrepos:
-            return False
-        return is_under_any(path_str, subrepos)
-
-    def _kept(path_str: str) -> bool:
-        # What .cghignore matches and is still here is the target of an import,
-        # or could not be removed: _drop_ignored took the rest.
-        if path_str in forced:
-            return os.path.exists(path_str)
-        return _is_cghignored(Path(path_str), repo_root)
-
-    to_delete = [
-        p
-        for p in stored
-        if p not in head_abs
-        and not _under_include(p)
-        and not _under_subrepo(p)
-        and not _kept(p)
-    ]
+    to_index: dict[Path, str | None] = {p: changed[p] for p in let_in(changed)}
+    beside_head = let_in(beside_head)
+    shas = git_hash_objects(repo_root, beside_head)
+    for full in beside_head:
+        # One file that can not be read fails the whole batch.
+        sha = shas.get(str(full)) or git_hash_object(repo_root, full)
+        if sha and stored.get(str(full)) != sha:
+            to_index[full] = sha
+    mtimes = _indexed_files(repo_root)
+    dated = [p for p in by_date if _changed_on_disk(mtimes.get(str(p)), p)]
+    for full in let_in(dated):
+        to_index.setdefault(full, None)
+    shas = git_hash_objects(repo_root, [p for p, sha in to_index.items() if not sha])
 
     # Delete stale File nodes + attached graph nodes. A failed delete
     # leaves ghost nodes and stale FTS rows behind, so it is logged
@@ -3177,7 +3234,7 @@ def _incremental_reindex(
     # bar in the CLI) the same way the full scan does, so an incremental run
     # is not a silent wait.
     if on_discovery is not None:
-        on_discovery(len(to_index) + len(include_extras), "incremental")
+        on_discovery(len(to_index), "incremental")
 
     reindexed: list[str] = []
     errors = 0
@@ -3186,32 +3243,21 @@ def _incremental_reindex(
         if on_file is not None:
             on_file(full, "indexed" if ok else "error", {"errors": errors})
 
-    for rel_path, blob_sha in to_index:
-        full = repo_root / rel_path
+    for full, sha in to_index.items():
         ok = False
         try:
-            ok = bool(index_file(full, repo_root, force=True, git_blob_sha=blob_sha))
-            if ok:
-                reindexed.append(rel_path)
-            else:
-                errors += 1
-        except Exception:
-            errors += 1
-        _progress(full, ok)
-
-    # Re-index include_dir files flagged by mtime (gitignored but force-included)
-    for full in include_extras:
-        ok = False
-        try:
-            ok = bool(index_file(full, repo_root, force=True))
-            if ok:
-                try:
-                    reindexed.append(str(full.relative_to(repo_root)))
-                except ValueError:
-                    reindexed.append(str(full))
-            else:
-                errors += 1
-        except Exception:
+            ok = index_file(
+                full,
+                repo_root,
+                git_blob_sha=sha or shas.get(str(full)),
+                cfg=cfg,
+                reparse=True,
+            )
+        except Exception as exc:
+            _act_log(repo_root, "scan_error", f"{full}: {exc}")
+        if ok:
+            reindexed.append(_rel_or_abs(full, repo_root))
+        else:
             errors += 1
         _progress(full, ok)
 
@@ -3233,7 +3279,7 @@ def _incremental_reindex(
         "deleted": to_delete,
         "deleted_count": deleted_count,
         "fts_orphans_purged": purged,
-        "unchanged_count": max(0, len(head_shas) - len(to_index)),
+        "unchanged_count": len(mtimes.keys() - to_delete - set(map(str, to_index))),
         "errors": errors + delete_errors,
         "elapsed_s": elapsed,
         **dropped,

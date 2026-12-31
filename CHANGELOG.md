@@ -160,6 +160,16 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   docs/MEMORY.md.
 
 ### Fixed
+- **A full index and an incremental one hold the same files.** The incremental
+  pass took files that the full one leaves out (`dist/`, `.github/`, too big, an
+  `ignore_patterns` match) and dropped every file of `extra_dirs`. The full pass
+  kept files that were gone. One rule now decides for both, and a file added by
+  `cgh force-index` stays whatever its size or its name. The first index after
+  the upgrade may remove files that the incremental pass had wrongly taken: the
+  summary counts them under `Removed (size or ignore_patterns)` or
+  `Files deleted`. A folder of `extra_dirs` or `include_dirs` that is missing or
+  empty keeps its files, and when git cannot list the files, none is removed as
+  deleted and the command says so (#736).
 - **Files with an accent in their name are indexed in a git repository.** git
   quotes such a name in its lists, so the full index never found `été.py`
   (#736).

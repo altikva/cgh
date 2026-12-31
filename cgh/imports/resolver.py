@@ -29,9 +29,11 @@ _JS_TS_INDEX = ("index.ts", "index.tsx", "index.js", "index.jsx", "index.mjs")
 
 
 def _try_paths(candidates: list[Path]) -> Path | None:
-    """First existing file from the candidate list, or None."""
+    """First existing file from the candidate list, or None. An import may lead
+    into a folder that can not be read: Path.is_file() raises there up to Python
+    3.13, os.path answers no."""
     for c in candidates:
-        if c.is_file():
+        if os.path.isfile(c):
             return c.resolve()
     return None
 
@@ -345,7 +347,7 @@ def _resolve_target_with_exts(target: Path, folders: tuple[Path, ...]) -> Path |
     """Given a bare path, try common JS/TS extensions, then a directory's index
     file or the "main" of its package.json (``require('..')`` in the tests of a
     package). That file is read, and followed, inside ``folders`` only."""
-    if target.is_file():
+    if os.path.isfile(target):
         return target
     with_ext = [target.with_name(target.name + ext) for ext in _JS_TS_EXTS]
     if target.suffix in (".js", ".jsx", ".mjs", ".cjs"):
@@ -353,7 +355,7 @@ def _resolve_target_with_exts(target: Path, folders: tuple[Path, ...]) -> Path |
         with_ext += [target.with_suffix(ext) for ext in _JS_TS_EXTS]
     if target.name and (hit := _try_paths(with_ext)):
         return hit
-    if not target.is_dir():
+    if not os.path.isdir(target):
         return None
     if hit := _try_paths([target / idx for idx in _JS_TS_INDEX]):
         return hit
@@ -603,10 +605,10 @@ def go_modules(folder: Path, root: Path) -> list[tuple[str, Path]]:
 
 def _go_package_file(pkg_dir: Path) -> Path | None:
     """One file standing for a package directory, tests last."""
-    if not pkg_dir.is_dir():
+    if not os.path.isdir(pkg_dir):
         return None
     named = pkg_dir / f"{pkg_dir.name}.go"
-    if named.is_file():
+    if os.path.isfile(named):
         return named.resolve()
     sources = sorted(f for f in pkg_dir.glob("*.go") if not f.name.endswith("_test.go"))
     if sources:

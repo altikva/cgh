@@ -1756,7 +1756,9 @@ def _index_file(
     _run_scanners(root, path, idx, blob_sha, fts_conn)
 
     for importer in importers:
-        if Path(importer).exists():
+        # Path.exists() raises up to Python 3.13 when a parent folder denies
+        # access; os.path answers no.
+        if os.path.exists(importer):
             _index_file(Path(importer), root, True, None, cfg)
 
     # Last, so a run killed halfway leaves the file unstamped and the next
@@ -2320,7 +2322,7 @@ def _index_extra_dirs(
 
     for rel in extra_dirs:
         extra_root = (repo_root / rel).resolve()
-        if not extra_root.exists() or not extra_root.is_dir():
+        if not os.path.isdir(extra_root):
             continue
         activity_log(repo_root, "extra_dir_scan", str(extra_root))
         files: list[Path] = []

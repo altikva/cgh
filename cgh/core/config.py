@@ -986,7 +986,7 @@ def resolve_include_dirs(project_root: str | Path) -> list[Path]:
         if not p.is_absolute():
             p = root / p
         p = p.resolve()
-        if p.exists() and p.is_dir():
+        if _is_dir(p):
             out.append(p)
     return out
 

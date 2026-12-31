@@ -281,6 +281,19 @@ def test_a_file_reached_through_a_link_is_in_the_index_once(base, given, event):
     assert _functions(root) == {"added"}
 
 
+@pytest.mark.parametrize("event", ["real", "link"])
+@pytest.mark.parametrize("given", ["real", "link"])
+def test_a_file_of_a_federated_subrepo_is_left_to_its_own_index(base, given, event):
+    real = _repo(base / "plain" / "repo")
+    config = '[cgh]\nsubrepos = ["sub"]\n'
+    _write(real, {"sub/m.py": "", "sub2/m.py": "", ".cgh/config.toml": config})
+    paths = {"real": real, "link": _link(base / "link", real)}
+    handler = _start(paths[given])
+    assert _taken(handler, paths[event] / "sub" / "m.py") == []
+    beside = str(paths[given] / "sub2" / "m.py")
+    assert _taken(handler, paths[event] / "sub2" / "m.py") == [beside]
+
+
 # ---------------------------------------------------------------------------
 # Cost
 # ---------------------------------------------------------------------------

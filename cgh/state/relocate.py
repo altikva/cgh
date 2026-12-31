@@ -73,27 +73,38 @@ def _copy_sqlite(src: Path, dst: Path) -> None:
         s.close()
 
 
-def _rewrite_prefix_generic(con, columns, old_prefix: str, new_prefix: str) -> int:
-    """Rewrite the leading ``old_prefix`` to ``new_prefix`` in every listed
-    (table, column). Match by a substring-equality anchor rather than LIKE so a
-    path containing a LIKE metacharacter (``%``, ``_``) cannot slip the filter,
-    and rewrite only the leading run via ``substr`` so a value that happens to
-    repeat the old root deeper inside is left intact. Identifiers come from the
-    schema itself, never a caller, but are still quoted."""
-    plen = len(old_prefix)
+def _in_root(column: str, root: str) -> str:
+    """SQL that holds when ``column`` starts with ``root`` (bound as $old): the
+    root itself, a path below it, or a name defined at its top level. A Terraform
+    file there is stored with the bare root as its directory and referenced as
+    ``<root>::var.x``. A neighbour such as ``<root>2`` does not match, and no
+    LIKE is used, since a path can hold its metacharacters."""
+    return (
+        f"({column} = $old "
+        f"OR substr({column}, 1, {len(root) + 1}) = $old || '{os.sep}' "
+        f"OR substr({column}, 1, {len(root) + 2}) = $old || '::')"
+    )
+
+
+def _rewrite_prefix_generic(con, columns, old_root: str, new_root: str) -> int:
+    """Move the values of every listed (table, column) from ``old_root`` to
+    ``new_root``. Only the leading run changes, via ``substr``, so a value that
+    happens to repeat the old root deeper inside is left intact. Identifiers
+    come from the schema itself, never a caller, but are still quoted."""
     changed = 0
     for tbl, col in columns:
         qtbl = '"' + tbl.replace('"', '""') + '"'
         qcol = '"' + col.replace('"', '""') + '"'
-        where = f"substr({qcol}, 1, ?) = ?"
+        where = _in_root(qcol, old_root)
         n = con.execute(
-            f"SELECT count(*) FROM {qtbl} WHERE {where}", [plen, old_prefix]
+            f"SELECT count(*) FROM {qtbl} WHERE {where}", {"old": old_root}
         ).fetchone()[0]
         if not n:
             continue
         con.execute(
-            f"UPDATE {qtbl} SET {qcol} = ? || substr({qcol}, ?) WHERE {where}",
-            [new_prefix, plen + 1, plen, old_prefix],
+            f"UPDATE {qtbl} SET {qcol} = $new || substr({qcol}, {len(old_root) + 1}) "
+            f"WHERE {where}",
+            {"old": old_root, "new": new_root},
         )
         changed += int(n)
     return changed
@@ -104,7 +115,7 @@ def _quote(ident: str) -> str:
 
 
 def _relocate_duckdb(
-    src: Path, dst: Path, old_prefix: str, new_prefix: str
+    src: Path, dst: Path, old_root: str, new_root: str
 ) -> tuple[int, list[str]]:
     """Build the target graph fresh and copy the source rows into it with the
     paths already rewritten.
@@ -128,7 +139,6 @@ def _relocate_duckdb(
     for p in (dst, *_sidecars(dst, (".wal",))):
         p.unlink(missing_ok=True)
 
-    plen = len(old_prefix)
     rewritten = 0
     left_out: list[str] = []
     con = duckdb.connect(str(dst))
@@ -170,19 +180,19 @@ def _relocate_duckdb(
                 if src_cols[c] in ("VARCHAR", "TEXT"):
                     rewritten += con.execute(
                         f"SELECT count(*) FROM src_db.main.{_quote(table)} "
-                        f"WHERE substr({qc}, 1, {plen}) = $old",
-                        {"old": old_prefix},
+                        f"WHERE {_in_root(qc, old_root)}",
+                        {"old": old_root},
                     ).fetchone()[0]
                     exprs.append(
-                        f"CASE WHEN substr({qc}, 1, {plen}) = $old "
-                        f"THEN $new || substr({qc}, {plen + 1}) ELSE {qc} END"
+                        f"CASE WHEN {_in_root(qc, old_root)} THEN "
+                        f"$new || substr({qc}, {len(old_root) + 1}) ELSE {qc} END"
                     )
                 else:
                     exprs.append(qc)
             con.execute(
                 f"INSERT INTO main.{_quote(table)} ({', '.join(map(_quote, shared))}) "
                 f"SELECT {', '.join(exprs)} FROM src_db.main.{_quote(table)}",
-                {"old": old_prefix, "new": new_prefix},
+                {"old": old_root, "new": new_root},
             )
             n_src = con.execute(
                 f"SELECT count(*) FROM src_db.main.{_quote(table)}"
@@ -430,7 +440,7 @@ def _open_untouched(path: Path) -> sqlite3.Connection:
 
 
 def _build_sqlite_graph(
-    src: Path, dst: Path, old_prefix: str, new_prefix: str
+    src: Path, dst: Path, old_root: str, new_root: str
 ) -> tuple[int, list[str]]:
     """The SQLite twin of _relocate_duckdb: rows into a new file, since a copied
     one keeps deleted rows readable in its free pages. Names come from this
@@ -442,10 +452,12 @@ def _build_sqlite_graph(
 
     def moved(value):
         nonlocal rewritten
-        if not isinstance(value, str) or not value.startswith(old_prefix):
+        # The three forms of _in_root.
+        below = (old_root + os.sep, old_root + "::")
+        if not isinstance(value, str) or not (f"{value}{os.sep}").startswith(below):
             return value
         rewritten += 1
-        return new_prefix + value[len(old_prefix) :]
+        return new_root + value[len(old_root) :]
 
     with (
         contextlib.closing(_open_untouched(src)) as source,
@@ -553,9 +565,10 @@ def _seed_graph(from_root: Path, to_root: Path, staging: Path) -> dict:
         return [st and (st.st_size, st.st_mtime_ns) for st in stats]
 
     before = state()
-    prefixes = (str(from_root) + os.sep, str(to_root) + os.sep)
     build = _relocate_duckdb if backend == "duckdb" else _build_sqlite_graph
-    rewritten, left_out = build(source / graph_file, staging / graph_file, *prefixes)
+    rewritten, left_out = build(
+        source / graph_file, staging / graph_file, str(from_root), str(to_root)
+    )
     symbols = _read_symbols(source / _FTS_FILE, from_root, to_root)
     if state() != before:
         raise RelocateError(f"{source} was written to during the copy")
@@ -672,8 +685,8 @@ def relocate_store(from_root: str | Path, to_root: str | Path) -> dict:
     # so every cached connection to the target is released before anything moves.
     reset_connection(to_root)
 
-    old_prefix = str(from_root) + os.sep
-    new_prefix = str(to_root) + os.sep
+    roots = (str(from_root), str(to_root))
+    old_prefix, new_prefix = (root + os.sep for root in roots)
     rewritten = 0
     left_out: list[str] = []
 
@@ -690,7 +703,7 @@ def relocate_store(from_root: str | Path, to_root: str | Path) -> dict:
         dst = to_cg / name
         if name == _DUCKDB_FILE:
             # Built, not copied: see _relocate_duckdb for why no key is updated.
-            rewritten, left_out = _relocate_duckdb(src, dst, old_prefix, new_prefix)
+            rewritten, left_out = _relocate_duckdb(src, dst, *roots)
         elif name == _CONFIG_FILE:
             shutil.copy2(src, dst)
         else:
@@ -698,9 +711,9 @@ def relocate_store(from_root: str | Path, to_root: str | Path) -> dict:
         copied.append(name)
 
     if backend != "duckdb":
-        rewritten += _rewrite_sqlite_graph(to_cg / graph_file, old_prefix, new_prefix)
+        rewritten += _rewrite_sqlite_graph(to_cg / graph_file, *roots)
     if _FTS_FILE in copied:
-        rewritten += _rewrite_fts(to_cg / _FTS_FILE, old_prefix, new_prefix)
+        rewritten += _rewrite_fts(to_cg / _FTS_FILE, *roots)
     if _CALL_LOG_FILE in copied:
         rewritten += _rewrite_call_log_refs(
             to_cg / _CALL_LOG_FILE, old_prefix, new_prefix

@@ -1030,3 +1030,103 @@ def test_with_git_status_shows_nothing_new(real_pair, monkeypatch):
         ["git", "-C", str(dst), "status", "--porcelain"], capture_output=True, text=True
     )
     assert (status.returncode, status.stdout) == (0, "")
+
+
+# ---------------------------------------------------------------------------
+# The same graph as a full index
+# ---------------------------------------------------------------------------
+
+EVERY_LANGUAGE = {
+    **FILES,
+    "main.tf": (
+        'resource "google_storage_bucket" "b" {\n  location = var.region\n}\n'
+        'module "net" {\n  source = "./net"\n  zone   = var.zone\n}\n'
+    ),
+    "vars.tf": 'variable "region" {}\nvariable "zone" {}\nlocals {\n  x = var.zone\n}\n',
+    "prod.tfvars": 'region = "ca"\n',
+    "net/net.tf": 'variable "zone" {}\noutput "z" {\n  value = var.zone\n}\n',
+    "web/api.ts": (
+        "import { fmt } from './fmt'\n"
+        "export class Api extends Base {\n  get() { return fmt(1) }\n}\n"
+    ),
+    "web/fmt.ts": "export function fmt(n: number) { return String(n) }\n",
+    "web/old.js": "const f = require('./lib')\nfunction g() { return f() }\n",
+    "web/lib.js": "module.exports = function lib() { return 1 }\n",
+    "web/Page.vue": (
+        "<script setup lang=\"ts\">\nimport { fmt } from './fmt'\n"
+        "function show() { return fmt(2) }\n</script>\n<template><p/></template>\n"
+    ),
+    "api.py": (
+        "from fastapi import FastAPI\nfrom a import helper\n\napp = FastAPI()\n\n\n"
+        "class Child(Base):\n    pass\n\n\n"
+        '# WHY: one route is enough.\n@app.get("/x")\ndef route():\n    return helper()\n'
+    ),
+    "README.md": "# Top\n\nSee [the guide](docs/guide.md) and `helper`.\n",
+    "go.mod": "module example.com/m\n",
+    "m.go": 'package main\n\nimport "example.com/m/sub"\n\nfunc main() { sub.Run() }\n',
+    "sub/s.go": "package sub\n\ntype T struct{}\n\nfunc Run() {}\n",
+    "src/lib.rs": "pub struct S;\nimpl S { pub fn go(&self) {} }\n",
+    "App.java": "class App extends Top {\n  void run() { stop(); }\n  void stop() {}\n}\n",
+    "app.rb": "class App\n  def run\n    stop\n  end\nend\n",
+    "app.cs": "class App { void Run() { Stop(); } void Stop() {} }\n",
+    "schema.sql": "CREATE TABLE t (id INT, name TEXT);\n",
+    "conf.yaml": "a:\n  b: 1\n",
+    "conf.toml": "[a]\nb = 1\n",
+    "table.csv": "a,b\n1,2\n",
+    "notes.txt": "plain words\n",
+    "package.json": '{"name": "web", "dependencies": {"vue": "3"}}\n',
+    "pyproject.toml": '[project]\nname = "m"\ndependencies = ["fastapi"]\n',
+    ".mcp.json": '{"mcpServers": {"s": {"command": "s"}}}\n',
+}
+
+
+def _every_table(root: Path) -> dict[str, list[str]]:
+    """Every row of the graph, and of the symbols."""
+    db = get_connection(root).raw
+    if (root / ".cgh" / "graph.duckdb").exists():
+        listing = "SELECT table_name FROM information_schema.tables"
+    else:
+        listing = "SELECT name FROM sqlite_master WHERE type = 'table'"
+    tables = [name for (name,) in db.execute(listing).fetchall()]
+    rows = {
+        name: sorted(map(repr, db.execute(f"SELECT * FROM {name}").fetchall()))
+        for name in tables
+        if not name.startswith("sqlite_")
+    }
+    conn = fts.get_fts_conn(root)
+    rows["symbols"] = sorted(map(repr, conn.execute("SELECT * FROM symbols")))
+    conn.close()
+    _forget()
+    return rows
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_every_table_is_the_one_of_a_full_index(
+    tmp_path, git, backend, monkeypatch, changed
+):
+    src, dst = tmp_path.resolve() / "main", tmp_path.resolve() / "wt"
+    # Not writable in every sandbox, and read like any other JSON file.
+    files = {n: t for n, t in EVERY_LANGUAGE.items() if n != ".mcp.json"}
+    for root in (src, dst):
+        _write(root, files)
+    if changed:
+        _write(
+            dst,
+            {"main.tf": files["main.tf"] + 'output "r" {\n  value = var.region\n}\n'},
+        )
+    for root in (src, dst):
+        git.commit(root)
+        for name in files:
+            os.utime(root / name, (1_900_000_000, 1_900_000_000))
+    _index(dst)
+    full = _every_table(dst)
+    shutil.rmtree(dst / ".cgh")
+    for table in ("tf_resource", "tf_var", "name_ref", "endpoint", "package", "class"):
+        assert full[table], f"nothing in {table}: this test would prove nothing"
+    _index(src)
+
+    assert _seed(monkeypatch, src, dst) == 0
+    seeded = _every_table(dst)
+    for table, rows in full.items():
+        assert seeded[table] == rows, table
+        assert not [r for r in seeded[table] if str(src) in r], table

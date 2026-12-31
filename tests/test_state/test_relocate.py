@@ -486,3 +486,29 @@ def test_relocate_takes_the_source_plugins_when_the_target_has_none(tmp_path):
     _, dst, _ = _seed_with_config(tmp_path, config)
     cfg = tomllib.loads((dst / ".cgh" / "config.toml").read_text())
     assert cfg["plugins"] == {"disabled": ["pii"]}
+
+
+@pytest.mark.parametrize("backend", ["duckdb", "sqlite"])
+def test_relocate_moves_the_root_itself_and_not_its_neighbour(
+    tmp_path, monkeypatch, backend
+):
+    # A Terraform file at the root is stored with the root as its directory, and
+    # referenced as `<root>::var.region`: neither has a separator after it.
+    from cgh.core.db import get_connection, reset_connection
+
+    monkeypatch.setenv("CGH_DB", backend)
+    src, dst = _roots(tmp_path)
+    (src / ".cgh").mkdir(parents=True)
+    kept = [f"{src}2", f"{src}2/x.tf", f"{src}2::var.a", f"see {src}", "::var.a"]
+    moved = {f"{src}{end}": f"{dst}{end}" for end in ("", "/x.tf", "::var.a")}
+    db = get_connection(src).raw
+    for value in (*kept, *moved):
+        db.execute("INSERT INTO name_ref (kind, name) VALUES ('tf_ref', ?)", [value])
+    db.commit()
+    reset_connection(src)
+
+    relocate_store(src, dst)
+
+    rows = get_connection(dst).raw.execute("SELECT name FROM name_ref").fetchall()
+    reset_connection(dst)
+    assert {name for (name,) in rows} == {*kept, *moved.values()}

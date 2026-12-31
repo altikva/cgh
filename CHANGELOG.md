@@ -159,6 +159,9 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   docs/MEMORY.md.
 
 ### Fixed
+- **`cgh init --from` moves Terraform files at the root of the repository.** They
+  kept the source's directory, so a file changed in the new checkout no longer
+  found the variables of the others (#652).
 - **`cgh index` follows `.cghignore`.** A file already indexed stayed in every
   search once a line matched it, until `cgh reset`, and in a git repository the
   incremental index brought back the files the full one had left out. Now each

@@ -44,18 +44,23 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   26 s, caddy 3 s instead of 9 s, and the graph is the same. JavaScript repos
   gain less: vue-core goes from 7 s to 4.5 s. This is for DuckDB, the default;
   a SQLite graph is still linked file by file.
+- **Search by meaning takes less than half the memory.** 320 MB instead of about
+  790, and 350 MB instead of 1.1 GB when the model loads. Most of the model is a
+  table with one row per word piece: it now stays on disk, and a search reads the
+  rows it needs. The notes found are the same, and the model on your machine is
+  used as it is.
 - **Notes are searched by meaning as soon as the model is on the machine.** It no
   longer takes `CGH_KNOWLEDGE_SEMANTIC=on`. cgh still never downloads the model:
   without it, answers are unchanged. With it, the first search starts a process
-  that takes about 750 MB until ten minutes pass without a search.
+  that takes about 320 MB until ten minutes pass without a search.
   `CGH_KNOWLEDGE_SEMANTIC=off` keeps the search by words.
-- **Search by meaning finds more notes and brings fewer wrong ones.** With
-  `CGH_KNOWLEDGE_SEMANTIC=on`, `knowledge_search` now uses IBM's
+- **Search by meaning finds more notes and brings fewer wrong ones.**
+  `knowledge_search` now uses IBM's
   `granite-embedding-107m-multilingual`. On 80 invented questions kept aside to
   judge it, the right note was found for 55, against 39 with the former model.
   The model runs in a process that ends after ten minutes without a search, so
-  the server no longer keeps its memory. **If you had it
-  on**, download the new model (see "Search by meaning" in docs/MEMORY.md): until
+  the server no longer keeps its memory. **If you had it on**,
+  download the new model (see "Search by meaning" in docs/MEMORY.md): until
   then notes are searched by words, and the log says so. `on` now means 0.64, and
   a threshold of your own has to be chosen again.
 - **`resume` is no longer asked for at every session start.** With no standing

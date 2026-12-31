@@ -624,12 +624,12 @@ import os
 class _Read:
     def __init__(self, text):
         if text == "die": os._exit(3)
-        self.ids, self.attention_mask = [len(text)], [1]
+        self.ids = [len(text)]
 class Tokenizer:
     from_file = classmethod(lambda cls, path: cls())
     def enable_truncation(self, n): pass
-    def enable_padding(self): pass
-    def encode_batch(self, texts): return [_Read(t) for t in texts]
+    def no_padding(self): pass
+    def encode(self, text): return _Read(text)
 """,
 }
 

@@ -5,7 +5,7 @@
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
 # Description: The process that holds the multilingual model. It takes about
-#              750 MB, and Python never gives all of that back, so the server
+#              320 MB, and Python never gives all of that back, so the server
 #              starts this one when a search needs it and it exits after
 #              IDLE_SECONDS without a request, or when the server closes its end.
 #              Run by cgh.core.embedder:
@@ -28,7 +28,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import numpy as np
+    from onnxruntime import InferenceSession
+
+    from cgh.core.onnx_on_disk import Table
 
 HEADER = struct.Struct("<ii")
 MODEL_FILE = "model.onnx"
@@ -39,25 +44,16 @@ IDLE_SECONDS = 600.0
 # Tokens read from a text, and texts read at once.
 _TOKENS = 128
 _BATCH = 16
+# The input that holds the numbers of the word pieces.
+_IDS = "input_ids"
 
 
 class Model:
     """An ONNX sentence encoder whose first token carries the meaning."""
 
     def __init__(self, folder: Path) -> None:
-        import onnxruntime
-        from tokenizers import Tokenizer
-
-        self._tokenizer = Tokenizer.from_file(str(folder / TOKENIZER_FILE))
-        self._tokenizer.enable_truncation(_TOKENS)
-        self._tokenizer.enable_padding()
-        options = onnxruntime.SessionOptions()
-        options.intra_op_num_threads = min(4, os.cpu_count() or 1)
-        # Without the arena, a large batch does not keep its memory.
-        options.enable_cpu_mem_arena = False
-        self._session = onnxruntime.InferenceSession(
-            str(folder / MODEL_FILE), options, providers=["CPUExecutionProvider"]
-        )
+        self._read = _reader(folder / TOKENIZER_FILE)
+        self._session, self._rows, self._table = _session(folder / MODEL_FILE)
         self._inputs = {i.name for i in self._session.get_inputs()}
 
     def embed(self, texts: list[str]) -> np.ndarray:
@@ -65,20 +61,63 @@ class Model:
 
         rows = []
         for start in range(0, len(texts), _BATCH):
-            read = self._tokenizer.encode_batch(texts[start : start + _BATCH])
-            ids = np.array([r.ids for r in read], dtype=np.int64)
+            read = [self._read(text) for text in texts[start : start + _BATCH]]
+            ids = np.zeros((len(read), max(map(len, read))), dtype=np.int64)
+            mask = np.zeros_like(ids)
+            for row, pieces in enumerate(read):
+                ids[row, : len(pieces)] = pieces
+                mask[row, : len(pieces)] = 1
             feed = {
-                "input_ids": ids,
-                "attention_mask": np.array(
-                    [r.attention_mask for r in read], dtype=np.int64
-                ),
+                _IDS: ids,
+                "attention_mask": mask,
                 "token_type_ids": np.zeros_like(ids),
             }
             feed = {name: v for name, v in feed.items() if name in self._inputs}
-            rows.append(self._session.run(None, feed)[0][:, 0])
+            if self._table is not None:
+                feed[self._rows] = self._table.read(ids)
+            # A copy, or each batch would keep the vectors of all its pieces.
+            rows.append(self._session.run(None, feed)[0][:, 0].copy())
         matrix = np.vstack(rows).astype("<f4")
         norms = np.linalg.norm(matrix, axis=1, keepdims=True)
         return matrix / np.where(norms == 0, 1.0, norms)
+
+
+def _reader(path: Path) -> Callable[[str], list[int]]:
+    """What turns a text into the model's word pieces."""
+    from cgh.core.light_tokenizer import LightTokenizer
+
+    try:
+        return LightTokenizer(path, _TOKENS).encode
+    except Exception:
+        from tokenizers import Tokenizer
+
+        full = Tokenizer.from_file(str(path))
+        full.enable_truncation(_TOKENS)
+        full.no_padding()
+        return lambda text: full.encode(text).ids
+
+
+def _session(path: Path) -> tuple[InferenceSession, str | None, Table | None]:
+    """The loaded model, and the table of word pieces when it stays on disk with
+    the name of the input that takes its rows."""
+    import onnxruntime
+
+    from cgh.core.onnx_on_disk import split_model
+
+    def load(model: str | bytes) -> InferenceSession:
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = min(4, os.cpu_count() or 1)
+        # Without the arena, a large batch does not keep its memory.
+        options.enable_cpu_mem_arena = False
+        return onnxruntime.InferenceSession(
+            model, options, providers=["CPUExecutionProvider"]
+        )
+
+    try:
+        model, name, table = split_model(path, _IDS)
+        return load(model), name, table
+    except Exception:
+        return load(str(path)), None, None
 
 
 def serve(folder: Path, requests: BinaryIO, answers: BinaryIO, idle: float) -> None:

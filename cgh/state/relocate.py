@@ -13,18 +13,24 @@
 #              absolute-root prefix, one prefix rewrite fixes them together,
 #              independent of which column holds them. The caller then runs an
 #              incremental reindex, which touches only the files that differ.
+#              relocate_store serves `cgh init --from`; seed_graph, for
+#              `cgh index --from`, brings the graph and the symbols alone.
 
 from __future__ import annotations
 
+import contextlib
+import filecmp
 import json
 import os
 import re
 import shutil
 import sqlite3
+import sys
 from pathlib import Path
 
 from cgh.core.config import state_dir_for
 from cgh.core.db import _DUCKDB_FILE, _SQLITE_FILE, _backend, reset_connection
+from cgh.state.index_lock import SEED_DIR
 from cgh.state.scan_meta import _meta_path, read_meta
 
 # Files carried from the source store. The graph file is chosen by backend.
@@ -389,6 +395,253 @@ def _keep_target_plugins(config_path: Path, target_text: str | None) -> bool:
         return False
     config_path.write_text(edited, encoding="utf-8")
     return True
+
+
+# Whether SQLite can read a database that has a -wal file without touching the
+# files beside it. The readonly_shm option that promises it is a Unix one.
+_READS_WAL_UNTOUCHED = sys.platform != "win32"
+
+# What the target takes from the source's scan record. module_sources carries the
+# fingerprint that has the Terraform files parsed again under other settings.
+_META_KEPT = ("indexed_at", "git_head", "git_branch", "stats", "graph_format")
+_META_KEPT += ("module_sources",)
+
+
+def _open_untouched(path: Path) -> sqlite3.Connection:
+    """Open a SQLite database for reading so that no file changes beside it.
+
+    A plain read-only connection creates or rewrites the -wal and -shm files.
+    ``immutable`` avoids it but skips the -wal, so it serves only when that is
+    empty. Sizes are read with stat: opening the file here, then closing it,
+    would drop the locks this process may hold on it."""
+
+    def size(suffix: str) -> int:
+        side = path.with_name(path.name + suffix)
+        return side.stat().st_size if side.exists() else 0
+
+    if size("-journal"):
+        raise RelocateError(f"{path} was left in the middle of a write")
+    mode = "immutable=1"
+    if size("-wal"):
+        if not _READS_WAL_UNTOUCHED:
+            raise RelocateError(f"{path} cannot be read here without changing it")
+        mode = "readonly_shm=1"
+    return sqlite3.connect(f"{path.as_uri()}?mode=ro&{mode}", uri=True)
+
+
+def _build_sqlite_graph(
+    src: Path, dst: Path, old_prefix: str, new_prefix: str
+) -> tuple[int, list[str]]:
+    """The SQLite twin of _relocate_duckdb: rows into a new file, since a copied
+    one keeps deleted rows readable in its free pages. Names come from this
+    version's schema, unquoted: SQLite reads a quoted column that is missing as
+    a string, where this must fail."""
+    from cgh.core.db_sqlite import SQLiteGraphDB
+
+    rewritten = 0
+
+    def moved(value):
+        nonlocal rewritten
+        if not isinstance(value, str) or not value.startswith(old_prefix):
+            return value
+        rewritten += 1
+        return new_prefix + value[len(old_prefix) :]
+
+    with (
+        contextlib.closing(_open_untouched(src)) as source,
+        contextlib.closing(SQLiteGraphDB(str(dst))) as graph,
+    ):
+        for (table,) in graph.raw.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name NOT LIKE 'sqlite_%'"
+        ).fetchall():
+            cols = [r[1] for r in graph.raw.execute(f"PRAGMA table_info({table})")]
+            rows = source.execute(f"SELECT {', '.join(cols)} FROM {table}")
+            graph.raw.executemany(
+                f"INSERT INTO {table} VALUES ({', '.join('?' * len(cols))})",
+                (tuple(map(moved, row)) for row in rows),
+            )
+        graph.raw.commit()
+    return rewritten, []
+
+
+def _read_symbols(src: Path, from_root: Path, to_root: Path) -> list[tuple]:
+    """The source's symbols of the files the target has, with their new paths.
+    Findings are kept with them and belong to the source's scanners."""
+    old_prefix, new_prefix = str(from_root) + os.sep, str(to_root) + os.sep
+    here: dict[str, bool] = {}
+    rows = []
+    with contextlib.closing(_open_untouched(src)) as con:
+        for sym_id, path, *rest in con.execute(
+            "SELECT sym_id, file_path, kind, name, start_line, end_line, docstring "
+            "FROM symbols WHERE kind <> 'finding'"
+        ):
+            if not path.startswith(old_prefix) or not sym_id.startswith(old_prefix):
+                continue
+            target = new_prefix + path[len(old_prefix) :]
+            if target not in here:
+                here[target] = os.path.isfile(target)
+            if here[target]:
+                rows.append((new_prefix + sym_id[len(old_prefix) :], target, *rest))
+    return rows
+
+
+def _mark_other_contents(graph, from_root: Path, to_root: Path) -> None:
+    """Have the next pass parse every file whose bytes may not be the indexed
+    ones. That pass compares git blobs, and an index can hold an edit that was
+    never committed under the blob of its HEAD; nor does it see an edit that is
+    not committed in the target."""
+    prefix = str(to_root) + os.sep
+    for path, mtime in graph.list_node_fields("File", ["path", "mtime"]):
+        if mtime is None or not path.startswith(prefix):
+            continue
+        twin = from_root / path[len(prefix) :]
+        try:
+            as_indexed = abs(twin.stat().st_mtime - float(mtime)) <= 0.01
+            same = as_indexed and filecmp.cmp(twin, path, shallow=False)
+        except OSError:
+            same = False
+        if not same:
+            graph.stamp_file(path, -1.0)
+
+
+def seed_graph(from_root: str | Path, to_root: str | Path) -> dict:
+    """Give ``to_root`` the graph and the symbol index of ``from_root``, and
+    nothing else of its store. The target's ``.cgh`` must exist, and an
+    incremental pass must follow.
+
+    All is read and built in ``.cgh/seed.tmp`` first, under the index lock. Any
+    failure raises RelocateError, with the target's store as it was."""
+    from cgh.state.index_lock import drop_seed_leftovers, index_lock
+
+    from_root, to_root = Path(from_root).resolve(), Path(to_root).resolve()
+    try:
+        with index_lock(to_root):
+            staging = state_dir_for(to_root) / SEED_DIR
+            staging.mkdir(mode=0o700)
+            try:
+                return _seed_graph(from_root, to_root, staging)
+            finally:
+                drop_seed_leftovers(to_root)
+    except RelocateError:
+        raise
+    except Exception as exc:  # each backend has its own errors
+        raise RelocateError(f"{from_root} cannot be copied ({exc})") from exc
+
+
+def _seed_graph(from_root: Path, to_root: Path, staging: Path) -> dict:
+    from cgh.state.scan_meta import GRAPH_FORMAT, git_tree_blob_shas
+
+    source = state_dir_for(from_root)
+    backend = _backend(from_root)
+    graph_file = _DUCKDB_FILE if backend == "duckdb" else _SQLITE_FILE
+    for name in (graph_file, _FTS_FILE):
+        if not (source / name).exists():
+            raise RelocateError(f"no {name} under {source} to seed from")
+    meta = read_meta(from_root) or {}
+    if meta.get("root") != str(from_root):
+        raise RelocateError(f"no index of {from_root} was finished there")
+    if meta.get("graph_format") != GRAPH_FORMAT:
+        raise RelocateError(f"{from_root} was indexed by another version of cgh")
+    if git_tree_blob_shas(to_root) is None:
+        raise RelocateError(f"{to_root} has no git commit to compare with")
+
+    def state() -> list:
+        files = _sidecars(source / graph_file, ("", ".wal", "-wal"))
+        files += _sidecars(source / _FTS_FILE, ("", "-wal"))
+        stats = [p.stat() if p.exists() else None for p in files]
+        return [st and (st.st_size, st.st_mtime_ns) for st in stats]
+
+    before = state()
+    prefixes = (str(from_root) + os.sep, str(to_root) + os.sep)
+    build = _relocate_duckdb if backend == "duckdb" else _build_sqlite_graph
+    rewritten, left_out = build(source / graph_file, staging / graph_file, *prefixes)
+    symbols = _read_symbols(source / _FTS_FILE, from_root, to_root)
+    if state() != before:
+        raise RelocateError(f"{source} was written to during the copy")
+
+    if backend == "duckdb":
+        from cgh.core.db_duckdb import DuckDBGraphDB as Graph
+    else:
+        from cgh.core.db_sqlite import SQLiteGraphDB as Graph
+    with contextlib.closing(Graph(str(staging / graph_file))) as graph:
+        _mark_other_contents(graph, from_root, to_root)
+
+    kept = {k: meta[k] for k in _META_KEPT if k in meta}
+    _install(to_root, staging, graph_file, symbols, {**kept, "root": str(to_root)})
+    return {
+        "copied": [graph_file, "symbols"],
+        "rewritten_rows": rewritten + len(symbols),
+        "left_out": left_out,
+    }
+
+
+def _install(
+    to_root: Path, staging: Path, graph_file: str, symbols: list[tuple], meta: dict
+) -> None:
+    """Put the built graph, the symbols and the scan record in place, or put
+    back what was there.
+
+    The record first names ``staging`` as its root. A run killed before the end
+    leaves it so, and the next index, which takes the store for one built
+    elsewhere, builds it again from the files."""
+    from cgh.core import fts
+
+    state = staging.parent
+    record = _meta_path(to_root)
+    had_fts = (state / _FTS_FILE).exists()
+    for name, content in (("pending", {"root": str(staging)}), ("done", meta)):
+        text = json.dumps(content, indent=2) + "\n"
+        (staging / name).write_text(text, encoding="utf-8")
+    old = staging / "old"
+    old.mkdir()
+    if record.exists():
+        shutil.copy2(record, old / record.name)
+    # Both backends: a graph.duckdb left there would be read before the new
+    # graph.sqlite.
+    replaced = [
+        p
+        for name in (_DUCKDB_FILE, _SQLITE_FILE)
+        for p in _sidecars(state / name, ("", ".wal", "-wal", "-shm", "-journal"))
+        if p.exists()
+    ]
+    reset_connection(to_root)
+    con = fts.get_fts_conn(to_root)
+    committed = False
+    try:
+        # The target's own file, in one transaction: its memory, plans, pages
+        # and forced files stay in it untouched.
+        con.execute("BEGIN IMMEDIATE")
+        con.execute("DELETE FROM symbols")
+        con.executemany(
+            "INSERT INTO symbols (sym_id, file_path, kind, name, start_line, "
+            "end_line, docstring) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            symbols,
+        )
+        fts._rebuild_indexes(con)
+        os.replace(staging / "pending", record)
+        for path in replaced:
+            os.replace(path, old / path.name)
+        os.replace(staging / graph_file, state / graph_file)
+        fts.commit(con)
+        committed = True
+        os.replace(staging / "done", record)
+    except BaseException:
+        con.rollback()
+        con.close()
+        if not committed:
+            if not (staging / graph_file).exists():  # it was put in place
+                (state / graph_file).unlink()
+            if not (old / record.name).exists():
+                record.unlink(missing_ok=True)
+            # The record last: until then it says that the store is not whole.
+            for path in sorted(old.iterdir(), key=lambda p: p.name == record.name):
+                os.replace(path, state / path.name)
+            if not had_fts:
+                for path in _sidecars(state / _FTS_FILE, ("", "-wal", "-shm")):
+                    path.unlink(missing_ok=True)
+        raise
+    con.close()
 
 
 def relocate_store(from_root: str | Path, to_root: str | Path) -> dict:

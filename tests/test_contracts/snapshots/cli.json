@@ -517,6 +517,7 @@
       "index": {
         "options": [
           "--force",
+          "--from",
           "--help",
           "--method",
           "--no-claude-state",

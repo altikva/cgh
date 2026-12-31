@@ -354,6 +354,21 @@ def test_findings_are_not_copied(pair, monkeypatch):
     assert not [n for n, b in _bytes(dst / ".cgh").items() if b"zqfinding" in b]
 
 
+def test_a_plain_index_later_scans_the_unchanged_files(pair, monkeypatch):
+    """The only pass that makes the findings that were not copied."""
+    src, dst = pair
+    for name in HERE:
+        os.utime(dst / name, (2_000_000_000, 2_000_000_000))
+    scanned: list[str] = []
+    monkeypatch.setattr(
+        indexer, "_run_scanners", lambda root, path, *a: scanned.append(path.name)
+    )
+    assert _seed(monkeypatch, src, dst) == 0
+    assert scanned == []
+    assert _cgh(monkeypatch, "index", "--root", dst, "--no-claude-state") == 0
+    assert sorted(set(scanned)) == ["a.py", "b.py", "guide.md"]
+
+
 def test_nothing_is_written_outside_the_state_dir(pair, monkeypatch, tmp_path):
     src, dst = pair
     before, home = _outside(dst), _bytes(tmp_path / "home")

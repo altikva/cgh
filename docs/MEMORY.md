@@ -36,7 +36,8 @@ that connects:
 `knowledge_search` matches words. It can also add the notes closest in meaning,
 so a question worded otherwise than the note, or asked in another language,
 still finds it. It is on **once its model is on the machine**. cgh never
-downloads it. The model takes about 320 MB of memory while notes are searched.
+downloads it. The model takes about 320 MB of memory while notes are searched,
+for each cgh server that searches: several servers at once each load their own.
 
 To install it:
 

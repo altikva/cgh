@@ -4,7 +4,6 @@
 # __copyright__ = "Copyright 2026 ALTIKVA."
 # __licence__ = "Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)"
 # -#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#-#
-# Description: Takes the table of word pieces out of an ONNX model. In a
 # Description: The multilingual model in less memory: its table of word pieces
 #              stays on disk, and a dictionary cuts texts into pieces.
 

@@ -170,8 +170,11 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   exit code 2, writes nothing, and gives the two commands to choose from.
   Without `--root`, or with `--root .`, it still goes up to the parent and says
   so (#646).
-- **`cgh --root <dir> index` indexes `<dir>`.** A `--root` given before the
-  command was dropped, and the current directory was indexed instead (#646).
+- **`cgh --root <dir> <command>` works on `<dir>`, for every command.** A
+  `--root` given before the command was dropped without a word, and the current
+  directory was used instead, by `reset`, `init`, `setup` and `force-index` too.
+  Plugin commands are covered. A `--root` after the command wins when both are
+  given (#646, #724).
 - **`cgh federate remove` on the last subrepo removes the `subrepos` line** from
   `.cgh/config.toml` instead of leaving `subrepos = []` (#646).
 - **Calls between functions written inside another one are in the JavaScript and

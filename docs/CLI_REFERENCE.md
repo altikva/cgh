@@ -10,6 +10,9 @@ Global flag available on all commands:
 --root <DIR>    Target a different project root (default: current directory)
 ```
 
+It goes before or after the command. Given in both places, the one after the
+command wins.
+
 A command goes up from there to the nearest directory with a `.cgh/`. The home
 directory is passed over: `~/.cgh/` holds your settings and does not make home a
 project. When nothing else is found, a command that needs an index writes

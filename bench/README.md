@@ -107,6 +107,8 @@ or when that folder is a link, belongs to or can be written by someone else.
 - **Not seen**: a full path or `python -m cgh` inside a script, a name built in
   pieces, the files of cgh read from the disk. If the profile of your shell
   puts its own folders first on the `PATH`, only the log is left to tell.
+- **False alarm**: text the agent writes through the shell (`cat > f <<EOF`) stops
+  a run without cgh when one of its lines starts with `cgh`.
 - **Settings**: the `CGH_*` variables of your machine are left out, and named on
   the screen. `--semantic on|off` (`off` by default) sets `CGH_KNOWLEDGE_SEMANTIC`
   on every side; `on` is refused when the model is not there. Your `~/.cgh` is
@@ -115,6 +117,10 @@ or when that folder is a link, belongs to or can be written by someone else.
   changed), the setting, and whether the model was there.
 - **A stopped run** is in no total and no median. Its cost is printed and kept in
   `stopped.jsonl` in the work folder. The runs finished before it are kept.
+- **Unknown cost**: a run that goes past its time limit, or whose log has no result
+  line, stops the bench but may have spent money. That cost is not in the total
+  printed, nor in `stopped.jsonl`, where `agent_tasks.py` writes 0 for a log
+  without a result line.
 
 ## Re-selecting the tier-2 PRs
 

@@ -30,7 +30,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from cgh.core.config import state_dir_for
+from cgh.core.config import project_dirs, state_dir_for
 
 # Words in a search pattern that are syntax, not a name worth looking up.
 _NOT_NAMES = frozenset(
@@ -108,7 +108,7 @@ def _configured(path: Path, key: str = "answers") -> bool | None:
 
 def repo_root(start: Path) -> Path | None:
     """The nearest directory at or above ``start`` that holds a cgh FTS index."""
-    for p in (start, *start.parents):
+    for p in project_dirs(start):
         if (state_dir_for(p) / "fts.db").is_file():
             return p
     return None

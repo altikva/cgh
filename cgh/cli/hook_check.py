@@ -31,7 +31,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from cgh.core.config import find_cgh_root, global_config_path, state_dir_for
+from cgh.core.config import (
+    find_cgh_root,
+    find_rules_root,
+    global_config_path,
+    state_dir_for,
+)
 
 MODES = ("enforce", "advise", "off")
 # Provisional default, pending the maintainer's choice between enforce and
@@ -239,7 +244,7 @@ def _decide(
             )
             _note(why if scope is None else f"{why}, rules of {root} not applied")
 
-    cwd_root = find_cgh_root(cwd)
+    cwd_root = find_rules_root(cwd)
     if cwd_root is not None:
         one(cwd_root, None, GIT_TIMEOUT_S)
     try:

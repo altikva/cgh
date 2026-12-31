@@ -151,6 +151,16 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   docs/MEMORY.md.
 
 ### Fixed
+- **cgh no longer takes your home directory for a project.** `~/.cgh/` holds your
+  settings, but a command run in a new project below home found it on the way up:
+  `cgh index` and `cgh reset` read every file under home, and notes went to
+  `~/.cgh/`. The home directory is now passed over. Without another index, the
+  command stops, writes nothing and gives `cgh init`; hooks do nothing. A home
+  directory you made a project works from home itself or with `--root ~`. In home
+  without a graph, `cgh index` stops too: `cgh init` is how to ask for it.
+  Nothing in `~/.cgh/` is deleted. Notes taken there from a directory without a
+  project stay readable with `--root ~`, and the `cgh-rule` lines recorded there
+  still apply to that directory (#725).
 - **`cgh index --root <dir>` no longer writes into the index of a parent.** When
   `<dir>` has no index and a directory above it has one, the command stops with
   exit code 2, writes nothing, and gives the two commands to choose from.

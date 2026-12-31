@@ -1042,6 +1042,7 @@ def main() -> None:
     _register_inspect(sub)
     _register_analysis(sub)
     _register_state_and_hooks(sub)
+    core_commands = frozenset(sub.choices)
 
     # Load installed plugins BEFORE parse_args so their parsers register
     # and their CLI verbs exist. The repo root isn't parsed yet, so config
@@ -1080,10 +1081,13 @@ def main() -> None:
     # --json output and piping.
     _NO_ROOT_WALK = {"init", "setup", "path", "_serve_owner", "_reindex_hook"}
     if args.cmd not in _NO_ROOT_WALK and getattr(args, "root", None):
-        from cgh.core.config import find_cgh_root
+        from cgh.core.config import find_cgh_root, find_rules_root
 
-        discovered = find_cgh_root(args.root)
+        find = find_rules_root if args.cmd == "check" else find_cgh_root
+        discovered = find(args.root)
         asked = Path(args.root).resolve()
+        if args.cmd in core_commands and not args.cmd.startswith("_"):
+            _stop_without_index(args, asked, discovered)
         if discovered is not None and discovered != asked:
             # "." means "here" and walks up like no --root at all: the reindex
             # hook cgh installs passes it, from whatever directory it runs in.
@@ -1188,20 +1192,86 @@ def _no_index_there(asked: Path, parent: Path) -> str:
 
     Going on would write into the index of ``parent``, which nobody named."""
     from cgh.cli.init_report import shell_command
-    from cgh.core.config import GLOBAL_DIR
 
-    lines = [
-        f"{asked} has no cgh index, but its parent {parent} has one. "
-        "Nothing was indexed.",
-        "To give it an index of its own: "
-        + shell_command(["cgh", "init", "--root", str(asked)]),
-    ]
-    # The .cgh/ of the home directory holds the user's settings. Indexing home
-    # because of it would read every project the user has.
-    if parent != GLOBAL_DIR.parent.resolve():
-        lines.append(
+    return "\n".join(
+        [
+            f"{asked} has no cgh index, but its parent {parent} has one. "
+            "Nothing was indexed.",
+            "To give it an index of its own: "
+            + shell_command(["cgh", "init", "--root", str(asked)]),
             "To index the parent, this directory included: "
-            + shell_command(["cgh", "index", "--root", str(parent)])
+            + shell_command(["cgh", "index", "--root", str(parent)]),
+        ]
+    )
+
+
+# Commands that write a graph: without an index they exit 2, the others 1.
+_WRITE_GRAPH = {"index", "watch", "force-index"}
+# Commands that need no project, or answer for themselves without one (check).
+_NO_INDEX_NEEDED = {
+    *("parsers", "ensurepath", "examples", "plugins", "guard", "hooks"),
+    *("check", "serve"),
+}
+# Commands that report on a directory whether it has an index or not.
+_DIAGNOSTICS = {"status", "doctor", "stop"}
+
+
+def _stop_without_index(
+    args: argparse.Namespace, asked: Path, found: Path | None
+) -> None:
+    """Exit when only the home directory above ``asked`` has a state dir, or
+    when ``asked`` is home and the command would index it for the first time.
+
+    ~/.cgh holds the user's settings: going on would read or write there for a
+    directory that never had an index. Returns when the command may run."""
+    from cgh.core.config import has_graph, home_passed_over, is_global_root
+
+    cmd = args.cmd
+    if cmd == "backend" and not args.target:
+        return
+    if cmd == "knowledge" and args.knowledge_cmd == "promote":
+        return  # names its stores itself, with --from and --to
+    if found == asked:
+        indexes = cmd in {*_WRITE_GRAPH, "reset", "backend"}
+        if not indexes or not is_global_root(asked) or has_graph(asked):
+            return
+        what, home = f"{asked} has no cgh index: ~/.cgh only holds your settings.", None
+    else:
+        home = home_passed_over(asked) if found is None else None
+        if home is None or cmd in _NO_INDEX_NEEDED:
+            return
+        what = f"No cgh index in {asked}."
+    print(_no_index_message(cmd, asked, what, home), file=sys.stderr)
+    if cmd in _DIAGNOSTICS:
+        return
+    if getattr(args, "json", False):
+        import json
+
+        print(json.dumps({"error": what}))
+    raise SystemExit(2 if cmd in _WRITE_GRAPH else 1)
+
+
+def _no_index_message(cmd: str, asked: Path, what: str, home: Path | None) -> str:
+    """``what``, then the commands to run: `cgh init`, and the same command on
+    ``home`` when the user made a project of it (a graph exists there)."""
+    from cgh.cli.init_report import shell_command
+    from cgh.core.config import has_graph
+
+    init = ["cgh", "init"]
+    if asked != Path.cwd().resolve():
+        init += ["--root", str(asked)]
+    if home is None:
+        return f"{what}\nTo index your whole home directory: {shell_command(init)}"
+    lines = [
+        f"{what} ~/.cgh holds your settings, it does not make your home "
+        "directory a project.",
+        f"To index this directory: {shell_command(init)}",
+    ]
+    # These two take --root after their own subcommand only.
+    if has_graph(home) and cmd not in {"knowledge", "artifact"}:
+        lines.append(
+            "To use the index of your home directory: "
+            + shell_command(["cgh", cmd, "--root", str(home)])
         )
     return "\n".join(lines)
 

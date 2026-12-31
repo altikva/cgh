@@ -9,8 +9,8 @@
 #              agent usage block in CLAUDE.md/AGENTS.md, the MCP wiring, the cgh
 #              skills and usage rule). On a sprint branch that already carries
 #              them, those writes show up as committable changes an agent can
-#              land by accident. hide_footprint does the housekeeping the
-#              ondonne sprint script did by hand: mark the tracked files init
+#              land by accident. hide_footprint does the housekeeping a
+#              sprint script did by hand: mark the tracked files init
 #              modified as skip-worktree, and add the untracked ones it created
 #              to .git/info/exclude. Best-effort throughout: a git failure
 #              leaves the files in place, it never aborts init. Only acts inside

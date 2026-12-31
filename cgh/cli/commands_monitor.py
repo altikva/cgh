@@ -1102,7 +1102,7 @@ def _backend_status_line(root: str) -> str:
 def _format_subrepos_cell(subrepos: list[dict]) -> str:
     """One-liner for the Subrepos row in `cgh status`.
 
-    Compact: `2 federated · ondonne-frontend [up :54052], ondonne-infra [idle]`.
+    Compact: `2 federated · shop-frontend [up :54052], shop-infra [idle]`.
     Empty: dim "none".
     """
     if not subrepos:

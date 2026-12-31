@@ -320,8 +320,8 @@ def has_graph(root: Path) -> bool:
 def _claude_project_slug_from_abs(abs_path: str) -> str:
     """Slug Claude Code uses for ~/.claude/projects/<slug>/.
 
-    Every path separator becomes a dash. On POSIX ``/Users/joy/x`` becomes
-    ``-Users-joy-x`` (the leading slash gives the leading dash). On Windows
+    Every path separator becomes a dash. On POSIX ``/Users/dev/x`` becomes
+    ``-Users-dev-x`` (the leading slash gives the leading dash). On Windows
     ``C:\\Users\\x`` becomes ``C--Users-x``: the drive colon and each
     backslash both turn into a dash. Verified against real Claude Code
     project directories on both platforms.
@@ -842,7 +842,7 @@ max_file_size_kb = 500
 # is reported in the answer (`partial`, `warnings`). The machine-wide default lives
 # in the global ~/.cgh/config.toml as knowledge_namespaces_global (bootstrapped
 # to ["org-platform"]); set it to [] there to unsubscribe the whole machine.
-# knowledge_namespaces = ["org-platform", "akonteo"]
+# knowledge_namespaces = ["org-platform", "team-notes"]
 
 [parsers]
 # Uncomment to restrict which parsers are active:

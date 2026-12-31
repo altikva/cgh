@@ -17,6 +17,7 @@ import pytest
 
 from bench import _util
 from bench import agent_trial as trial
+from cgh import __version__
 
 
 @pytest.fixture
@@ -89,7 +90,7 @@ def test_a_second_launch_keeps_the_first_results(work, tmp_path, monkeypatch):
 
     monkeypatch.setattr(trial, "checkout", checkout)
     said = {"git": "abc1234"}
-    done = json.dumps({"type": "result", "total_cost_usd": 0.1, "num_turns": 1})
+    done = _transcript("connected")
 
     def fake_run(args, **_kw):
         short = args[0] == "git" or args[1] == "--version"
@@ -104,7 +105,7 @@ def test_a_second_launch_keeps_the_first_results(work, tmp_path, monkeypatch):
     rows = _util.read_jsonl(results / "agent_trial.jsonl")
     seen = [f"{r['model']} {r['claude_version']}" for r in rows]
     assert seen == ["m1 1.0", "m1 1.0", "m2 2.0", "m2 2.0"]
-    assert {r["cgh_version"] for r in rows} == {f"{trial.__version__}+abc1234"}
+    assert {r["cgh_version"] for r in rows} == {f"{__version__}+abc1234"}
     assert all(r["started"] and r["solved"] for r in rows)
 
 
@@ -135,7 +136,7 @@ def _run_session(arm, tmp_path, monkeypatch, transcript):
     monkeypatch.setattr(subprocess, "run", fake_run)
     trial.WORK_DIR.mkdir(parents=True)
     _tree, row = trial.session(
-        {"id": "t"}, arm, "x", "do it", tmp_path, "m", 1.0, "now"
+        {"id": "t"}, arm, "x", "do it", tmp_path, "m", 1.0, "now", "off"
     )
     return calls, row
 
@@ -158,3 +159,39 @@ def test_the_arms_with_cgh_count_its_calls(work, tmp_path, monkeypatch):
 def test_a_cgh_server_that_failed_stops_the_trial(work, tmp_path, monkeypatch):
     with pytest.raises(trial.BenchError, match="did not start"):
         _run_session("answers-off", tmp_path, monkeypatch, _transcript("failed"))
+
+
+def test_a_stopped_run_keeps_the_paid_lines_and_its_cost_apart(
+    work, tmp_path, monkeypatch, capsys
+):
+    from bench import arm_guard
+
+    results = tmp_path / "results"
+    monkeypatch.setattr(trial, "RESULTS_DIR", results)
+    monkeypatch.setattr(_util, "RESULTS_DIR", results)
+    monkeypatch.setattr(trial, "versions", lambda: {})
+    monkeypatch.setattr(trial, "make_venv", lambda _t: tmp_path)
+    monkeypatch.setattr(trial, "required_tests", lambda _t, _v: ({"t"}, {"t"}))
+    monkeypatch.setattr(trial, "passing_tests", lambda *_a: {"t"})
+    monkeypatch.setattr(trial, "export", lambda *_a: None)
+
+    def session(_task, _arm, name, *_a):
+        if name == "flask-5736-answers-on-0":
+            arm_guard.stop(work, name, "no server", 0.5)
+        tokens = {"input_tokens": 1, "output_tokens": 1, "denied_reads": 0}
+        return tmp_path, {"cost_usd": 0.1, "turns": 1, **tokens}
+
+    monkeypatch.setattr(trial, "session", session)
+    assert trial.main(["--tasks", "flask-5736", "--max-total-usd", "10"]) == 1
+    (row,) = _util.read_jsonl(results / "agent_trial.jsonl")
+    assert (row["arm"], row["knowledge_semantic"]) == ("answers-off", "off")
+    assert {"cgh_version", "semantic_model"} <= set(row)
+    said = capsys.readouterr()
+    assert "total cost=0.10" in said.out and "answers-on" not in said.out
+    assert "$0.50" in said.err and "spent $0.80" in said.err
+
+
+def test_the_setting_reaches_the_server(tmp_path):
+    _hooks, servers = trial.agent_config(tmp_path, "on")
+    env = json.loads(servers)["mcpServers"]["cgh"]["env"]
+    assert env["CGH_KNOWLEDGE_SEMANTIC"] == "on"

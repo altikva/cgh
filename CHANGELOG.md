@@ -151,6 +151,13 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   docs/MEMORY.md.
 
 ### Fixed
+- **A repository indexed twice is no longer silent.** In a folder outside git
+  that holds a repo and its linked worktrees, every checkout is indexed and each
+  symbol appears once per folder. `cgh init`, `cgh index` and `cgh watch` now
+  name the folders and give the `.cghignore` lines that keep only one, and what
+  the `cgh reset` needed afterwards loses. `scan_repo` and `incremental_reindex`
+  answer the same under `same_repository`. Nothing is skipped on its own: two
+  worktrees often hold different code (#647).
 - **A notes store that cannot be read is named, instead of reading as an empty
   one.** `knowledge_search`, `knowledge_list`, `decide` and `resume(scope="all")`
   answered as if a damaged or denied store held nothing, so an agent took a known

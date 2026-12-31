@@ -52,8 +52,9 @@ def register_knowledge_parser(sub) -> None:
     pr.add_argument(
         "--from",
         dest="from_",
-        default=".",
-        help="Source repo/worktree root (default: the current directory)",
+        default=None,
+        help="Source repo/worktree root (default: a --root given before the "
+        "command, else the current directory)",
     )
     pr.add_argument(
         "--to",
@@ -282,12 +283,12 @@ def _fail(msg: str, as_json: bool) -> None:
     raise SystemExit(1)
 
 
-def _store_root(as_json: bool) -> Path:
+def _store_root(args: argparse.Namespace) -> Path:
     from cgh.core.config import find_cgh_root
 
-    root = find_cgh_root(Path.cwd())
+    root = find_cgh_root(getattr(args, "root", None) or Path.cwd())
     if root is None:
-        _fail("Not inside a cgh project (no .cgh/ found)", as_json)
+        _fail("Not inside a cgh project (no .cgh/ found)", bool(args.json))
     return root  # type: ignore[return-value]
 
 
@@ -299,7 +300,7 @@ def _cmd_outcome(args: argparse.Namespace) -> None:
     )
 
     as_json = bool(args.json)
-    root = _store_root(as_json)
+    root = _store_root(args)
     entry_id = int(args.entry_id or 0)
     if not entry_id and args.query.strip():
         hits = knowledge_search(
@@ -346,7 +347,7 @@ def _cmd_outcomes(args: argparse.Namespace) -> None:
     from cgh.state.call_log import knowledge_export, knowledge_outcome_scores
 
     as_json = bool(args.json)
-    root = _store_root(as_json)
+    root = _store_root(args)
     entries, files = knowledge_outcome_scores(repo_root=root)
     titles = {r["id"]: r["title"] for r in knowledge_export(root)}
 
@@ -391,7 +392,7 @@ def _cmd_gc(args: argparse.Namespace) -> None:
     from cgh.state.call_log import knowledge_stale
 
     as_json = bool(args.json)
-    root = _store_root(as_json)
+    root = _store_root(args)
     if args.days < 0 or args.limit < 0:
         _fail("--days and --limit must not be negative", as_json)
     report = knowledge_stale(idle_days=args.days, limit=args.limit, repo_root=root)
@@ -553,7 +554,12 @@ def cmd_knowledge(args: argparse.Namespace) -> None:
     from cgh.state.call_log import is_shared_namespace, promote_knowledge, repo_slug
 
     as_json = bool(getattr(args, "json", False))
-    from_root = Path(os.path.abspath(args.from_)).resolve()
+    source = args.from_
+    if source is None:
+        # Not args.root, which may have moved up to a parent: a copy reads the
+        # directory the user named, or fails.
+        source = getattr(args, "root_before_command", ".")
+    from_root = Path(os.path.abspath(source)).resolve()
     if not (state_dir_for(from_root) / "call_log.db").exists():
         _fail(f"No knowledge store under {from_root}", as_json)
 

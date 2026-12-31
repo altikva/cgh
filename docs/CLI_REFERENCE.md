@@ -1328,7 +1328,7 @@ cgh knowledge promote --to <checkout> [--from <worktree>] [--pr repo#N] \
 | Flag | Description |
 |------|-------------|
 | `--to` | Target checkout; must hold a `.cgh/` store |
-| `--from` | Source worktree (default: the current directory) |
+| `--from` | Source worktree (default: a `--root` given before the command, else the current directory) |
 | `--pr` | Pull request stored on each promoted entry, e.g. `ondonne-api#2142` |
 | `--kinds` | Exact kinds to promote (default: decision, gotcha, pattern, style, glossary, standing_instruction, and plain notes) |
 | `--no-notes` | Leave plain notes out of the default kinds |

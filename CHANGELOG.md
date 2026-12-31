@@ -175,6 +175,9 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   directory was used instead, by `reset`, `init`, `setup` and `force-index` too.
   Plugin commands are covered. A `--root` after the command wins when both are
   given (#646, #724).
+- **`cgh --root <dir> knowledge outcome`, `outcomes` and `gc` use the notes of
+  `<dir>`**, not those of the current directory. `knowledge promote` copies from
+  `<dir>` when `--from` is not given (#724).
 - **`cgh federate remove` on the last subrepo removes the `subrepos` line** from
   `.cgh/config.toml` instead of leaving `subrepos = []` (#646).
 - **Calls between functions written inside another one are in the JavaScript and

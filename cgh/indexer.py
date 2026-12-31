@@ -2661,6 +2661,14 @@ def _index_repo(
     parseable = _filter_parseable(candidates, scan_cfg, stats)
     tf_reparse = _module_sources_reparse(repo_root, scan_cfg, reparse, _activity_log)
 
+    # git lists the files of one checkout. A walk enters every checkout below
+    # the root, and may index one repository several times.
+    if actual_method in ("os_walk", "find"):
+        from cgh.integrations.worktree import same_repository
+
+        if repeated := same_repository(repo_root, parseable):
+            stats["same_repository"] = repeated
+
     if on_discovery:
         on_discovery(len(parseable), actual_method)
     elif verbose:

@@ -239,6 +239,18 @@ def _print_index_summary(stats: dict) -> None:
     table.add_row("Elapsed", f"[cyan]{elapsed}s[/cyan]")
     table.add_row("Method", f"[dim]{method}[/dim]")
     console.print(table)
+    _print_same_repository(stats)
+
+
+def _print_same_repository(stats: dict) -> None:
+    """Warn about each repository the index holds more than once."""
+    from rich.text import Text
+
+    from cgh.integrations.worktree import same_repository_warning
+
+    for entry in stats.get("same_repository", []):
+        # A Text: a folder name is never read as markup or as an emoji.
+        console.print(Text(same_repository_warning(entry)), soft_wrap=True)
 
 
 # ---------------------------------------------------------------------------
@@ -314,6 +326,7 @@ def cmd_watch(args: argparse.Namespace) -> None:
             f"[green]Initial index done[/green] -- {stats['indexed']} files in "
             f"{stats['elapsed_s']}s"
         )
+        _print_same_repository(stats)
     except IndexBusy as exc:
         console.print(
             f"[yellow]Initial index skipped:[/yellow] another index of this repo is "

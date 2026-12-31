@@ -20,6 +20,13 @@ nothing, says so and gives `cgh init`. Its exit code is 2 for `index`, `watch`
 and `force-index`, 1 for the others. If you made home a project with `cgh init`,
 use it from the home directory itself or with `--root ~`.
 
+A command that rewrites or deletes what a project holds does not go up when
+`--root` names another directory without an index and a directory above it has
+one. It stops with exit code 2, changes nothing, and gives the command for the
+parent. These are `index`, `watch`, `reset`, `force-index`, `backend <target>`,
+`add-dir` and `federate` when they add or remove, `logs --clear` and
+`fetch --purge`. With `--root .` or without the option, they go up too.
+
 Shared options on artifact-emitting verbs (`vision`, `impact`, more
 adopting over time):
 
@@ -116,6 +123,8 @@ should query. And the target keeps its own `[plugins]` table.
 ### `reset`
 
 Nuke the graph + FTS DBs, stop this repo's owner (owners of other repos are left alone), and re-index from scratch. Useful after schema migrations or when the graph gets into a weird state.
+
+It asks first: until you answer yes, the server keeps running and nothing is deleted.
 
 ```
 cgh reset [--yes | -y] [--drop-extra-dirs] [--no-reindex] [--root DIR]

@@ -1819,6 +1819,13 @@ def _unread_reason(db_path: Path, exc: sqlite3.Error) -> str:
         return STORE_DAMAGED
     if code not in (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY):
         return STORE_UNREADABLE
+    # Closing any descriptor of a SQLite file drops every POSIX lock this
+    # process holds on it, those of a writing connection included: open the
+    # file only in a folder nobody here can write to.
+    if not os.access(db_path, os.R_OK):
+        return STORE_NOT_PERMITTED
+    if os.access(os.path.dirname(os.path.realpath(db_path)), os.W_OK):
+        return STORE_UNREADABLE
     try:
         with open(db_path, "rb") as f:
             head = f.read(20)
@@ -1827,10 +1834,7 @@ def _unread_reason(db_path: Path, exc: sqlite3.Error) -> str:
     except OSError:
         return STORE_UNREADABLE
     # Bytes 18 and 19 are the write and read versions of the format, 2 in WAL.
-    folder = os.path.dirname(os.path.realpath(db_path))
-    if head[18:20] == b"\x02\x02" and not os.access(folder, os.W_OK):
-        return STORE_WAL_READ_ONLY
-    return STORE_UNREADABLE
+    return STORE_WAL_READ_ONLY if head[18:20] == b"\x02\x02" else STORE_UNREADABLE
 
 
 def _read_store_ro(

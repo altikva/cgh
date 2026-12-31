@@ -193,6 +193,21 @@ class TestAddRemoveSubrepo:
         assert remove_subrepo(parent, child)
         assert not remove_subrepo(parent, child)
 
+    def test_removing_the_last_one_removes_the_line(self, tmp_path):
+        parent = _mk_repo(tmp_path / "p")
+        one = _mk_repo(tmp_path / "p" / "one")
+        two = _mk_repo(tmp_path / "p" / "two")
+        config = parent / ".cgh" / "config.toml"
+        original = "# mine\n[cgh]\nlog_max_mb = 7  # small disk\n\n[mcp]\n# keep\n"
+        config.write_text(original, encoding="utf-8")
+        add_subrepo(parent, one)
+        add_subrepo(parent, two)
+
+        assert remove_subrepo(parent, one)
+        assert 'subrepos = ["./two"]' in config.read_text(encoding="utf-8")
+        assert remove_subrepo(parent, two)
+        assert config.read_text(encoding="utf-8") == original
+
 
 class TestIterDbRoots:
     def test_only_parent_when_no_subrepos(self, tmp_path):

@@ -163,6 +163,9 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 - **Files with an accent in their name are indexed in a git repository.** git
   quotes such a name in its lists, so the full index never found `été.py`
   (#736).
+- **A repository kept below a folder named `build`, `dist` or `venv` is
+  indexed.** The full index looked at the whole path and found no file. A folder
+  of `include_dirs` below such a name goes in too (#736).
 - **`cgh init --from` moves Terraform files at the root of the repository.** They
   kept the source's directory, so a file changed in the new checkout no longer
   found the variables of the others (#652).

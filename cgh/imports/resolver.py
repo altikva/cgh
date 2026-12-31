@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
+from typing import Any, TypeVar
+
+T = TypeVar("T")
 
 # Extensions to try when a JS/TS import has no explicit extension.
 # .d.ts last: next to a .js, it only describes the code that runs.
@@ -126,8 +129,7 @@ def resolve_python(
     if not source_module:
         return None
 
-    importer = importer_path.resolve()
-    importer_dir = importer.parent
+    importer_dir = _folder_of(importer_path)
 
     # Relative imports: count leading dots, walk that many directories up.
     leading_dots = 0
@@ -198,8 +200,31 @@ def resolve_python_targets(
     return out
 
 
+def python_package_exists(name: str, importer_path: Path, repo_root: Path) -> bool:
+    """Whether a source root of the importer has a module or a directory of
+    that name."""
+    folder = _folder_of(importer_path)
+    return once(
+        ("exists", name, str(folder)),
+        lambda: any(
+            (base / name).exists() or (base / f"{name}.py").exists()
+            for base in _python_source_roots(folder, repo_root.resolve())
+        ),
+    )
+
+
+def _folder_of(importer: Path) -> Path:
+    """The real directory of a file, looked up once in a scan."""
+    return once(("folder", str(importer)), lambda: importer.resolve().parent)
+
+
 def _resolve_python_under(base: Path, parts: list[str]) -> Path | None:
-    """Resolve a dotted module below one source root."""
+    """Resolve a dotted module below one source root, once in a scan: every
+    file of a repo tries the same few roots."""
+    return once((str(base), *parts), lambda: _python_file_under(base, parts))
+
+
+def _python_file_under(base: Path, parts: list[str]) -> Path | None:
     target_dir = base.joinpath(*parts[:-1]) if len(parts) > 1 else base
     leaf = parts[-1]
     return _try_paths(
@@ -619,31 +644,38 @@ def _go_package_file(pkg_dir: Path) -> Path | None:
 # During a scan, the Go packages already looked up: (module, importer's folder,
 # root) -> file. Every file of a package imports the same few others, and the
 # files of the repo are not expected to move while it is read.
-_GO_FOUND: ContextVar[dict[tuple[str, str, str], Path | None] | None] = ContextVar(
+_FOUND: ContextVar[dict[tuple[str, ...], Any] | None] = ContextVar(
     "go_found", default=None
 )
 
 
 @contextmanager
 def imports_looked_up_once() -> Iterator[None]:
-    """Remember for the length of a scan where each Go import leads."""
-    token = _GO_FOUND.set({})
+    """Remember for the length of a scan where each Go or Python import leads."""
+    token = _FOUND.set({})
     try:
         yield
     finally:
-        _GO_FOUND.reset(token)
+        _FOUND.reset(token)
+
+
+def once(key: tuple[str, ...], look: Callable[[], T]) -> T:
+    """What ``look`` answers, asked once for ``key`` in a scan."""
+    found = _FOUND.get()
+    if found is None:
+        return look()
+    if key not in found:
+        found[key] = look()
+    return found[key]
 
 
 def resolve_go(source_module: str, importer_path: Path, repo_root: Path) -> Path | None:
     """Resolve a Go import to a file of this repo; see _resolve_go."""
-    found = _GO_FOUND.get()
-    if found is None:
-        return _resolve_go(source_module, importer_path, repo_root)
     folder = os.path.dirname(os.path.realpath(importer_path))
-    key = (source_module, folder, str(repo_root))
-    if key not in found:
-        found[key] = _resolve_go(source_module, importer_path, repo_root)
-    return found[key]
+    return once(
+        ("go", source_module, folder, str(repo_root)),
+        lambda: _resolve_go(source_module, importer_path, repo_root),
+    )
 
 
 def _resolve_go(

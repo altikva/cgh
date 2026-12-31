@@ -85,7 +85,12 @@ _META_FILE = "scan_meta.json"
 #  18: a JS / TS function written inside another one and called by its name is a
 #      Function node, `<outer>/<name>`, that holds its own calls, and the calls
 #      a JS / TS file makes outside of any function belong to `<module>`.
-GRAPH_FORMAT = 18
+#  19: a Python call keeps the way to the type of its receiver, so it links to
+#      the method another file defines, a Python function written inside another
+#      one and called by its name is a Function node, a decorator is a call of
+#      the function it decorates, and the calls a Python file makes outside of
+#      any function belong to `<module>`.
+GRAPH_FORMAT = 19
 # Files written by an indexer that predates the per-file stamps (file_stamp
 # table) are found and parsed again one by one; the stamps needed no bump of
 # their own.

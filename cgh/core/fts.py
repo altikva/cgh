@@ -16,7 +16,11 @@ import logging
 import re
 import sqlite3
 import threading
+import time
 import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -330,10 +334,38 @@ def delete_file_symbols(conn: sqlite3.Connection, file_path: str) -> None:
         conn.execute("DELETE FROM symbols WHERE file_path = ?", (file_path,))
 
 
+# While a first index runs: when the last commit was made.
+_LAST_COMMIT: ContextVar[list[float] | None] = ContextVar("last_commit", default=None)
+# How long another process that writes to the store may wait for it.
+_COMMIT_EVERY_SECONDS = 0.5
+
+
 def commit(conn: sqlite3.Connection) -> None:
-    """Commit pending changes."""
+    """Commit pending changes, at most twice a second inside commit_seldom."""
+    last = _LAST_COMMIT.get()
+    if last is not None:
+        now = time.monotonic()
+        if now - last[0] < _COMMIT_EVERY_SECONDS:
+            return
+        last[0] = now
     with _FTS_LOCK:
         conn.commit()
+
+
+@contextmanager
+def commit_seldom(conn: sqlite3.Connection, yes: bool) -> Iterator[None]:
+    """With ``yes``, stop committing after each file: on a first index that is
+    a tenth of the time. A killed process loses the last half second, but then
+    the first index starts again anyway."""
+    if not yes:
+        yield
+        return
+    token = _LAST_COMMIT.set([time.monotonic()])
+    try:
+        yield
+    finally:
+        _LAST_COMMIT.reset(token)
+        commit(conn)
 
 
 def _rrf(rank_lists: list[list[int]], k: int = 60) -> list[int]:

@@ -199,6 +199,7 @@ def _receiver_filter(
     repo. None for a plain function."""
     from cgh.analysis.call_rules import CLS, SELF, class_bases, subclasses
     from cgh.analysis.interfaces import label
+    from cgh.analysis.py_types import way_of
 
     owner = resolver.owner(fn_id)
     if not owner:
@@ -211,6 +212,7 @@ def _receiver_filter(
     sites: dict[str, list[tuple[str, str, str, str, str]]] = {}
     for row in conn.call_sites_into([method], [fn_id, *ifaces], ""):
         from_id, path, _name, to_id, kind, hint, ctx = row[:7]
+        ctx = way_of(ctx)[0]
         sites.setdefault(from_id, []).append((to_id, kind, ctx, hint, path))
     verdicts: dict[str, bool] = {}
     classes: dict[str, bool] = {}

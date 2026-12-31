@@ -22,10 +22,11 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from cgh.core.db import get_connection
 from cgh.core.fts import commit as fts_commit
-from cgh.core.fts import delete_file_symbols, get_fts_conn, upsert_symbol
+from cgh.core.fts import commit_seldom, delete_file_symbols, get_fts_conn, upsert_symbol
 from cgh.core.protocol import GraphDB
 from cgh.core.utils import quiet_subprocess_kwargs
 
@@ -37,6 +38,10 @@ from .parsers.base import (
     FileIndex,
     ImportRef,
 )
+from .parsers.python_types import forget
+
+if TYPE_CHECKING:
+    from cgh.analysis.py_types import PyTypes
 
 # The tree walks recurse once per nesting level, and generated or heavily
 # nested code (big JSX trees, protobuf stubs, long method chains) goes deeper
@@ -474,6 +479,8 @@ def _link_call_sites(
     root: Path | None,
     imported: dict[str, frozenset[str]],
     replace: str | None,
+    types: PyTypes | None = None,
+    only: frozenset[str] = frozenset(),
 ) -> None:
     """Create the CALLS edges of by-name ``sites`` (call_rules.Site).
 
@@ -483,23 +490,28 @@ def _link_call_sites(
     functions of the names that the rules no longer pick are dropped. A
     rule can depend on every function of a name (how many methods carry it,
     which file of an import defines it), so a definition appearing or
-    vanishing elsewhere can take an edge away as well as add one.
+    vanishing elsewhere can take an edge away as well as add one. With
+    ``only``, that holds for the callers of these files alone.
     """
     if not sites:
         return
+    from cgh.analysis.py_types import PyTypes
+
+    types = types or PyTypes(root)
     from cgh.analysis.call_rules import (
         CLS,
         IFACE,
         Candidates,
         Target,
         class_bases,
-        go_typed,
         needs_imports,
         targets_for,
+        typed_sites,
     )
 
     names = sorted({s.name for s in sites})
-    sites = go_typed(sites, root)
+    sites = typed_sites(sites, root, types)
+    _keep_types_read(conn, types)
 
     by_name: dict[str, list] = {}
     for fn_id, name, file_path, class_id, bases in conn.call_targets_named(names):
@@ -533,12 +545,33 @@ def _link_call_sites(
         )
     if replace is not None:
         existing = set(conn.calls_by_name(sorted(by_name), replace))
+        if only:
+            existing = {e for e in existing if e[0].rsplit("::", 1)[0] in only}
         stale = existing - desired
         if stale:
             conn.delete_calls(sorted(stale))
         desired -= existing
     if desired:
         conn.ensure_edges("CALLS", sorted(desired))
+
+
+def _keep_types_read(conn: GraphDB, types: PyTypes) -> None:
+    """Record which files the types of the calls of each file came from, so a
+    change to one of them resolves these calls again and no others."""
+    read = {path: names - {path} for path, names in types.read_for.items()}
+    read = {path: names for path, names in read.items() if names}
+    types.read_for = {}
+    if not read:
+        return
+    known = set(conn.name_refs_from(TYPES_FROM, sorted(read)))
+    rows = [
+        (TYPES_FROM, path, path, name, "")
+        for path, names in sorted(read.items())
+        for name in sorted(names)
+        if (path, name) not in known
+    ]
+    if rows:
+        conn.add_name_refs(rows)
 
 
 def _resolve_calls(
@@ -607,6 +640,8 @@ def _link_rows(
     ids: set[str],
     root: Path | None,
     replace: str | None,
+    types: PyTypes | None = None,
+    only: frozenset[str] = frozenset(),
 ) -> None:
     """Link recorded call sites (call_sites_into rows): by the rules, or to
     their exact target when it is one of ``ids``. ``replace``: see
@@ -619,9 +654,8 @@ def _link_rows(
     imported: dict[str, set[str]] = {}
     for src, dst in conn.name_refs_from(CALLS_IMPORT, callers) if callers else ():
         imported.setdefault(src, set()).add(real(dst))
-    _link_call_sites(
-        conn, sites, root, {k: frozenset(v) for k, v in imported.items()}, replace
-    )
+    paths = {k: frozenset(v) for k, v in imported.items()}
+    _link_call_sites(conn, sites, root, paths, replace, types, only)
     if exact:
         conn.ensure_edges("CALLS", exact)
 
@@ -658,81 +692,121 @@ def _link_all_calls(conn: GraphDB, root: Path) -> None:
     ids_of: dict[str, list[str]] = {}
     for fn in conn.find_nodes("Function", return_fields=["id", "name"]):
         ids_of.setdefault(fn["name"], []).append(fn["id"])
+    from cgh.analysis.py_types import PyTypes
+
+    types = PyTypes(root)
     names = sorted(ids_of)
     for start in range(0, len(names), _NAMES_PER_ROUND):
         chunk = names[start : start + _NAMES_PER_ROUND]
         ids = {i for name in chunk for i in ids_of[name]}
         rows = conn.call_sites_into(chunk, sorted(ids), "")
-        _link_rows(conn, rows, ids, root, replace=None)
+        _link_rows(conn, rows, ids, root, replace=None, types=types)
 
 
-# True during a scan, which resolves Go calls again at its end: see _go_links_once.
-_GO_WAITS: ContextVar[bool] = ContextVar("go_waits", default=False)
+# True during a scan, which resolves typed calls again at its end: see _type_links_once.
+_TYPES_WAIT: ContextVar[bool] = ContextVar("types_wait", default=False)
 
-# A file of the state directory that is there while Go calls wait to be resolved
-# again. The changed file is recorded, and skipped by the next scan, before
-# that: only this tells the next scan what an interrupted one left to do.
-_GO_PENDING = "go_links_pending"
+# Files whose declarations say what the calls of other files reach.
+_TYPED_SUFFIXES = (".go", ".py", ".pyw")
+
+# A file of the state directory that is there while typed calls wait to be
+# resolved again. The changed file is recorded, and skipped by the next scan,
+# before that: only this tells the next scan what an interrupted one left to do.
+# Its lines are what changed, see _types_keys.
+_TYPES_PENDING = "type_links_pending"
+_GO_TYPED = "*"
 
 
-def _go_digest(conn: GraphDB, file_path: str) -> str:
-    """The recorded digest of the types a Go file declares, "" if none."""
-    if not file_path.endswith(".go"):
+def _types_keys(path: str, old: str, new: str) -> list[str]:
+    """What the calls to resolve again depend on once ``path`` declares other
+    types: all the Go ones, or the Python ones that read the file, and those
+    that did not find it when it is new."""
+    if path.endswith(".go"):
+        return [_GO_TYPED]
+    if old and new:
+        return [path]
+    name = Path(path).stem
+    return [path, f"?{Path(path).parent.name if name == '__init__' else name}"]
+
+
+def _types_digest(conn: GraphDB, file_path: str) -> str:
+    """The recorded digest of the types a file declares, "" if none."""
+    if not file_path.endswith(_TYPED_SUFFIXES):
         return ""
-    return next((d for _, d in conn.name_refs_from(GO_TYPES, [file_path])), "")
+    return next((d for _, d in conn.name_refs_from(TYPES, [file_path])), "")
 
 
-def _go_types_change(root: Path | None) -> None:
-    """Note that Go calls must be resolved again, before the graph records the
+def _types_change(root: Path | None, keys: list[str]) -> None:
+    """Note that typed calls must be resolved again, before the graph records the
     file that changed what it declares."""
     from cgh.core.config import state_dir_for
 
     folder = state_dir_for(root) if root else None
     if folder is not None and folder.is_dir():
-        (folder / _GO_PENDING).touch()
+        with (folder / _TYPES_PENDING).open("a", encoding="utf-8") as pending:
+            pending.writelines(f"{key}\n" for key in keys)
 
 
-def _go_types_changed(conn: GraphDB, root: Path | None) -> None:
-    """Resolve again the Go calls on a value whose type another file declares,
+def _types_changed(conn: GraphDB, root: Path | None, keys: list[str]) -> None:
+    """Resolve again the typed calls on a value whose type another file declares,
     after a file changed what it declares: at once, or at the end of the scan
     in progress."""
-    if not _GO_WAITS.get():
-        _relink_go_typed(conn, root)
+    if not _TYPES_WAIT.get():
+        _relink_typed(conn, root, keys)
 
 
-def _relink_go_typed(conn: GraphDB, root: Path | None) -> None:
-    names = conn.go_typed_site_names()
-    if names:
-        _resolve_inbound_calls(conn, "", [], names, root)
+def _relink_typed(conn: GraphDB, root: Path | None, keys: list[str]) -> None:
+    if _GO_TYPED in keys:
+        names = conn.go_typed_site_names()
+        if names:
+            _resolve_inbound_calls(conn, "", [], names, root)
+    callers = {
+        path
+        for kind, _, path, *_ in conn.name_refs_into(keys, "")
+        if kind == TYPES_FROM
+    }
+    if callers:
+        rows = conn.call_sites_in(sorted(callers))
+        _link_rows(conn, rows, set(), root, replace="", only=frozenset(callers))
     if root:
         from cgh.core.config import state_dir_for
 
-        (state_dir_for(root) / _GO_PENDING).unlink(missing_ok=True)
+        (state_dir_for(root) / _TYPES_PENDING).unlink(missing_ok=True)
 
 
 @contextmanager
-def _go_links_once(root: Path) -> Iterator[None]:
-    """Wait for the end of a scan to resolve Go calls again, once for all the
+def _declarations_kept() -> Iterator[None]:
+    """Keep what each file declares until the calls are linked, so a scan reads
+    a file once, then free it: a server lives on."""
+    try:
+        yield
+    finally:
+        forget()
+
+
+@contextmanager
+def _type_links_once(root: Path) -> Iterator[None]:
+    """Wait for the end of a scan to resolve typed calls again, once for all the
     files. The types are read from the files on disk, so the calls the scan
     itself records are right already: only those recorded before count. What an
     interrupted scan left to do is done here too."""
     from cgh.core.config import state_dir_for
 
-    older = bool(get_connection(root).go_typed_site_names())
+    older = get_connection(root).count_nodes("File") > 0
     from cgh.imports.resolver import imports_looked_up_once
 
-    token = _GO_WAITS.set(True)
+    token = _TYPES_WAIT.set(True)
     try:
         with imports_looked_up_once():
             yield
     finally:
-        _GO_WAITS.reset(token)
-    pending = state_dir_for(root) / _GO_PENDING
-    if not pending.exists():
-        return
-    if older:
-        _relink_go_typed(get_connection(root), root)
-    pending.unlink(missing_ok=True)
+        _TYPES_WAIT.reset(token)
+    pending = state_dir_for(root) / _TYPES_PENDING
+    if pending.exists():
+        if older:
+            keys = pending.read_text(encoding="utf-8").split("\n")
+            _relink_typed(get_connection(root), root, sorted({*keys} - {""}))
+        pending.unlink(missing_ok=True)
 
 
 def _delete_file_relinking(conn: GraphDB, path: str, repo_root) -> None:
@@ -741,13 +815,14 @@ def _delete_file_relinking(conn: GraphDB, path: str, repo_root) -> None:
     names = conn.function_names_in(path)
     classes = _class_names_in(conn, path)
     root = Path(repo_root) if repo_root else None
-    declared = _go_digest(conn, path)
+    declared = _types_digest(conn, path)
+    keys = _types_keys(path, declared, "")
     if declared:
-        _go_types_change(root)
+        _types_change(root, keys)
     conn.delete_file_completely(path)
     _relink_calls_named(conn, path, names, root, classes)
     if declared:
-        _go_types_changed(conn, root)
+        _types_changed(conn, root, keys)
 
 
 def _class_names_in(conn: GraphDB, file_path: str) -> set[str]:
@@ -788,8 +863,10 @@ def _relink_calls_named(
 #             that module
 #   calls_import  file path -> a repo file it imports (at module level or in
 #             a function body), read by the call rules of its call sites
-#   go_types  file path -> digest of the types a Go file declares, to tell
-#             when the calls that depend on them must be resolved again
+#   types     file path -> digest of the types a Go or Python file declares,
+#             to tell when the calls that depend on them must be resolved again
+#   types_from  file path -> a file that the types of its Python calls came
+#             from, or "?name" for a module that was not found
 #   js_export file path -> the function a JS / TS module exports as itself, as
 #             "<file>::<name>", or "-": its callers record it by that name
 #   pkg_dep   Package id -> key of a package it depends on ("npm:<name>",
@@ -797,7 +874,8 @@ def _relink_calls_named(
 #             (see cgh/analysis/packages.py)
 NameRef = tuple[str, str, str, str]
 CALLS_IMPORT = "calls_import"
-GO_TYPES = "go_types"
+TYPES = "types"
+TYPES_FROM = "types_from"
 JS_EXPORT = "js_export"
 PKG_DEP = "pkg_dep"
 
@@ -1571,7 +1649,11 @@ def index_file(
     from cgh.state.index_lock import write_lock
 
     with write_lock(repo_root or Path.cwd()):
-        return _index_file(path, repo_root, force, git_blob_sha, cfg, reparse)
+        try:
+            return _index_file(path, repo_root, force, git_blob_sha, cfg, reparse)
+        finally:
+            if not _TYPES_WAIT.get():
+                forget()
 
 
 _JS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
@@ -1627,7 +1709,7 @@ def _index_file(
     # resolved again once the file is back in (or gone).
     old_names = conn.function_names_in(str(path))
     old_classes = _class_names_in(conn, str(path))
-    old_go_types = _go_digest(conn, str(path))
+    old_types = _types_digest(conn, str(path))
     old_export = next((n for _, n in conn.name_refs_from(JS_EXPORT, [str(path)])), "")
 
     # Read before anything is deleted: what the types of a Go file are comes from
@@ -1658,19 +1740,24 @@ def _index_file(
         _relink_calls_named(conn, str(path), old_names, root, old_classes)
         return False
 
-    go_types = export = ""
+    types = export = ""
     if suffix == ".go":
         from cgh.analysis.go_types import declarations_digest
 
-        go_types = declarations_digest(str(path))
+        types = declarations_digest(str(path))
+    elif suffix in _TYPED_SUFFIXES:
+        from cgh.analysis.py_types import declarations_digest
+
+        types = declarations_digest(str(path))
     elif suffix in _JS_SUFFIXES:
         from cgh.analysis.js_exports import exported_function
 
         export = "::".join(exported_function(str(path), root, indexed=True) or ("-",))
     # What other files must do again because this one changed is noted before
     # the graph records the change: a scan cut in between finds it there.
-    if go_types != old_go_types:
-        _go_types_change(root)
+    keys = _types_keys(str(path), old_types, types)
+    if types != old_types:
+        _types_change(root, keys)
     importers: list[str] = []
     if old_export and export != old_export:
         # The calls of the module itself carry the name of the old function.
@@ -1754,8 +1841,8 @@ def _index_file(
     # HTTP endpoints (after functions are in place so IMPLEMENTED_BY can link)
     _ingest_endpoints(conn, path, idx=idx, repo_root=root, refs=refs)
 
-    if suffix == ".go":
-        refs.append((GO_TYPES, str(path), go_types, ""))
+    if types:
+        refs.append((TYPES, str(path), types, ""))
     if suffix in _JS_SUFFIXES:
         refs.append((JS_EXPORT, str(path), export, ""))
 
@@ -1779,8 +1866,8 @@ def _index_file(
             root,
             old_classes | {c.name for c in idx.classes},
         )
-    if go_types != old_go_types:
-        _go_types_changed(conn, root)
+    if types != old_types:
+        _types_changed(conn, root, keys)
 
     _ingest_rationale(conn, path, idx, root)
 
@@ -1852,12 +1939,12 @@ def _reparse_unstamped(repo_root: Path, activity_log) -> list[str]:
 
 def older_writer_pending(repo_root: str | Path) -> bool:
     """True when files written by an older indexer are waiting for
-    _reparse_unstamped, or Go calls that an interrupted scan left for the next
+    _reparse_unstamped, or typed calls that an interrupted scan left for the next
     one. Errors count as False: this only decides whether an owner indexes on
     start."""
     from cgh.core.config import state_dir_for
 
-    if (state_dir_for(repo_root) / _GO_PENDING).exists():
+    if (state_dir_for(repo_root) / _TYPES_PENDING).exists():
         return True
     try:
         stale, orphans = get_connection(repo_root).unstamped_files()
@@ -2241,7 +2328,7 @@ def _drop_with_links(
     if on_discovery:
         on_discovery(len(gone), {"ignored": "cghignore"}.get(kind, kind))
     removed = 0
-    with _go_links_once(repo_root):
+    with _type_links_once(repo_root):
         for path in gone:
             # The files that import it lose that link with it. Read again, they
             # hold it for the day the file comes back.
@@ -2739,7 +2826,7 @@ def index_repo(
     running a second full index beside it."""
     from cgh.state.index_lock import index_lock
 
-    with index_lock(repo_root):
+    with index_lock(repo_root), _declarations_kept():
         return _index_repo_recovering(
             repo_root,
             verbose=verbose,
@@ -2937,8 +3024,9 @@ def _index_repo(
     # ------------------------------------------------------------------
     with (
         first_build(repo_root) as first,
+        commit_seldom(_get_fts(repo_root), first),
         _calls_linked_once(repo_root, first),
-        _go_links_once(repo_root),
+        _type_links_once(repo_root),
     ):
         for full_path in parseable:
             try:
@@ -3037,9 +3125,9 @@ def incremental_reindex(
     index of this repo is running."""
     from cgh.state.index_lock import index_lock
 
-    with index_lock(repo_root):
+    with index_lock(repo_root), _declarations_kept():
         try:
-            with _go_links_once(Path(repo_root)):
+            with _type_links_once(Path(repo_root)):
                 return _incremental_reindex(
                     repo_root, on_file=on_file, on_discovery=on_discovery
                 )

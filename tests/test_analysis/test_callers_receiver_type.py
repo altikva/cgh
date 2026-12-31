@@ -80,9 +80,8 @@ REPO = {
     "app/wrapper.py": (
         "from somelib import LibBase\n\n\nclass Wrapper(LibBase):\n    pass\n"
     ),
-    # Wrapper inherits destroy_crypto_key from a library: the call is on a
-    # known class the repo does not define it for, so the edge falls back
-    # to the methods of the name in the files the caller imports.
+    # Wrapper inherits destroy_crypto_key from a library: the call reaches
+    # no function of the repo, although a file the caller imports has one.
     "app/use_wrapper.py": (
         "from app.kms import InMemoryKmsClient\n"
         "from app.wrapper import Wrapper\n\n\n"
@@ -266,9 +265,10 @@ def test_imported_factory_return_annotation_types_the_receiver(repo):
     assert "test_local_import_subscribe" in _rows(repo, "EventBus.subscribe")
 
 
-def test_unannotated_factory_receiver_is_kept(repo):
-    for name in ("EventBus.publish", "AfterCommitEventBus.publish", "AuditLog.publish"):
-        assert "test_unannotated_factory_publish" in _rows(repo, name), name
+def test_unannotated_factory_is_read_for_what_it_returns(repo):
+    caller = "test_unannotated_factory_publish"
+    assert caller in _rows(repo, "AuditLog.publish")
+    assert caller not in _rows(repo, "EventBus.publish")
 
 
 def test_self_call_reaches_a_sibling_mixin(repo):
@@ -278,14 +278,10 @@ def test_self_call_reaches_a_sibling_mixin(repo):
     assert "create_portal_session" in rows
 
 
-def test_known_unrelated_receiver_class_is_dropped_at_query_time(repo):
+def test_method_of_a_library_base_is_no_guess(repo):
     conn = get_connection(repo)
     edges = conn.find_neighbors("CALLS", src_where={"name": "wipe"}, return_dst=["id"])
-    # The stored edge is still a guess by name...
-    assert any(
-        e["dst_id"].endswith("InMemoryKmsClient.destroy_crypto_key") for e in edges
-    )
-    # ...which the class-qualified query does not trust.
+    assert edges == []
     assert "wipe" not in _rows(repo, "InMemoryKmsClient.destroy_crypto_key")
 
 
@@ -295,7 +291,6 @@ def test_bare_name_lists_every_name_match(repo):
         "destroy_org_kek",
         "test_inmemory_destroy_raises_for_never_provisioned_key",
         "test_unknown_receiver",
-        "wipe",
     }
     assert not any("via" in r for r in rows)
 

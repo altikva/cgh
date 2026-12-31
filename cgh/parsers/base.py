@@ -32,6 +32,8 @@ class CallRef:
     ``import m`` gives ("m", ""); both stay "" when nothing imports it.
     A call to a function written inside the calling one, or beside it in the
     function around both, has "=" and the id of that function as receiver.
+    ``way`` leads to the type of the receiver in a Python file, see
+    parsers/python_types.py; ("f", way) leads to the function itself.
     ``name`` is the callee's defined name: an aliased import
     (``from m import s as t; t()``) records "s".
     """
@@ -40,6 +42,7 @@ class CallRef:
     receiver: str = ""
     module: str = ""
     symbol: str = ""
+    way: tuple = ()
 
 
 # The name of the function that stands for the calls a file makes while it is
@@ -71,18 +74,21 @@ class SymbolDef:
 Bindings = dict[str, tuple[str, str]]
 
 
-def bind_calls(raw: list[tuple[str, str]], bindings: Bindings) -> list[CallRef]:
+def bind_calls(
+    raw: list[tuple[str, str]], bindings: Bindings, ways: list[tuple] | None = None
+) -> list[CallRef]:
     """Attach import bindings to raw (name, receiver) calls, deduplicated.
 
     A bare call takes the binding of its own name (and the imported name when
     it was aliased); an attribute call takes the binding of its receiver's
     first segment. ``self``, ``super`` and ``?`` receivers are never bound.
     Star imports sit in ``bindings`` under "*<module>" as (module, "*"); a
-    bare call nothing else binds gets them all, as ("m1|m2", "*").
+    bare call nothing else binds gets them all, as ("m1|m2", "*"). ``ways``
+    holds the way of each call.
     """
     stars = "|".join(sorted(m for k, (m, s) in bindings.items() if s == "*"))
-    out: dict[tuple[str, str, str, str], CallRef] = {}
-    for name, receiver in raw:
+    out: dict[tuple, CallRef] = {}
+    for (name, receiver), way in zip(raw, ways or [()] * len(raw), strict=True):
         module = symbol = ""
         if not receiver:
             bound = bindings.get(name)
@@ -96,8 +102,8 @@ def bind_calls(raw: list[tuple[str, str]], bindings: Bindings) -> list[CallRef]:
             bound = bindings.get(receiver.split(".", 1)[0].removesuffix("()"))
             if bound is not None:
                 module, symbol = bound
-        ref = CallRef(name=name, receiver=receiver, module=module, symbol=symbol)
-        out.setdefault((name, receiver, module, symbol), ref)
+        ref = CallRef(name, receiver, module, symbol, way)
+        out.setdefault((name, receiver, module, symbol, way), ref)
     return list(out.values())
 
 

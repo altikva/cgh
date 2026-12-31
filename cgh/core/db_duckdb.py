@@ -475,6 +475,15 @@ class DuckDBGraphDB:
                 params,
             )
 
+    def add_name_refs(self, rows: list[tuple[str, str, str, str, str]]) -> None:
+        for chunk in _chunks(rows, 150):
+            values = ", ".join("(?, ?, ?, ?, ?)" for _ in chunk)
+            self._conn.execute(
+                "INSERT INTO name_ref (kind, from_id, file_path, name, extra) "
+                f"VALUES {values}",
+                [v for row in chunk for v in row],
+            )
+
     def name_refs_into(
         self, names: list[str], exclude_file: str
     ) -> list[tuple[str, str, str, str, str]]:
@@ -549,6 +558,18 @@ class DuckDBGraphDB:
                     [*chunk, exclude_file],
                 ).fetchall()
                 out.extend(tuple("" if v is None else v for v in r) for r in rows)
+        return out
+
+    def call_sites_in(self, paths: list[str]) -> list[tuple[str, ...]]:
+        out: list[tuple[str, ...]] = []
+        for chunk in _chunks(sorted(set(paths))):
+            ph = ", ".join("?" for _ in chunk)
+            rows = self._conn.execute(
+                "SELECT from_id, file_path, name, to_id, kind, hint, ctx "
+                f"FROM call_site WHERE file_path IN ({ph})",
+                chunk,
+            ).fetchall()
+            out.extend(tuple("" if v is None else v for v in r) for r in rows)
         return out
 
     def call_sites_from(self, from_ids: list[str]) -> list[tuple[str, ...]]:
@@ -630,7 +651,7 @@ class DuckDBGraphDB:
             ph = ", ".join("?" for _ in chunk)
             rows = self._conn.execute(
                 "SELECT DISTINCT name FROM call_site "
-                f"WHERE to_id = '' AND kind = 'cls' AND ctx IN ({ph})",
+                f"WHERE to_id = '' AND kind = 'cls' AND split_part(ctx, '?', 1) IN ({ph})",
                 chunk,
             ).fetchall()
             out.update(r[0] for r in rows)

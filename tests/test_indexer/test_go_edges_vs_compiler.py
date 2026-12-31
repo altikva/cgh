@@ -370,7 +370,7 @@ def test_a_scan_cut_before_the_links_is_finished_by_the_next(
         patch.setattr(indexer, "_purge_fts_orphans", cut)
         if change == "delete":
             _edit(tmp_path, "make.go", None)
-            with pytest.raises(KeyboardInterrupt), indexer._go_links_once(tmp_path):
+            with pytest.raises(KeyboardInterrupt), indexer._type_links_once(tmp_path):
                 conn = get_connection(tmp_path)
                 indexer._delete_file_relinking(conn, f"{tmp_path}/make.go", tmp_path)
                 cut()

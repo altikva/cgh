@@ -49,10 +49,16 @@ def repo(tmp_path, monkeypatch):
 
 
 def _dump(root) -> dict[str, list[str]]:
+    """Every row but the files that types came from: file by file, those of a
+    call to a name no file defines are noted too."""
     conn = db.get_connection(root)
     assert isinstance(conn, DuckDBGraphDB)
     return {
-        table: sorted(map(repr, conn.raw.execute(f"SELECT * FROM {table}").fetchall()))
+        table: sorted(
+            repr(row)
+            for row in conn.raw.execute(f"SELECT * FROM {table}").fetchall()
+            if indexer.TYPES_FROM not in row
+        )
         for table in conn._tables()
     }
 

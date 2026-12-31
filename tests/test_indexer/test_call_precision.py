@@ -662,12 +662,9 @@ def test_a_base_class_change_relinks_the_typed_calls(tmp_path, backend):
     from cgh.indexer import _delete_file_relinking
 
     _delete_file_relinking(get_connection(tmp_path), str(tmp_path / "mid.py"), tmp_path)
-    # Deep's base is gone: the class is known but defines no load, and the
-    # two methods of the name are few, so both stay candidates.
-    assert _callees(_edges(tmp_path), "h.py::H.go") == {
-        "base.py::Base.load",
-        "other.py::Other.load",
-    }
+    # Deep's base is gone: like a class of another library, it says that the
+    # method is no longer one of the repo.
+    assert _callees(_edges(tmp_path), "h.py::H.go") == set()
 
 
 def test_fixture_is_order_invariant(tmp_path, backend, monkeypatch):

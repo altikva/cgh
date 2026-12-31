@@ -135,7 +135,8 @@ def test_purge_drops_the_files_references(tmp_path, backend):
     conn = get_connection(tmp_path)
     conn.delete_file_completely(str(tmp_path / "doc.md"))
     conn.delete_file_completely(str(tmp_path / "sub.py"))
-    assert _rows(tmp_path, "SELECT file_path FROM name_ref") == set()
+    refs = "SELECT file_path FROM name_ref WHERE kind <> 'types'"
+    assert _rows(tmp_path, refs) == set()
     _index(tmp_path, ["base.py"], force=True)
     assert _rows(tmp_path, "SELECT from_id FROM edge_inherits") == set()
     assert _rows(tmp_path, "SELECT from_id FROM edge_md_refs_class") == set()

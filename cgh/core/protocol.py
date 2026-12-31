@@ -154,6 +154,9 @@ class GraphDB(Protocol):
         """Replace the name references recorded for ``file_path`` with
         ``rows`` of (kind, from_id, name, extra)."""
 
+    def add_name_refs(self, rows: list[tuple[str, str, str, str, str]]) -> None:
+        """Record more references: (kind, from_id, file_path, name, extra)."""
+
     def name_refs_into(
         self, names: list[str], exclude_file: str
     ) -> list[tuple[str, str, str, str, str]]:
@@ -216,6 +219,9 @@ class GraphDB(Protocol):
         """(class name, base name as written) of the Classes recording a
         base named in ``names``, bare or dotted (``m.Base`` for "Base");
         the caller drops a dotted base whose last segment differs."""
+
+    def call_sites_in(self, paths: list[str]) -> list[tuple[str, ...]]:
+        """Every call site of the files ``paths``, as call_sites_into rows."""
 
     def call_site_names_on(self, classes: list[str]) -> list[str]:
         """The distinct called names of the by-name call sites on a known

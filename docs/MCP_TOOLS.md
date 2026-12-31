@@ -108,7 +108,7 @@ carry a `resolution`, read from the call sites the caller recorded:
 
 | Value | Meaning |
 |-------|---------|
-| `resolved` | The call's shape fixes the target: a call to a function of the same file, an import naming the target's file, `self.f()` on the caller's class or a base, a receiver whose class is known, or a hit of the opt-in precise resolver |
+| `resolved` | The call's shape fixes the target: a call to a function of the same file, an import naming the target's file, `self.f()` on the caller's class or a base, a receiver whose class is known (in Python and Go, also when another file declares it), or a hit of the opt-in precise resolver |
 | `name` | Matched by the callee's name only (receiver of unknown type, no import binding it, a language without call shapes), one definition of that name |
 | `ambiguous` | Matched by name, and the caller links to several definitions of it (the rows that list `targets`) |
 | `interface` | Reached only through an interface method the target implements (the rows with `via`) |

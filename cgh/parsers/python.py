@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import functools
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import tree_sitter_python as tsp
@@ -22,6 +23,7 @@ from tree_sitter import Language, Node, Parser
 
 from . import register_parser
 from .base import (
+    MODULE_NAME,
     BaseParser,
     Bindings,
     ClassDef,
@@ -30,6 +32,14 @@ from .base import (
     SymbolDef,
     bind_calls,
     typed_receivers,
+)
+from .python_types import (
+    Declarations,
+    Scope,
+    Way,
+    branches,
+    is_test_file,
+    remember,
 )
 
 PY_LANGUAGE = Language(tsp.language())
@@ -213,7 +223,7 @@ def _return_types(path: str, _mtime: int, _size: int) -> dict[int, str]:
             cls = _type_name(n.child_by_field_name("return_type"), src)
             if cls:
                 out[n.start_point[0] + 1] = cls
-        for child in n.children:
+        for child in branches(n):
             walk(child)
 
     walk(_parser.parse(src).root_node)
@@ -254,7 +264,7 @@ def _body_imports(body: Node, src: bytes) -> Bindings:
         if n.type in ("import_statement", "import_from_statement"):
             out.update(_import_bindings(n, src))
             return
-        for child in n.children:
+        for child in branches(n):
             walk(child)
 
     walk(body)
@@ -317,7 +327,7 @@ def _attr_types(body: Node, src: bytes) -> tuple[dict[str, str], Bindings]:
                 for item in left.children:
                     if _self_attr(item, src):
                         note(_self_attr(item, src), "")
-        for child in n.children:
+        for child in branches(n):
             walk(child, params, local)
 
     for child in body.children:
@@ -424,7 +434,7 @@ def _local_types(fn_node: Node, src: bytes, returns: dict[str, str]) -> dict[str
             if body is not None:
                 walk(body, False)
             return
-        for child in n.children:
+        for child in branches(n):
             walk(child, False)
 
     walk(fn_node, True)
@@ -451,48 +461,140 @@ def _local_receivers(
     return out
 
 
-def _collect_calls(
-    node: Node, src: bytes
-) -> tuple[list[str], list[tuple[str, str]], Bindings]:
-    """Recursively collect the calls within a function body.
+@dataclass(slots=True)
+class _Calls:
+    """The calls of one function: (name, receiver) pairs, the way to the type
+    of each receiver, and the imports made inside the body."""
 
-    Returns the called names (deduplicated, in order), the raw
-    (name, receiver) pairs, and the imports made inside the body.
-    """
-    calls: list[str] = []
-    raw: list[tuple[str, str]] = []
-    local: Bindings = {}
-    visited: set[int] = set()
+    raw: list[tuple[str, str]] = field(default_factory=list)
+    ways: list[Way] = field(default_factory=list)
+    local: Bindings = field(default_factory=dict)
+
+    def names(self) -> list[str]:
+        return list(dict.fromkeys(name for name, _ in self.raw))
+
+
+def _inner_functions(fn: Node, src: bytes) -> dict[str, Node]:
+    """The functions written inside ``fn`` that it calls by their name, itself
+    or in another inner one. Two of one name are left out."""
+    if src.count(b"def ", fn.start_byte, fn.end_byte) < 2:
+        return {}
+    defined: dict[str, list[Node]] = {}
+    called: set[str] = set()
 
     def walk(n: Node) -> None:
-        if id(n) in visited:
+        if n.type == "class_definition":
+            for child in n.children:
+                calls_of(child)
             return
-        visited.add(id(n))
-        if n.type in ("import_statement", "import_from_statement"):
-            local.update(_import_bindings(n, src))
-        elif n.type == "call":
-            func_node = n.child_by_field_name("function")
-            if func_node:
-                name = _ident(func_node, src)
-                # Strip attribute access: "self.foo" -> "foo", "obj.method" -> "method"
-                if "." in name:
-                    name = name.split(".")[-1]
-                # \w is Unicode-aware on Python 3 so non-ASCII identifiers
-                # (CJK, accented Latin, Cyrillic) survive the filter.
-                if re.match(r"^\w+$", name, re.UNICODE):
-                    calls.append(name)
-                    if func_node.type == "identifier":
-                        raw.append((name, ""))
-                    elif func_node.type == "attribute":
-                        obj = func_node.child_by_field_name("object")
-                        raw.append((name, _receiver(obj, src) if obj else "?"))
-                    else:
-                        raw.append((name, "?"))
-        for child in n.children:
+        if n.type == "function_definition" and n.id != fn.id:
+            name = n.child_by_field_name("name")
+            if name is not None:
+                defined.setdefault(_ident(name, src), []).append(n)
+        note(n)
+        for child in branches(n):
             walk(child)
 
-    walk(node)
-    return list(dict.fromkeys(calls)), raw, local
+    def calls_of(n: Node) -> None:
+        note(n)
+        for child in n.children:
+            calls_of(child)
+
+    def note(n: Node) -> None:
+        if n.type == "call":
+            target = n.child_by_field_name("function")
+            if target is not None and target.type == "identifier":
+                called.add(_ident(target, src))
+
+    walk(fn)
+    return {
+        name: nodes[0]
+        for name, nodes in defined.items()
+        if len(nodes) == 1 and name in called
+    }
+
+
+def _collect_calls(
+    nodes: list[Node], src: bytes, scope: Scope, inner: dict[int, str]
+) -> tuple[_Calls, dict[int, _Calls]]:
+    """The calls of ``nodes`` (a function and its decorators, or the statements
+    of a module), and those of each function of ``inner`` ({node id: function
+    id}), which holds its own."""
+    own = _Calls()
+    parts: dict[int, _Calls] = {}
+    ids = {fn_id.rsplit("/", 1)[-1]: fn_id for fn_id in inner.values()}
+
+    def record(target: Node, into: _Calls) -> None:
+        # Strip attribute access: "self.foo" -> "foo", "obj.method" -> "method"
+        name = _ident(target, src).rsplit(".", 1)[-1]
+        # \w is Unicode-aware on Python 3 so non-ASCII identifiers
+        # (CJK, accented Latin, Cyrillic) survive the filter.
+        if not re.match(r"^\w+$", name, re.UNICODE):
+            return
+        receiver, way = "?", ()
+        if target.type == "identifier":
+            receiver = ""
+            if name in ids:
+                receiver = f"={ids[name]}"
+            else:
+                bound = scope.name(name, target.start_byte)
+                if bound == ("?",):
+                    return  # a parameter or a local value: no name to look up
+                if bound != ("n", name) or name in scope.imported:
+                    way = ("f", bound)
+        elif target.type == "attribute":
+            obj = target.child_by_field_name("object")
+            if obj is not None:
+                receiver = _receiver(obj, src)
+                found = scope.way(obj)
+                way = () if found == ("?",) else found
+        into.raw.append((name, receiver))
+        into.ways.append(way)
+
+    def walk(n: Node, into: _Calls) -> None:
+        if n.id in inner:
+            into = parts.setdefault(n.id, _Calls())
+        if n.type in ("import_statement", "import_from_statement"):
+            own.local.update(_import_bindings(n, src))
+        elif n.type == "call":
+            target = n.child_by_field_name("function")
+            if target is not None:
+                record(target, into)
+        elif n.type == "decorator":
+            # @decorate is a call too: f = decorate(f)
+            target = next(iter(n.named_children), None)
+            if target is not None and target.type in ("identifier", "attribute"):
+                record(target, into)
+        for child in branches(n):
+            walk(child, into)
+
+    for node in nodes:
+        walk(node, own)
+    for part in parts.values():
+        part.local = own.local
+    return own, parts
+
+
+def _loading(root: Node) -> list[Node]:
+    """The parts of a file that run when it is loaded: all but the functions,
+    whose decorators count as theirs."""
+    out: list[Node] = []
+
+    def walk(n: Node) -> None:
+        if n.type == "decorated_definition":
+            inner = n.child_by_field_name("definition")
+            if inner is not None and inner.type == "function_definition":
+                return
+        if n.type == "function_definition":
+            return
+        if n.type in ("call", "decorator"):
+            out.append(n)
+            return
+        for child in branches(n):
+            walk(child)
+
+    walk(root)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -513,6 +615,7 @@ class PythonParser(BaseParser):
     def parse(self, path: Path) -> FileIndex:
         path = Path(path)
         path_str = str(path)
+        stat = path.stat()
         src = path.read_bytes()
         tree = _parser.parse(src)
         root = tree.root_node
@@ -522,7 +625,10 @@ class PythonParser(BaseParser):
         # the imports made in its body: calls are bound once the whole file
         # is read, since an import may follow the function that uses it.
         module_bindings: Bindings = {}
-        pending: list[tuple[SymbolDef, Node, list[tuple[str, str]], Bindings]] = []
+        pending: list[tuple[SymbolDef, Node, _Calls]] = []
+        declared = Declarations(root, src, is_test_file(path_str))
+        remember(path_str, stat, declared.file)
+        imported = set(declared.file.imports)
         # Per class name, the classes of its typed instance attributes and
         # the bindings of the modules some of them come from.
         attr_types: dict[str, dict[str, str]] = {}
@@ -530,7 +636,7 @@ class PythonParser(BaseParser):
         # Per module-level function name, the class its return annotates.
         returns: dict[str, str] = {}
 
-        def _visit(node: Node, current_class: str | None = None) -> None:
+        def _visit(node: Node, current_class: str = "", within: str = "") -> None:
             if node.type in ("import_statement", "import_from_statement"):
                 module_bindings.update(_import_bindings(node, src))
             # --- imports ---
@@ -630,7 +736,7 @@ class PythonParser(BaseParser):
                 # Recurse into class body with class context
                 if body_node:
                     for child in body_node.children:
-                        _visit(child, current_class=name)
+                        _visit(child, name, f"{within}.{name}" if within else name)
                 return  # already recursed
 
             # --- function / method ---
@@ -642,20 +748,31 @@ class PythonParser(BaseParser):
                 )
                 if fn_node is None:
                     for child in node.children:
-                        _visit(child, current_class)
+                        _visit(child, current_class, within)
                     return
 
                 name_node = fn_node.child_by_field_name("name")
                 body_node = fn_node.child_by_field_name("body")
                 name = _ident(name_node, src) if name_node else "?"
                 doc = _extract_docstring(body_node, src) if body_node else ""
-                calls, raw_calls, local_bindings = _collect_calls(fn_node, src)
                 fn_id = (
                     f"{path_str}::{current_class}.{name}"
                     if current_class
                     else f"{path_str}::{name}"
                 )
                 kind = "method" if current_class else "function"
+                scope = declared.scope(fn_node, within)
+                scope.imported = imported
+                inners = {
+                    n.id: (f"{fn_id}/{inner}", inner, n)
+                    for inner, n in _inner_functions(fn_node, src).items()
+                }
+                own, parts = _collect_calls(
+                    [node],
+                    src,
+                    scope,
+                    {node_id: fn_id for node_id, (fn_id, *_) in inners.items()},
+                )
 
                 fn = SymbolDef(
                     id=fn_id,
@@ -664,12 +781,29 @@ class PythonParser(BaseParser):
                     start_line=fn_node.start_point[0] + 1,
                     end_line=fn_node.end_point[0] + 1,
                     docstring=doc,
-                    class_name=current_class,
-                    calls=calls,
+                    class_name=current_class or None,
+                    calls=own.names(),
                     kind=kind,
                 )
                 index.functions.append(fn)
-                pending.append((fn, fn_node, raw_calls, local_bindings))
+                pending.append((fn, fn_node, own))
+                for node_id, (inner_id, inner, inner_node) in inners.items():
+                    calls = parts.get(node_id) or _Calls()
+                    inner_body = inner_node.child_by_field_name("body")
+                    part = SymbolDef(
+                        id=inner_id,
+                        name=inner,
+                        file_path=path_str,
+                        start_line=inner_node.start_point[0] + 1,
+                        end_line=inner_node.end_point[0] + 1,
+                        docstring=_extract_docstring(inner_body, src)
+                        if inner_body
+                        else "",
+                        this_class=current_class,
+                        calls=calls.names(),
+                    )
+                    index.functions.append(part)
+                    pending.append((part, fn_node, calls))
                 if not current_class:
                     ret = _type_name(fn_node.child_by_field_name("return_type"), src)
                     # Two functions of one name: neither return is trusted.
@@ -678,21 +812,55 @@ class PythonParser(BaseParser):
 
             # Default: recurse
             for child in node.children:
-                _visit(child, current_class)
+                _visit(child, current_class, within)
 
         for child in root.children:
             _visit(child)
 
         returns_known = {k: v for k, v in returns.items() if v}
-        for fn, fn_node, raw_calls, local_bindings in pending:
-            bindings = {**module_bindings, **local_bindings}
-            if fn.class_name:
+        for fn, fn_node, made in pending:
+            bindings = {**module_bindings, **made.local}
+            raw_calls = made.raw
+            owner = fn.class_name or fn.this_class
+            if owner:
                 raw_calls = typed_receivers(
-                    raw_calls, attr_types.get(fn.class_name, {}), "self"
+                    raw_calls, attr_types.get(owner, {}), "self"
                 )
-                bindings.update(attr_bindings.get(fn.class_name, {}))
-            raw_calls = _local_receivers(
-                raw_calls, _local_types(fn_node, src, returns_known)
+                bindings.update(attr_bindings.get(owner, {}))
+            if any(r.isidentifier() for _, r in raw_calls):
+                raw_calls = _local_receivers(
+                    raw_calls, _local_types(fn_node, src, returns_known)
+                )
+            fn.call_refs = bind_calls(raw_calls, bindings, made.ways)
+
+        # What the file calls while it loads, when it can be a function of the
+        # repo: a name of the file or of an import explains it.
+        loading = _loading(root)
+        scope = Scope(None, src, module=root)
+        scope.imported = imported
+        made, _ = _collect_calls(loading, src, scope, {})
+        known = {fn.name for fn in index.functions} | set(module_bindings)
+        kept = [
+            (call, way)
+            for call, way in zip(made.raw, made.ways, strict=True)
+            if way or (call[1] or call[0]).split(".", 1)[0].removesuffix("()") in known
+        ]
+        if kept:
+            line = loading[0].start_point[0] + 1
+            index.functions.append(
+                SymbolDef(
+                    id=f"{path_str}::{MODULE_NAME}",
+                    name=MODULE_NAME,
+                    file_path=path_str,
+                    start_line=line,
+                    end_line=line,
+                    calls=list(dict.fromkeys(call[0] for call, _ in kept)),
+                    kind="module",
+                    call_refs=bind_calls(
+                        [call for call, _ in kept],
+                        module_bindings,
+                        [way for _, way in kept],
+                    ),
+                )
             )
-            fn.call_refs = bind_calls(raw_calls, bindings)
         return index

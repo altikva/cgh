@@ -33,15 +33,17 @@ from cgh.analysis.call_rules import (
     ATTR,
     BARE,
     CLS,
+    EXACT,
     EXTERNAL,
     INNER,
     MOD,
     SELF,
     Site,
-    go_typed,
     is_inner,
     real,
+    typed_sites,
 )
+from cgh.analysis.py_types import way_of
 
 RESOLVED = "resolved"
 NAME = "name"
@@ -91,7 +93,7 @@ class EdgeProvenance:
         self._sites: dict[str, list[tuple[str, ...]]] = {}
         self._out: dict[str, dict[str, str]] = {}
         self._lineage: dict[str, frozenset[str]] = {}
-        self._go: dict[tuple[str, ...], tuple[str, str] | None] = {}
+        self._typed: dict[tuple[str, ...], list[Site]] = {}
 
     def prefetch(self, from_ids: list[str] | set[str]) -> None:
         """Load the call sites of ``from_ids`` in one batch."""
@@ -145,18 +147,24 @@ class EdgeProvenance:
             self._lineage[cls] = frozenset(found | {cls})
         return self._lineage[cls]
 
-    def _go_receiver(self, site: tuple[str, ...]) -> tuple[str, str] | None:
-        """(directory, type) of the receiver of a Go method call, None when
-        it is unknown or an interface."""
-        if site not in self._go:
+    def _typed_sites(self, site: tuple[str, ...]) -> list[Site]:
+        """A stored site once the types other files declare are followed."""
+        if site not in self._typed:
             file_path, name, _to, kind, hint, ctx = site
             root = next(
                 (d for d in Path(file_path).parents if (d / ".cgh").is_dir()), None
             )
-            typed = go_typed([Site("", file_path, name, kind, hint, ctx)], root)
-            known = bool(typed) and typed[0].kind == CLS
-            self._go[site] = (typed[0].hint, typed[0].ctx) if known else None
-        return self._go[site]
+            self._typed[site] = typed_sites(
+                [Site("", file_path, name, kind, hint, ctx)], root
+            )
+        return self._typed[site]
+
+    def _go_receiver(self, site: tuple[str, ...]) -> tuple[str, str] | None:
+        """(directory, type) of the receiver of a Go method call, None when
+        it is unknown or an interface."""
+        typed = self._typed_sites(site)
+        known = bool(typed) and typed[0].kind == CLS
+        return (typed[0].hint, typed[0].ctx) if known else None
 
     def _pins(self, site: tuple[str, ...], target: str) -> bool:
         """True when the shape of by-name ``site`` alone selects ``target``,
@@ -166,6 +174,12 @@ class EdgeProvenance:
             return target == hint
         t_file = _file_of(target)
         t_cls = _class_of(target)
+        plain, way = way_of(ctx)
+        if way is not None:
+            typed = self._typed_sites(site)
+            if any(s.kind == EXACT for s in typed):
+                return any((real(t_file), t_cls) == (s.hint, s.ctx) for s in typed)
+            ctx = plain
         if t_cls and kind in (CLS, ATTR) and hint.endswith(os.sep):
             folder = os.path.dirname(real(t_file)) + os.sep
             return self._go_receiver(site) == (folder, t_cls)

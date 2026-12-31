@@ -276,6 +276,20 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   `<dir>` when `--from` is not given (#724).
 - **`cgh federate remove` on the last subrepo removes the `subrepos` line** from
   `.cgh/config.toml` instead of leaving `subrepos = []` (#646).
+- **Python calls follow the type of a value across files.** A call such as
+  `open_store().first().save()` was linked by name, or not at all. cgh now reads
+  what each file declares and follows it: annotations, what a function returns,
+  attributes set in `__init__`, properties, `with`, `for`, `isinstance`, base
+  classes, names passed on by an `__init__.py`, and pytest fixtures. A value from
+  a library no longer reaches a method of the repo that has the same name.
+  Decorators are calls of the function they decorate, a function written inside
+  another one is found as `<outer>/<name>` when something calls it by name, and
+  what a module calls while it loads belongs to `<module>`. On seven repos kept
+  aside to judge it, against the pyright type checker, 94 to 100% of the edges
+  are right and 92 to 100% of the real calls are found.
+  Changing a type links again only the calls that depend on it. The first index
+  takes the same time as before (41 s on django, 2,900 Python files). Existing
+  indexes are parsed again once.
 - **Calls between functions written inside another one are in the JavaScript and
   TypeScript graph.** A renderer that defines `patch` and `mount` in one large
   function showed neither. Such a function is now found as `<outer>/<name>` with

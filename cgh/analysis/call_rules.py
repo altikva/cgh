@@ -17,11 +17,16 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from cgh.parsers.base import CallRef, FileIndex, SymbolDef
+
+if TYPE_CHECKING:
+    from cgh.analysis.py_types import PyTypes
 
 # Site kinds stored in call_site.kind. "" is a site without shape (languages
 # whose parser records no call shapes): linked by name alone.
@@ -31,7 +36,10 @@ MOD = "mod"  # m.f() where m is an imported module; hint = its file
 CLS = "cls"  # C.f(), C().f() or self.x.f() with x typed C; ctx = "C"
 ATTR = "attr"  # obj.f() on a receiver of unknown type
 INNER = "inner"  # f() where f is written inside a function; hint = its id
-# A Go call on an interface. Never stored: go_typed tells it from CLS.
+# A Python call on a value another file declares. Never stored: typed_sites
+# finds the function; hint = its file, ctx = its class or "".
+EXACT = "exact"
+# A Go call on an interface. Never stored: typed_sites tells it from CLS.
 IFACE = "iface"
 
 # call_site.hint for an import that does not resolve to a repo file: a
@@ -187,6 +195,14 @@ def real(path: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _in_package(path: str, module: str) -> bool:
+    """Whether a file of a package imports the standard library: `import json`
+    in flask/json/provider.py is never flask/json, which a script would get."""
+    return module.split(".", 1)[0] in sys.stdlib_module_names and os.path.isfile(
+        os.path.join(os.path.dirname(path), "__init__.py")
+    )
+
+
 class Modules:
     """Resolve the modules one file imports to repo files, memoised.
 
@@ -210,6 +226,8 @@ class Modules:
     def _lookup(self, module: str) -> str:
         if not module or self.root is None:
             return ""
+        if self.idx.lang == "python" and _in_package(self.idx.path, module):
+            return EXTERNAL
         from cgh.imports.resolver import resolve_import
 
         try:
@@ -226,14 +244,10 @@ class Modules:
         if self.idx.lang == "python":
             if module.startswith("."):
                 return False
-            from cgh.imports.resolver import _python_source_roots
+            from cgh.imports.resolver import python_package_exists
 
             top = module.split(".", 1)[0]
-            importer_dir = Path(self.idx.path).resolve().parent
-            for base in _python_source_roots(importer_dir, self.root.resolve()):
-                if (base / top).exists() or (base / f"{top}.py").exists():
-                    return False
-            return True
+            return not python_package_exists(top, Path(self.idx.path), self.root)
         if self.idx.lang == "go":
             from cgh.imports.resolver import go_modules
 
@@ -389,6 +403,7 @@ def site_rows(
     isinstance / println / parseInt don't accumulate spurious edges.
     """
     from cgh.analysis.js_exports import exported_function
+    from cgh.analysis.py_types import with_way
     from cgh.parsers.builtins import is_builtin
 
     lang = idx.lang
@@ -407,7 +422,7 @@ def site_rows(
         if fn.call_refs:
             for ref in fn.call_refs:
                 unbound = not ref.module or ref.symbol == "*"
-                if unbound and lang and is_builtin(lang, ref.name):
+                if unbound and not ref.way and lang and is_builtin(lang, ref.name):
                     continue
                 if ref.module and ref.symbol != "*":
                     imported.add(modules.lookup(ref.module))
@@ -427,6 +442,8 @@ def site_rows(
                 if kind == ATTR and own and lang != "go":
                     # The caller's class and bases, see unknown_receiver.
                     ctx = f"{own}:{','.join(bases.get(own, ()))}"
+                if ref.way and hint != EXTERNAL:
+                    ctx = with_way(ctx, ref.way)
                 row = (fn.id, name, "", kind, hint, ctx)
                 if row not in seen:
                     seen.add(row)
@@ -471,7 +488,42 @@ class Target:
     bases: tuple[str, ...] = ()
 
 
-def go_typed(sites: list[Site], root: Path | None) -> list[Site]:
+def typed_sites(
+    sites: list[Site], root: Path | None, types: PyTypes | None = None
+) -> list[Site]:
+    """``sites`` with the calls on a value that another file declares turned
+    into calls on its type. ``types`` keeps what several rounds share."""
+    if types is None:
+        from cgh.analysis.py_types import PyTypes
+
+        types = PyTypes(root)
+    return _py_typed(_go_typed(sites, root), types)
+
+
+def _py_typed(sites: list[Site], types: PyTypes) -> list[Site]:
+    """The same for Python: one EXACT site for each function the call may
+    reach, none when it leaves the repo, the site without its way when the
+    type is unknown."""
+    from cgh.analysis.py_types import way_of
+
+    out: list[Site] = []
+    for site in sites:
+        ctx, way = way_of(site.ctx)
+        if way is None:
+            out.append(site)
+            continue
+        found = types.called(way, site.name, site.file_path)
+        if found is None:
+            out.append(replace(site, ctx=ctx))
+            continue
+        for path, cls, name in found:
+            if name == site.name:
+                cls = cls.rsplit(".", 1)[-1]
+                out.append(replace(site, kind=EXACT, hint=real(path), ctx=cls))
+    return out
+
+
+def _go_typed(sites: list[Site], root: Path | None) -> list[Site]:
     """``sites`` with each Go call on a value another file declares turned
     into a call on its type, or left out when that is no type of the repo.
     The calls on an interface become IFACE sites."""
@@ -679,6 +731,9 @@ def targets_for(
         target = candidates.inner.get(site.hint)
         return [target] if target else []
     pool = candidates.pool(family(caller), is_test_path(caller, root))
+    if site.kind == EXACT:
+        there = pool.by_real.get((bool(site.ctx), site.hint), [])
+        return [t for t in there if t.class_name == site.ctx]
     kind = site.kind
     if not kind:
         local = pool.in_file(False, caller) + pool.in_file(True, caller)

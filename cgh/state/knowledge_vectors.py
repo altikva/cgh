@@ -46,7 +46,7 @@ ENV_VAR = "CGH_KNOWLEDGE_SEMANTIC"
 # Lowest similarity at which a note is close enough, chosen on one half of the
 # invented questions and confirmed on the other (measure_knowledge_recall.py).
 MEASURED_THRESHOLD = 0.64
-# The threshold when nothing is set. The model costs about 750 MB of memory while
+# The threshold when nothing is set. The model costs about 320 MB of memory while
 # notes are searched, a choice the user makes by downloading it. None would keep
 # meaning off.
 DEFAULT_THRESHOLD: float | None = MEASURED_THRESHOLD

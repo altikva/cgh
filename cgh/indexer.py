@@ -2106,6 +2106,13 @@ def _discover_candidates(
             )
             if git_files is None:
                 actual_method = "os_walk"
+        # The other strategies leave these folders out as they list. Only what
+        # is below the root counts: the root itself may be in a build/.
+        candidates = [
+            p
+            for p in candidates
+            if not any(x in _IGNORE_DIRS for x in Path(_rel_or_abs(p, repo_root)).parts)
+        ]
 
     return candidates, deletions, actual_method
 
@@ -2119,9 +2126,6 @@ def _filter_parseable(candidates: list[Path], scan_cfg, stats: dict) -> list[Pat
     parseable: list[Path] = []
     for p in candidates:
         if not is_supported(p):
-            stats["skipped"] += 1
-            continue
-        if any(part in _IGNORE_DIRS for part in p.parts):
             stats["skipped"] += 1
             continue
         if not p.exists():

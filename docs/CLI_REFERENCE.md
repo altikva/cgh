@@ -284,6 +284,10 @@ cgh serve [--watch] [--reindex] [--background] [--stop] [--root DIR]
 | `--background`, `-b` | Spawn the owner in the background and exit, keeping the graph alive across sessions |
 | `--stop` | Stop the running owner and unregister this worker (see also `cgh stop`) |
 
+Below a home directory that has a `~/.cgh/`, a directory without an index gets a
+server with no tool, which writes nothing. Run `cgh init` there, then restart the
+MCP connection. `--background` exits with code 2 instead.
+
 **Example (in `.mcp.json`):**
 
 ```json

@@ -161,6 +161,10 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   Nothing in `~/.cgh/` is deleted. Notes taken there from a directory without a
   project stay readable with `--root ~`, and the `cgh-rule` lines recorded there
   still apply to that directory (#725).
+- **`cgh serve` no longer indexes the home directory from a new project.** Where
+  the point above finds no index, it now answers the agent with no tool and says
+  to run `cgh init`. Before, the agent got the index of home, not one of the
+  project (#725).
 - **`cgh index --root <dir>` no longer writes into the index of a parent.** When
   `<dir>` has no index and a directory above it has one, the command stops with
   exit code 2, writes nothing, and gives the two commands to choose from.

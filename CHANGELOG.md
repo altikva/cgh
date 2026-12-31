@@ -160,6 +160,9 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   docs/MEMORY.md.
 
 ### Fixed
+- **Files with an accent in their name are indexed in a git repository.** git
+  quotes such a name in its lists, so the full index never found `été.py`
+  (#736).
 - **`cgh init --from` moves Terraform files at the root of the repository.** They
   kept the source's directory, so a file changed in the new checkout no longer
   found the variables of the others (#652).

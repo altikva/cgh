@@ -1829,23 +1829,15 @@ def older_writer_pending(repo_root: str | Path) -> bool:
     return bool(stale or orphans)
 
 
-def _git_tracked_files(repo_root: Path) -> list[Path] | None:
-    """
-    Use `git ls-files` to get tracked + untracked-not-ignored files.
-    Also filters out _IGNORE_DIRS (node_modules, .venv, etc.) as extra safety.
-    Files inside any federated subrepo path are skipped, those repos
-    own their own index and the parent acts as a passe-plat for them.
-    Returns None if not a git repo or git command fails (fallback to os.walk).
-    """
+def _git_names(repo_root: Path) -> list[str] | None:
+    """The files git lists, relative to the root: those it tracks, and the
+    others it does not ignore. None when git gives no list. With -z the names
+    come as they are: git quotes those that are not ASCII otherwise."""
     import subprocess
-
-    from cgh.analysis.federation import child_paths_to_skip, is_under_any
-
-    subrepos = child_paths_to_skip(repo_root)
 
     try:
         result = subprocess.run(
-            ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1854,29 +1846,43 @@ def _git_tracked_files(repo_root: Path) -> list[Path] | None:
             timeout=30,
             **quiet_subprocess_kwargs(),
         )
-        if result.returncode != 0:
-            return None
-        files = []
-        for line in result.stdout.strip().splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            # Skip files inside ignored directories
-            if skipped_path_parts(Path(line).parts):
-                continue
-            # Skip files matching .cghignore
-            full = repo_root / line
-            if _is_cghignored(full, repo_root):
-                continue
-            # Skip files inside a federated subrepo
-            if subrepos and is_under_any(full, subrepos):
-                continue
-            files.append(full)
-        # Merge in include_dirs (force-index even when gitignored)
-        files.extend(_walk_include_dirs(repo_root, seen=set(files)))
-        return files
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return None
+    if result.returncode != 0:
+        return None
+    return [name for name in result.stdout.split("\0") if name]
+
+
+def _git_tracked_files(repo_root: Path) -> list[Path] | None:
+    """
+    Use `git ls-files` to get tracked + untracked-not-ignored files.
+    Also filters out _IGNORE_DIRS (node_modules, .venv, etc.) as extra safety.
+    Files inside any federated subrepo path are skipped, those repos
+    own their own index and the parent acts as a passe-plat for them.
+    Returns None if not a git repo or git command fails (fallback to os.walk).
+    """
+    from cgh.analysis.federation import child_paths_to_skip, is_under_any
+
+    names = _git_names(repo_root)
+    if names is None:
+        return None
+    subrepos = child_paths_to_skip(repo_root)
+    files = []
+    for name in names:
+        # Skip files inside ignored directories
+        if skipped_path_parts(Path(name).parts):
+            continue
+        # Skip files matching .cghignore
+        full = repo_root / name
+        if _is_cghignored(full, repo_root):
+            continue
+        # Skip files inside a federated subrepo
+        if subrepos and is_under_any(full, subrepos):
+            continue
+        files.append(full)
+    # Merge in include_dirs (force-index even when gitignored)
+    files.extend(_walk_include_dirs(repo_root, seen=set(files)))
+    return files
 
 
 def resolve_include_dirs_safe(repo_root: Path) -> list[Path]:

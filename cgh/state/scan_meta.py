@@ -364,13 +364,14 @@ def format_notice(ss: dict) -> str | None:
 def git_tree_blob_shas(repo_root: str | Path) -> dict[str, str] | None:
     """
     Return {relative_path: blob_sha} for every file in HEAD.
-    Uses `git ls-tree -r HEAD`. Returns None if git unavailable.
+    Uses `git ls-tree -r -z HEAD`: without -z, git quotes a name that is not
+    ASCII. Returns None if git unavailable.
     """
-    out = _git(repo_root, "ls-tree", "-r", "HEAD")
+    out = _git(repo_root, "ls-tree", "-r", "-z", "HEAD")
     if out is None:
         return None
     result: dict[str, str] = {}
-    for line in out.splitlines():
+    for line in out.split("\0"):
         # Format: "<mode> <type> <sha>\t<path>"
         try:
             meta, path = line.split("\t", 1)

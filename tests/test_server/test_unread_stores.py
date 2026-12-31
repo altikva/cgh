@@ -247,6 +247,32 @@ def test_an_unreadable_shared_store_is_named(fleet, read, cause, reason):
 
 
 @every_read
+@pytest.mark.parametrize(
+    ("cause", "reason"),
+    [
+        pytest.param(_wal_blocked, "unreadable", id="writable-folder"),
+        pytest.param(_file_denied, "not_permitted", id="file", marks=needs_modes),
+    ],
+)
+def test_only_sqlite_opens_the_file_of_a_store(fleet, read, cause, reason, monkeypatch):
+    """Closing the file drops the locks that a writing connection of this
+    process holds on it."""
+    opened: list = []
+
+    def no_open(path, *args, **kwargs):
+        opened.append(path)
+        raise OSError("opened outside SQLite")
+
+    _break(fleet, fleet.shared("fleet"), cause)
+    monkeypatch.setattr(cl, "open", no_open, raising=False)
+
+    out = _ask(fleet, read)
+
+    assert opened == []
+    assert _unread(out) == {"fleet": reason}
+
+
+@every_read
 def test_the_readable_store_next_to_it_is_still_read(fleet, read):
     fleet.configure("broken", "good")
     _break(fleet, fleet.shared("broken"), _not_a_database)

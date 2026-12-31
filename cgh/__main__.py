@@ -1118,8 +1118,10 @@ def main() -> None:
         if discovered is not None and discovered != asked:
             # "." means "here" and walks up like no --root at all: the reindex
             # hook cgh installs passes it, from whatever directory it runs in.
-            if args.cmd == "index" and asked != Path.cwd().resolve():
-                print(_no_index_there(asked, discovered), file=sys.stderr)
+            writes = args.cmd in core_commands and _WRITES_THE_PARENT.get(args.cmd)
+            if writes and writes(args) and asked != Path.cwd().resolve():
+                again = _same_command(args, sub.choices[args.cmd], asked)
+                print(_no_index_there(asked, discovered, again), file=sys.stderr)
                 raise SystemExit(2)
 
             from rich.console import Console as _Console
@@ -1214,20 +1216,59 @@ def main() -> None:
         raise SystemExit(1) from None
 
 
-def _no_index_there(asked: Path, parent: Path) -> str:
-    """Why `cgh index --root <asked>` stops, and the commands to run instead.
+# Commands that rewrite or delete the index, the config or the logs of a
+# project, each with what makes it do so. They never go up from a --root that
+# names a directory without an index: nobody named the parent.
+_WRITES_THE_PARENT = {
+    "index": lambda args: True,
+    "watch": lambda args: True,
+    "reset": lambda args: True,
+    "force-index": lambda args: True,
+    "backend": lambda args: args.target,
+    "add-dir": lambda args: args.action not in (None, "list"),
+    "federate": lambda args: args.action in ("add", "remove"),
+    "logs": lambda args: args.clear,
+    "fetch": lambda args: args.purge is not None,
+}
 
-    Going on would write into the index of ``parent``, which nobody named."""
+
+def _same_command(
+    args: argparse.Namespace, parser: argparse.ArgumentParser, asked: Path
+) -> list[str]:
+    """The command as typed, without --root, nor --yes: whoever pastes it for
+    another directory must see the question."""
+    words: list[str] = []
+    options: list[str] = []
+    for action in parser._actions:
+        value = getattr(args, action.dest, None)
+        if action.dest in ("root", "yes", "help") or value in (action.default, None):
+            continue
+        values = [str(v) for v in (value if isinstance(value, list) else [value])]
+        if action.dest == "paths" and args.cmd in ("force-index", "federate"):
+            # These read a relative path from --root, which is about to change.
+            values = [os.path.join(asked, os.path.expanduser(v)) for v in values]
+        if not action.option_strings:
+            words += values
+        else:
+            options.append(action.option_strings[0])
+            if action.nargs != 0 and value != action.const:
+                options += values
+    return ["cgh", args.cmd, *words, *options]
+
+
+def _no_index_there(asked: Path, parent: Path, again: list[str]) -> str:
+    """Why a command with `--root <asked>` stops, and what to run instead.
+    ``again`` is that command without its --root."""
     from cgh.cli.init_report import shell_command
 
     return "\n".join(
         [
             f"{asked} has no cgh index, but its parent {parent} has one. "
-            "Nothing was indexed.",
+            "Nothing was changed.",
             "To give it an index of its own: "
             + shell_command(["cgh", "init", "--root", str(asked)]),
-            "To index the parent, this directory included: "
-            + shell_command(["cgh", "index", "--root", str(parent)]),
+            "To run this on the parent: "
+            + shell_command([*again, "--root", str(parent)]),
         ]
     )
 

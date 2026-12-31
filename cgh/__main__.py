@@ -1206,11 +1206,10 @@ def _no_index_there(asked: Path, parent: Path) -> str:
 
 
 # Commands that write a graph: without an index they exit 2, the others 1.
-_WRITE_GRAPH = {"index", "watch", "force-index"}
+_WRITE_GRAPH = {"index", "watch", "force-index", "serve"}
 # Commands that need no project, or answer for themselves without one (check).
 _NO_INDEX_NEEDED = {
-    *("parsers", "ensurepath", "examples", "plugins", "guard", "hooks"),
-    *("check", "serve"),
+    *("parsers", "ensurepath", "examples", "plugins", "guard", "hooks", "check"),
 }
 # Commands that report on a directory whether it has an index or not.
 _DIAGNOSTICS = {"status", "doctor", "stop"}
@@ -1226,7 +1225,7 @@ def _stop_without_index(
     directory that never had an index. Returns when the command may run."""
     from cgh.core.config import has_graph, home_passed_over, is_global_root
 
-    cmd = args.cmd
+    cmd = "stop" if getattr(args, "stop", False) else args.cmd
     if cmd == "backend" and not args.target:
         return
     if cmd == "knowledge" and args.knowledge_cmd == "promote":
@@ -1244,6 +1243,11 @@ def _stop_without_index(
     print(_no_index_message(cmd, asked, what, home), file=sys.stderr)
     if cmd in _DIAGNOSTICS:
         return
+    if cmd == "serve" and not args.background:
+        from cgh.state.serve import mute_main
+
+        mute_main()
+        raise SystemExit(0)
     if getattr(args, "json", False):
         import json
 
@@ -1267,8 +1271,16 @@ def _no_index_message(cmd: str, asked: Path, what: str, home: Path | None) -> st
         "directory a project.",
         f"To index this directory: {shell_command(init)}",
     ]
+    if cmd == "stop":
+        from cgh.state.ipc import is_owner_alive
+
+        if is_owner_alive(home):
+            lines.append(
+                "A cgh server runs on your home directory. To stop it: "
+                + shell_command(["cgh", "stop", "--root", str(home)])
+            )
     # These two take --root after their own subcommand only.
-    if has_graph(home) and cmd not in {"knowledge", "artifact"}:
+    elif has_graph(home) and cmd not in {"knowledge", "artifact"}:
         lines.append(
             "To use the index of your home directory: "
             + shell_command(["cgh", cmd, "--root", str(home)])

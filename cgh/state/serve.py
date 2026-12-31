@@ -13,8 +13,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import sys
 from pathlib import Path
 
 from cgh.core.log import configure_background_logging
@@ -22,6 +24,39 @@ from cgh.core.timing import emit as _emit_timing
 from cgh.core.utils import resolve_signals
 
 _log = logging.getLogger(__name__)
+
+
+def mute_main() -> None:
+    """Answer an MCP client from a directory that has no index, until it
+    leaves: a session with no tool, not a server in error. No owner is
+    started and nothing is written, since an owner would index the directory."""
+    from cgh.state.ipc import installed_cgh_version
+
+    for line in sys.stdin:
+        try:
+            request = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(request, dict) or "method" not in request:
+            continue
+        if request.get("id") is None:
+            continue  # a notification takes no answer
+        reply: dict = {"jsonrpc": "2.0", "id": request["id"]}
+        if request["method"] == "initialize":
+            params = request.get("params") or {}
+            reply["result"] = {
+                "protocolVersion": params.get("protocolVersion", "2025-06-18"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "cgh", "version": installed_cgh_version() or ""},
+                "instructions": "There is no cgh index here, so cgh has no tool "
+                "to offer. If the user asks for one, `cgh init` creates it; the "
+                "MCP connection must then be restarted.",
+            }
+        elif request["method"] in ("ping", "tools/list"):
+            reply["result"] = {} if request["method"] == "ping" else {"tools": []}
+        else:
+            reply["error"] = {"code": -32601, "message": "Method not found"}
+        print(json.dumps(reply), flush=True)
 
 
 def proxy_main(

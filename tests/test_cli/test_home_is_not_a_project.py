@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -168,6 +169,43 @@ def test_a_rule_kept_in_home_still_refuses(home):
 
     assert "cgh-rule: refuse git.push" in hook.stdout
     assert check.returncode == 2, check.stderr
+
+
+@pytest.mark.parametrize("where", ["new", "."])
+def test_serve_without_an_index_offers_no_tool(home, where):
+    before = _files(home)
+    calls = [
+        {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+        {"method": "notifications/initialized"},
+        {"id": 2, "method": "tools/list"},
+        {"id": 3, "method": "resources/list"},
+    ]
+    stdin = "".join(json.dumps({"jsonrpc": "2.0", **c}) + "\n" for c in calls)
+
+    # The end of stdin ends the server; the time limit of _run kills it.
+    argv = ["serve", "--root", ".", "--watch", "--reindex"]
+    run = _run(home, home / where, *argv, stdin=stdin)
+
+    assert run.returncode == 0, run.stderr
+    hello, tools, other = map(json.loads, run.stdout.splitlines())
+    assert hello["result"]["protocolVersion"] == "2025-03-26"
+    assert "cgh init" in hello["result"]["instructions"]
+    assert tools["result"] == {"tools": []}
+    assert other["error"]["code"] == -32601
+    assert _run(home, home / where, "serve", "--background").returncode == 2
+    assert _files(home) == before and not (home / "new" / ".cgh").exists()
+
+
+@pytest.mark.parametrize("argv", [["stop"], ["serve", "--stop"]])
+def test_stop_names_the_server_of_home_and_leaves_it(home, argv):
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        (home / ".cgh" / "owner.pid").write_text(f"{os.getpid()}\n")
+        (home / ".cgh" / "owner.port").write_text(f"{server.getsockname()[1]}\n")
+        before = _files(home)
+        run = _run(home, home / "new", *argv)
+    assert run.returncode == 0
+    assert f"cgh stop --root {home}\n" in run.stderr
+    assert _files(home) == before
 
 
 def test_without_a_home_state_dir_nothing_changes(home):

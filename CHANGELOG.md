@@ -170,6 +170,15 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   exit code 2, writes nothing, and gives the two commands to choose from.
   Without `--root`, or with `--root .`, it still goes up to the parent and says
   so (#646).
+- **`cgh reset --root <dir>` no longer resets the index of a parent.** When
+  `<dir>` had no index and a directory above it had one, the server of the parent
+  was stopped and its index deleted. The command now stops with exit code 2,
+  changes nothing, and gives the command for the parent. The same goes for
+  `watch`, `force-index`, `backend <target>`, `add-dir` and `federate` when they
+  add or remove, `logs --clear` and `fetch --purge`. Without `--root`, or with
+  `--root .`, they still go up to the parent (#727).
+- **`cgh reset` asks before it stops the server.** Answering no left it
+  stopped (#727).
 - **`cgh --root <dir> <command>` works on `<dir>`, for every command.** A
   `--root` given before the command was dropped without a word, and the current
   directory was used instead, by `reset`, `init`, `setup` and `force-index` too.

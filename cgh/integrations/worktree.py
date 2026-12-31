@@ -48,10 +48,6 @@ _FOOTPRINT_GLOBS = (
 _POINTER_MAX = 4096
 # How many folders a warning names for one repository.
 _NAMED_MAX = 8
-_RESET_ADVICE = """\
-then run: cgh reset
-  It stops the cgh server of this folder and rebuilds the index. Your notes stay;
-  pages kept by cgh fetch, files added by cgh force-index and the activity log are lost."""
 
 
 def _git(root: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -247,7 +243,7 @@ def same_repository_warning(entry: dict) -> str:
     if unnamed := [n for n in others if _ignore_line(n, keep) not in lines]:
         text.append(f"No line of .cghignore can name exactly: {', '.join(unnamed)}")
     if lines:
-        text.append(_RESET_ADVICE)
+        text.append("then run: cgh index")
     return "\n".join(text)
 
 

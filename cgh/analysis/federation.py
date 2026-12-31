@@ -741,9 +741,12 @@ def remove_subrepo(repo_root: str | Path, child_path: str | Path) -> bool:
         new_subs.append(entry)
 
     if removed:
-        from cgh.core.config_edit import set_key
+        from cgh.core.config_edit import remove_key, set_key
 
-        set_key(cfg_path, "cgh", "subrepos", new_subs)
+        if new_subs:
+            set_key(cfg_path, "cgh", "subrepos", new_subs)
+        else:
+            remove_key(cfg_path, "cgh", "subrepos")
     return removed
 
 

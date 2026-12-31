@@ -162,5 +162,5 @@ class TestFederateKeepsTheFile:
         assert "# keep me" in text
         assert remove_subrepo(parent, child) is True
         data = tomllib.loads(cfg.read_text(encoding="utf-8"))
-        assert data["cgh"]["subrepos"] == []
+        assert "subrepos" not in data["cgh"]
         assert data["plugin"]["codegen"]["model"] == "x"

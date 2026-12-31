@@ -158,6 +158,8 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   so (#646).
 - **`cgh --root <dir> index` indexes `<dir>`.** A `--root` given before the
   command was dropped, and the current directory was indexed instead (#646).
+- **`cgh federate remove` on the last subrepo removes the `subrepos` line** from
+  `.cgh/config.toml` instead of leaving `subrepos = []` (#646).
 - **Calls between functions written inside another one are in the JavaScript and
   TypeScript graph.** A renderer that defines `patch` and `mount` in one large
   function showed neither. Such a function is now found as `<outer>/<name>` with

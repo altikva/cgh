@@ -31,6 +31,9 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from bench import arm_guard
+from bench._util import BenchError
+
 REQUESTS_URL = "https://github.com/psf/requests"
 REQUESTS_SHA = "3c7baaa05ab4aa49cc819ce3a819d260de19c157"
 ROUTING_URL = "https://github.com/ToolMonsters/claude-code-routing"
@@ -52,7 +55,7 @@ PROMPTS = {
 _USD_PER_SESSION = 0.5
 
 
-class TaskBenchError(RuntimeError):
+class TaskBenchError(BenchError):
     """The benchmark cannot go on (missing tool, drifted checkout, no login)."""
 
 
@@ -194,8 +197,8 @@ def read_transcript(path: Path) -> dict[str, Any]:
     """
     row: dict[str, Any] = {
         "ok": False, "answer": "", "session_usd": 0.0, "routing_usd": 0.0,
-        "seconds": 0.0, "turns": 0, "full_reads": 0, "cgh_calls": 0,
-        "model": "", "mcp": {},
+        "seconds": 0.0, "turns": 0, "full_reads": 0, "model": "", "mcp": {},
+        **arm_guard.read_log(path.read_text(encoding="utf-8")),
     }  # fmt: skip
     for event in _events(path):
         kind = event.get("type")
@@ -211,10 +214,6 @@ def read_transcript(path: Path) -> dict[str, Any]:
                     name, args = block.get("name", ""), block.get("input") or {}
                     row["full_reads"] += name == "Read" and not (
                         args.get("offset") or args.get("limit")
-                    )
-                    row["cgh_calls"] += name.startswith("mcp__cgh") or bool(
-                        name == "Bash"
-                        and re.search(r"(^|[;&|]\s*)cgh ", args.get("command", ""))
                     )
                 elif block.get("type") == "tool_result":
                     row["routing_usd"] += sum(
@@ -239,10 +238,14 @@ def read_transcript(path: Path) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _run(cmd: list[str], cwd: Path, check: bool = True, timeout: int = 600):
+def _run(
+    cmd: list[str], cwd: Path, check: bool = True, timeout: int = 600,
+    env: dict[str, str] | None = None,
+):  # fmt: skip
     out = subprocess.run(
-        cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False
-    )
+        cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout,
+        check=False,
+    )  # fmt: skip
     if check and out.returncode != 0:
         raise TaskBenchError(f"{' '.join(cmd[:3])} failed: {out.stderr.strip()[-400:]}")
     return out
@@ -273,11 +276,23 @@ def personal_rules_above(work: Path) -> list[Path]:
     return [p / n for p in (work, *work.parents) for n in names if (p / n).exists()]
 
 
-def _prepare(arm: str, root: Path, work: Path) -> None:
-    """Install one arm's setup in a fresh copy of the repo."""
+def server_config(text: str, semantic: str) -> str:
+    """The servers `cgh init` wrote, with the setting of this series."""
+    config = json.loads(text)
+    for server in config["mcpServers"].values():
+        server["env"] = {**server.get("env", {}), arm_guard.ENV_VAR: semantic}
+    return json.dumps(config)
+
+
+def _prepare(arm: str, root: Path, work: Path, env: dict[str, str]) -> str:
+    """Install one arm's setup in a fresh copy of the repo. Returns its MCP
+    servers, as --mcp-config takes them."""
     if arm == "cgh":
-        _run(["cgh", "init", "--yes", "--tools", "claude", "--root", "."], root)
-    elif arm == "routing":
+        init = ["cgh", "init", "--yes", "--tools", "claude", "--root", "."]
+        _run(init, root, env=env)
+        written = (root / ".mcp.json").read_text(encoding="utf-8")
+        return server_config(written, env[arm_guard.ENV_VAR])
+    if arm == "routing":
         kit = _checkout(ROUTING_URL, ROUTING_SHA, work / "routing-kit")
         skills = root / ".claude" / "skills"
         shutil.copytree(kit / "skills", skills)
@@ -294,13 +309,15 @@ def _prepare(arm: str, root: Path, work: Path) -> None:
         (root / ".claude" / "settings.json").write_text(
             json.dumps(settings, indent=2), encoding="utf-8"
         )
+    return '{"mcpServers": {}}'
 
 
-def claude_command(claude: str, arm: str, prompt: str, model: str, cap: float):
+def claude_command(
+    claude: str, arm: str, prompt: str, model: str, cap: float, mcp: str
+) -> list[str]:
     """The headless call. Only the project's own settings are loaded, so the
     user's hooks, permissions and MCP servers stay out of every arm. Rules are
     another matter: personal_rules_above guards those."""
-    mcp = ".mcp.json" if arm == "cgh" else '{"mcpServers":{}}'
     return [
         claude, "-p", prompt, "--model", model,
         "--output-format", "stream-json", "--verbose",
@@ -318,17 +335,16 @@ def _session(
     root, log = work / name, work / f"{name}.jsonl"
     shutil.rmtree(root, ignore_errors=True)
     shutil.copytree(base, root, symlinks=True)
-    _prepare(arm, root, work)
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")
-    }
+    commands = arm_guard.commands(work / f"bin_{name}", arm == "cgh")
+    env = arm_guard.run_env(opts.semantic, commands)
+    for inherited in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
+        env.pop(inherited, None)
+    mcp = _prepare(arm, root, work, env)
     print(f"  {name}: running", flush=True)
     try:
         with open(log, "w", encoding="utf-8") as out:
             subprocess.run(
-                claude_command(opts.claude, arm, prompt, opts.model, opts.cap),
+                claude_command(opts.claude, arm, prompt, opts.model, opts.cap, mcp),
                 cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=out,
                 stderr=subprocess.DEVNULL, timeout=opts.timeout, check=False,
             )  # fmt: skip
@@ -336,13 +352,13 @@ def _session(
         raise TaskBenchError(f"{name} ran past {opts.timeout}s") from exc
     finally:
         if arm == "cgh":
-            _run(["cgh", "stop", "--root", "."], root, check=False)
+            _run(["cgh", "stop", "--root", "."], root, check=False, env=env)
     row = read_transcript(log)
+    reason = arm_guard.why_not(arm == "cgh", row, commands)
     if not row["ok"]:
-        raise TaskBenchError(f"{name} failed: {row['answer'][:300] or 'no result'}")
-    # A server that never came up would make this arm a second control.
-    if arm == "cgh" and row["mcp"].get("cgh") in (None, "failed", "needs-auth"):
-        raise TaskBenchError(f"{name}: the cgh server did not start ({row['mcp']})")
+        reason = f"failed: {row['answer'][:300] or 'no result'}"
+    if reason:
+        arm_guard.stop(work, name, reason, row["usd"])
     return row
 
 
@@ -353,11 +369,18 @@ def run_one(
     name = f"{task}_{arm}_{n}"
     saved = work / f"{name}.json"
     if saved.is_file():
+        row = json.loads(saved.read_text(encoding="utf-8"))
+        for key, value in opts.series.items():
+            if row.get(key) != value:
+                raise TaskBenchError(
+                    f"{saved} has {key} {row.get(key)}, this series has {value}. "
+                    "Pass another --work folder"
+                )
         print(f"  {name}: already done")
-        return json.loads(saved.read_text(encoding="utf-8"))
+        return row
     row = _session(name, arm, PROMPTS[task], base, work, opts)
     row["found"], row["expected"] = grade(task, work / name, base, row.pop("answer"))
-    row.update(task=task, arm=arm, run=n)
+    row.update(task=task, arm=arm, run=n, **opts.series)
     saved.write_text(json.dumps(row, indent=2), encoding="utf-8")
     print(
         f"  {name}: ${row['usd']:.2f}, {row['seconds']:.0f}s, "
@@ -366,16 +389,12 @@ def run_one(
     return row
 
 
-def warm_up(arms: list[str], base: Path, work: Path, opts: argparse.Namespace) -> float:
-    """One short session per setup, left out of the results: the first
+def warm_up(arm: str, base: Path, work: Path, opts: argparse.Namespace) -> float:
+    """One short session of a setup, left out of the results: the first
     session of a setup pays to put its instructions in the prompt cache, and
     whichever task came first would carry that cost. Returns what it cost."""
-    return sum(
-        _session(f"warmup_{arm}", arm, "Reply with the word ok.", base, work, opts)[
-            "usd"
-        ]
-        for arm in arms
-    )
+    name = f"warmup_{arm}"
+    return _session(name, arm, "Reply with the word ok.", base, work, opts)["usd"]
 
 
 def report(rows: list[dict[str, Any]]) -> str:
@@ -419,6 +438,10 @@ def main(argv: list[str] | None = None) -> int:
         # Not under the home folder: see personal_rules_above.
         default=Path(tempfile.gettempdir()) / "cgh-bench-agent-tasks",
     )
+    ap.add_argument(
+        "--semantic", choices=["on", "off"], default="off",
+        help="notes close in meaning in knowledge_search, for every setup",
+    )  # fmt: skip
     ap.add_argument("--yes", action="store_true", help="spend the money")
     opts = ap.parse_args(argv)
     arms, tasks = opts.arms.split(","), opts.tasks.split(",")
@@ -435,9 +458,12 @@ def main(argv: list[str] | None = None) -> int:
         print("Nothing was run. Add --yes to start.")
         return 0
 
+    if names := arm_guard.machine_settings():
+        print(f"Kept out of every session: {', '.join(names)}")
+    rows: list[dict[str, Any]] = []
+    warm_usd = 0.0
     try:
         needed = [opts.claude, "git"]
-        needed += ["cgh"] if "cgh" in arms else []
         needed += ["uv"] if "s3" in tasks else []
         for tool in needed:
             if not shutil.which(tool):
@@ -448,24 +474,29 @@ def main(argv: list[str] | None = None) -> int:
                 f"{leaks[0]} would reach every session. Pass a --work folder "
                 "with no CLAUDE.md or .claude rules above it"
             )
+        opts.series = arm_guard.series(opts.semantic)
         work.mkdir(parents=True, exist_ok=True)
         base = _checkout(REQUESTS_URL, REQUESTS_SHA, work / "base")
-        warm_usd = warm_up(arms, base, work, opts)
-        rows = []
+        for arm in arms:
+            warm_usd += warm_up(arm, base, work, opts)
         for n in range(1, opts.runs + 1):
             for task in tasks:
                 # Swap the order every run: the second session of a pair may
                 # find part of its prompt already cached.
                 for arm in arms if n % 2 else arms[::-1]:
                     rows.append(run_one(arm, task, n, base, work, opts))
-    except TaskBenchError as exc:
-        print(f"Stopped: {exc}\nFinished sessions are kept, run it again to resume.")
+    except BenchError as exc:
+        spent = warm_usd + sum(r["usd"] for r in rows) + getattr(exc, "usd", 0.0)
+        print(
+            f"Stopped: {exc}\nThis series spent ${spent:.2f}. Finished sessions are "
+            "kept, run it again to resume."
+        )
         return 1
 
     summary = {
         "requests_sha": REQUESTS_SHA,
         "claude": _run([opts.claude, "--version"], work).stdout.strip(),
-        "cgh": _run(["cgh", "--version"], work).stdout.strip() if "cgh" in arms else "",
+        **opts.series,
         "warm_up_usd": warm_usd,
         "sessions": rows,
     }

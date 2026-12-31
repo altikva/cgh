@@ -523,6 +523,8 @@ SIZES = [
     ("decide", {}, 2_500),
     ("federated", {"limit": 60}, 10_000),
     ("resume", {}, 10_000),
+    # A caller's budget counts the text before it is escaped for the wire.
+    ("resume", {"budget_kb": 4}, 5 * 1024),
 ]
 
 
@@ -530,17 +532,18 @@ SIZES = [
 def test_the_answer_keeps_its_size_and_the_warning(fleet, read, more, ceiling):
     names = [f"{'long-store-name-' * 3}{i:02d}" for i in range(12)]
     children = tuple(f"{'long-child-name-' * 3}{i:02d}" for i in range(12))
-    fleet.configure(*names, subrepos=children)
+    readable = ("good-a", "good-b", "good-c")
+    fleet.configure(*names, subrepos=children + readable)
     for child in children:
         db = fleet.child(child)
         db.parent.mkdir(parents=True)
         _not_a_database(fleet, db)
+    long_body = 'the "lock" is held\n' * 60
     for i in range(60):
-        fleet.note(
-            fleet.root / ".cgh" / "call_log.db",
-            f"lock {i}",
-            'the "lock" is held\n' * 60,
-        )
+        fleet.note(fleet.root / ".cgh" / "call_log.db", f"lock {i}", long_body)
+    for child in readable:
+        for i in range(5):
+            fleet.note(fleet.child(child), f"{child} lock {i}", long_body)
     tool, kwargs = ALL_READS[read]
 
     text = fleet.tools[tool](**{**kwargs, **more})

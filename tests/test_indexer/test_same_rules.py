@@ -392,6 +392,17 @@ def test_a_file_git_no_longer_lists_leaves(repo, index, how):
     assert _in_search(repo.root) == ["a/m.py"]
 
 
+@pytest.mark.parametrize("name", ["dist/m.py", ".github/ci.yml"])
+def test_a_tracked_file_indexed_alone_in_an_ignored_folder_leaves(repo, index, name):
+    path = repo.write(name, "a: 1\n" if name.endswith("yml") else "def g(): pass\n")
+    repo.commit()
+    indexer.index_repo(repo.root)
+    indexer.index_file(path, repo.root)  # what a hook does after a commit
+    assert name in repo.held()
+    index(repo.root)
+    assert repo.held() == {"a/m.py"}
+
+
 def test_a_file_deleted_but_still_listed_stays_until_the_commit(repo, index):
     path = repo.write("gone.py")
     repo.commit()
@@ -436,16 +447,46 @@ def test_a_list_git_does_not_give_removes_nothing(repo, index, listing, capsys):
     assert "no file was removed" in said
 
 
-def test_a_name_that_is_not_utf8_removes_nothing(repo, index):
-    repo.write("kept.py")
+def test_an_incremental_pass_without_the_list_of_git_brings_in_no_ignored_file(repo):
+    """A walk of the folders would: it does not know .gitignore."""
+    repo.write("local.py")
+    repo.ignored = {"local.py"}
     repo.commit()
     indexer.index_repo(repo.root)
-    repo.ignored = {"kept.py"}
+    repo.listing = "fails"
+    stats = indexer.incremental_reindex(repo.root)
+    assert repo.held() == {"a/m.py"}
+    assert (stats["mode"], stats["errors"]) == ("incremental", 0)
+    assert stats["git_list_unread"] is True
+
+
+def test_a_name_that_is_not_utf8_changes_nothing_for_the_others(repo, index):
+    repo.write("local.py")
+    repo.commit()
+    indexer.index_repo(repo.root)
+    repo.ignored = {"local.py"}
     repo.commit()
     # What a byte that is not UTF-8 becomes when the list is read.
-    repo.committed["kep\ufffd.py"] = "0" * 40
+    repo.committed["caf\ufffd.py"] = "0" * 40
+    assert index(repo.root)["errors"] == 0
+    assert repo.held() == {"a/m.py"}
+
+
+@needs_modes
+def test_a_forced_file_that_cannot_be_reached_is_not_a_deleted_one(repo, index):
+    path = repo.write("out/x.py")
+    repo.ignored = {"out/x.py"}
+    indexer.index_repo(repo.root)
+    _force(repo.root, str(path))
+    path.parent.chmod(0)
+    try:
+        index(repo.root)
+        assert repo.held() == {"a/m.py", "out/x.py"}
+    finally:
+        path.parent.chmod(0o755)
+    path.unlink()
     index(repo.root)
-    assert repo.held() == {"a/m.py", "kept.py"}
+    assert repo.held() == {"a/m.py"}
 
 
 @needs_modes
@@ -495,30 +536,62 @@ def test_the_files_of_extra_dirs_are_followed(beside, index):
     assert beside.functions() == {"f", "edited", "added"}
 
 
+DECLARED = [
+    pytest.param("extra_dirs", "../sib", id="extra"),
+    pytest.param("include_dirs", "../sib", id="include-beside"),
+    pytest.param("include_dirs", "inc", id="include-below"),
+]
+
+
+def _declared(repo: _Repo, key: str, folder: str) -> set[str]:
+    """Index a folder of the settings that git does not list."""
+    repo.settings(f'[cgh]\n{key} = ["{folder}"]\n')
+    names = {f"{folder}/s.py", f"{folder}/t.py"}
+    for name in names:
+        repo.write(name)
+    repo.ignored = names
+    indexer.index_repo(repo.root)
+    assert repo.held() == {"a/m.py", *names}
+    return repo.held()
+
+
 @pytest.mark.parametrize("state", ["absent", "empty", "unreadable"])
-def test_a_folder_not_mounted_for_a_moment_keeps_its_files(beside, index, state):
-    folder = beside.root.parent / "sib"
-    before = beside.held()
+@pytest.mark.parametrize(("key", "name"), DECLARED)
+def test_a_folder_not_mounted_for_a_moment_keeps_its_files(
+    repo, index, state, key, name
+):
+    before = _declared(repo, key, name)
+    folder = Path(os.path.normpath(repo.root / name))
     if state == "unreadable":
         if os.name == "nt" or os.geteuid() == 0:
             pytest.skip("file modes deny nothing on Windows or to root")
         folder.chmod(0)
     else:
-        folder.rename(folder.with_name("away"))
+        folder.rename(repo.root.parent / "away")
         if state == "empty":
             folder.mkdir()  # what a mount point looks like
     try:
-        index(beside.root)
-        assert beside.held() == before
+        index(repo.root)
+        assert repo.held() == before
     finally:
         if state == "unreadable":
             folder.chmod(0o755)
 
 
-def test_a_folder_taken_out_of_the_settings_leaves(beside, index):
-    beside.settings("[cgh]\n")
-    index(beside.root)
-    assert beside.held() == {"a/m.py"}
+@pytest.mark.parametrize(("key", "name"), DECLARED)
+def test_a_file_deleted_from_a_folder_of_the_settings_leaves(repo, index, key, name):
+    before = _declared(repo, key, name)
+    (repo.root / name / "t.py").unlink()
+    index(repo.root)
+    assert repo.held() == before - {f"{name}/t.py"}
+
+
+@pytest.mark.parametrize(("key", "name"), DECLARED)
+def test_a_folder_taken_out_of_the_settings_leaves(repo, index, key, name):
+    _declared(repo, key, name)
+    repo.settings("[cgh]\n")
+    index(repo.root)
+    assert repo.held() == {"a/m.py"}
 
 
 def test_a_link_to_a_folder_not_mounted_keeps_its_files(repo, index):

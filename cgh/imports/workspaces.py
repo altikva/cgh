@@ -191,9 +191,8 @@ def load_packages(start_dir: Path) -> dict[str, Path]:
 def _workspace_roots(start_dir: Path, folders: tuple[Path, ...]) -> tuple[Path, ...]:
     """The workspaces ``start_dir`` is in, the nearest first: an example app
     with workspaces of its own still sees the packages of the repo around it.
-    With
-    ``folders``, the repo then its extra directories, those that are in one of
-    them or that hold an extra directory."""
+    With ``folders``, the repo then its extra directories, only those that are
+    in one of them or that hold an extra directory."""
     key = (start_dir, folders)
     if key not in _ROOTS_CACHE:
         roots: list[Path] = []

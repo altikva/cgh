@@ -40,7 +40,7 @@ class LightTokenizer:
             or model.get("unk_id") is None
             or not described.get("pre_tokenizer")
         ):
-            raise UnsupportedTokenizer(str(path))
+            raise UnsupportedTokenizer("not a plain Unigram tokenizer")
         pieces = model["vocab"]
         self._unknown: int = model["unk_id"]
         self._ids = {piece: number for number, (piece, _) in enumerate(pieces)}
@@ -50,7 +50,7 @@ class LightTokenizer:
         try:
             self._first, self._last = self._ids["<s>"], self._ids["</s>"]
         except KeyError:
-            raise UnsupportedTokenizer(str(path)) from None
+            raise UnsupportedTokenizer("no <s> or </s> piece") from None
         self._limit = limit - 2  # those two
 
         # The package keeps its text cleaning, without the pieces.

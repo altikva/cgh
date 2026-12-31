@@ -729,6 +729,24 @@ def test_a_tokenizer_loaded_whole_is_said(worker, caplog):
     )
 
 
+@pytest.mark.parametrize("line", ["loading", "123", '"loading"', "[1]"])
+def test_a_foreign_first_line_leaves_no_process(store, worker, monkeypatch, line):
+    library = store / "libraries" / "onnxruntime.py"
+    library.write_text(f"print({line!r}, flush=True)\n" + library.read_text())
+    started = []
+    popen = subprocess.Popen
+
+    def _keep(*args, **kwargs):
+        started.append(popen(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(core_embedder.subprocess, "Popen", _keep)
+    with pytest.raises(ValueError):
+        worker()
+    [process] = started
+    assert process.poll() is not None
+
+
 def test_a_failed_restart_is_tried_again(worker):
     embedder = worker()
     model = meaning_model.cached_multilingual_model() / "model.onnx"

@@ -45,7 +45,7 @@ max_file_size_kb = 500
 
 # Additional directories to include in the graph (relative to project root).
 # Useful for multi-repo setups. Add with: cgh add-dir add ../frontend
-# extra_dirs = ["../ondonne-frontend", "../ondonne-infra"]
+# extra_dirs = ["../shop-frontend", "../shop-infra"]
 
 # Owner log rotation (.cgh/owner.log). Checked at owner spawn time:
 # owners restart often (stop/start, --reindex, new sessions) so spawn-time
@@ -88,7 +88,7 @@ log_backup_count = 3
 # of knowledge_namespaces_global (machine-wide, set in ~/.cgh/config.toml,
 # bootstrapped to ["org-platform"]; set to [] there to unsubscribe the machine)
 # and knowledge_namespaces (this project).
-# knowledge_namespaces = ["org-platform", "akonteo"]
+# knowledge_namespaces = ["org-platform", "team-notes"]
 
 # Where knowledge_promote / `cgh knowledge promote` send a matured learning
 # when no explicit target is given.
@@ -105,7 +105,7 @@ log_backup_count = 3
 
 [terraform]
 # Map a remote module source to a local checkout (opt-in, read-only).
-# module_sources = { "git::https://github.com/altikva/gcp-modules" = "../gcp-modules" }
+# module_sources = { "git::https://github.com/example-org/terraform-modules" = "../terraform-modules" }
 
 
 [mcp]
@@ -250,15 +250,15 @@ output. Without it a remote module is opaque.
 
 ```toml
 [terraform]
-module_sources = { "git::https://github.com/altikva/gcp-modules" = "../gcp-modules" }
+module_sources = { "git::https://github.com/example-org/terraform-modules" = "../terraform-modules" }
 ```
 
 - The key is matched as a prefix of the source's package, the part before
   its `//subdir`, on a path boundary: `git::` and a trailing `.git` are
   ignored on both sides, and the longest matching key wins. So the key
   above maps
-  `git::https://github.com/altikva/gcp-modules.git//modules/kms?ref=v0.1.0`
-  to `../gcp-modules/modules/kms`. A registry address works the same way
+  `git::https://github.com/example-org/terraform-modules.git//modules/kms?ref=v0.1.0`
+  to `../terraform-modules/modules/kms`. A registry address works the same way
   (`"acme/kms/google" = "../modules/kms"`).
 - The `//subdir` is joined to the mapped directory.
 - When the mapped directory is not indexed by this graph and sits in a git
@@ -267,7 +267,7 @@ module_sources = { "git::https://github.com/altikva/gcp-modules" = "../gcp-modul
   `git ls-tree` and `git cat-file`. Nothing is checked out, no worktree is
   made and nothing is fetched, so the ref must already be in the checkout
   (`git fetch --tags` there yourself). Each ref gets its own copy, shown as
-  `<dir>@<ref>` (`../gcp-modules/modules/kms@v0.1.0/main.tf`), so modules
+  `<dir>@<ref>` (`../terraform-modules/modules/kms@v0.1.0/main.tf`), so modules
   pinned at different refs link to their own variables and outputs. A ref
   the checkout lacks falls back to the working tree, with a warning in the
   index log and a notice in `cgh status` and `cgh doctor` naming the ref and
@@ -653,9 +653,9 @@ CGH_ROOT=. cgh index  # uses config.toml value
 **Multi-repo indexing:**
 
 ```toml
-# ondonne-api/.cgh/config.toml
+# shop-api/.cgh/config.toml
 [cgh]
-extra_dirs = ["../ondonne-frontend", "../ondonne-infra"]
+extra_dirs = ["../shop-frontend", "../shop-infra"]
 ```
 
 Then `cgh index` indexes all three repos into a single graph.

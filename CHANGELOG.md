@@ -1469,7 +1469,7 @@ links into test code are gone, not real callers. To stay on 0.15, pin
 - **Two routers of one file declaring the same method and path kept only
   one route.** Endpoints were keyed by file, method and path, so a second
   `@images_router.get("")` replaced the first `@router.get("")`. They are now
-  keyed by file, line, method and path (ondonne-api: 704 to 706 routes).
+  keyed by file, line, method and path (shop-api: 704 to 706 routes).
 - **Routes declared in test files mixed with the real ones.** They are now
   tagged as test routes and left out of `endpoints`, `cgh endpoints` (opt in
   with `include_tests` / `--include-tests`) and the endpoints of `impact_of`
@@ -1544,7 +1544,7 @@ links into test code are gone, not real callers. To stay on 0.15, pin
 - **`cgh impact` on one line of a `.tf` file reported every file of its
   directory.** Terraform impact now starts from the blocks the diff
   touches and follows only the blocks that reference them (one changed
-  line in ondonne-infra's staging `kms.tf`: 29 files before, 6 now), and
+  line in shop-infra's staging `kms.tf`: 29 files before, 6 now), and
   lists contracts entries that mention a changed address under `related`.
   `impact_of` on a `.tf` path is block-precise too.
 - **`cgh add-dir` printed success and wrote nothing** when config.toml had
@@ -1566,7 +1566,7 @@ links into test code are gone, not real callers. To stay on 0.15, pin
   only when a hunk touches the class's own lines (an attribute, the bases).
   The blast radius is the callers of the changed symbols, plus the file's
   direct importers when a class changed (a one-line edit of a method in
-  ondonne-api's `donation_manager.py` marked 37 symbols and 210 impacted
+  shop-api's `order_manager.py` marked 37 symbols and 210 impacted
   files before). The tests to run and the endpoints follow the same walk:
   the tests and route handlers that reach a changed symbol, not every test
   importing the file or every route of a router file holding a caller
@@ -1574,12 +1574,12 @@ links into test code are gone, not real callers. To stay on 0.15, pin
   outside any symbol keeps the whole-file radius. Changed lines are read
   from the same diff as the file list, so uncommitted edits are precise
   too; a `.tf` edit not yet committed used to count as a whole-file change
-  (one module argument of ondonne-infra's `module.kms`: 8 entries marked
+  (one module argument of shop-infra's `module.kms`: 8 entries marked
   changed before, the call and that argument now).
 - **A full index hashed untracked and extra-dir files one subprocess at a
   time, and searched the text index without an index on the file path.**
-  Both are batched or indexed now, with the same graph: ondonne-api
-  indexes in 117 s instead of 130 s, ondonne-infra with gcp-modules in
+  Both are batched or indexed now, with the same graph: shop-api
+  indexes in 117 s instead of 130 s, shop-infra with terraform-modules in
   4.7 s instead of 6.3 s.
 - **A federated worktree could read another ticket's branch.** When a repo
   is a linked git worktree, federation replaced each configured child with a

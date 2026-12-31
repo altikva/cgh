@@ -485,7 +485,7 @@ When the mapped directory sits in a git checkout and the source pins a
 `?ref=` (tag, branch or commit), the module is read from git at that ref
 (`git ls-tree` and `git cat-file`, no checkout, no worktree, no fetch) into a
 directory of its own, `<dir>@<ref>` (for example
-`gcp-modules/modules/kms@v0.1.0/main.tf`), so two calls pinning different
+`terraform-modules/modules/kms@v0.1.0/main.tf`), so two calls pinning different
 refs each link to their own version. Within one process a copy is read
 again only when the ref resolves to another commit. A ref the checkout lacks falls back to the
 working tree, logs a warning and shows in `cgh status` and `cgh doctor`.

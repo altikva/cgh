@@ -100,8 +100,8 @@ session start, a one-line compaction hint per size threshold, and a full
 hint on the first Grep or shell search for code (a one-line reminder after
 that, in the same session).
 
-The rest of what a session carries is the repo's own. Measured on ondonne
-and wedbridge lots, a ticket session starts with 25 to 48 KB of `CLAUDE.md`,
+The rest of what a session carries is the repo's own. Measured on two
+projects, a ticket session starts with 25 to 48 KB of `CLAUDE.md`,
 rules and memory, then loads path-scoped rules (a `paths:` frontmatter, in
 `~/.claude/rules/` or the repo's `.claude/rules/`) the first time it touches
 a matching file: 1 to 33 KB more per session. Each one rides on every later

@@ -24,7 +24,9 @@ from cgh.cli.init_report import shell_command
 REPO = Path(__file__).resolve().parents[2]
 
 
-def _cgh(cwd: Path, *argv: str, home: Path) -> subprocess.CompletedProcess[str]:
+def _cgh(
+    cwd: Path, *argv: str, home: Path, answer: str = "", timeout: int = 120
+) -> subprocess.CompletedProcess[str]:
     home.mkdir(exist_ok=True)
     env = {
         **os.environ,
@@ -39,10 +41,11 @@ def _cgh(cwd: Path, *argv: str, home: Path) -> subprocess.CompletedProcess[str]:
         [sys.executable, "-P", "-m", "cgh", *argv],
         cwd=cwd,
         env=env,
+        input=answer,
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=120,
+        timeout=timeout,
     )
 
 

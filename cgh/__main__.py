@@ -291,10 +291,39 @@ class _LogoArgumentParser(argparse.ArgumentParser):
         sys.exit(2)
 
 
-def _add_root(p) -> None:
+def _add_root(p, **kwargs) -> None:
     """Attach the standard --root flag (default: cwd). Every subcommand
     takes one; main() then resolves it up to the nearest .cgh/."""
-    p.add_argument("--root", default=os.getcwd())
+    p.add_argument(
+        "--root",
+        default=os.getcwd(),
+        help="Project directory (default: the current one). Given both before "
+        "and after the command, the one after wins",
+        **kwargs,
+    )
+
+
+class _RootBeforeCommand(argparse.Action):
+    """--root read before the command: it becomes the default of the --root of
+    every command, nested and plugin ones included.
+
+    argparse would otherwise put the command's own default in its place. Without
+    a --root before the command this never runs, and each keeps its default."""
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        setattr(namespace, self.dest, values)
+        # As typed: main() replaces args.root with the nearest index above it.
+        namespace.root_before_command = values
+        self._set_default(parser, values)
+
+    def _set_default(self, parser: argparse.ArgumentParser, root: str) -> None:
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for command in action.choices.values():
+                    self._set_default(command, root)
+            elif "--root" in action.option_strings:
+                action.default = root
+                action.required = False
 
 
 def _register_setup_and_serve(sub) -> None:
@@ -387,9 +416,7 @@ def _register_setup_and_serve(sub) -> None:
     # --- index ---
     p = sub.add_parser("index", help="Full index / re-index the repository")
     p.add_argument("--verbose", "-v", action="store_true")
-    # No default of its own: argparse would put it in place of a --root given
-    # before the command, and index the current directory instead.
-    p.add_argument("--root", default=argparse.SUPPRESS)
+    _add_root(p)
     p.add_argument(
         "--method",
         "-m",
@@ -1033,7 +1060,7 @@ def main() -> None:
         return
 
     ap = _LogoArgumentParser(prog="cgh", add_help=False)
-    _add_root(ap)
+    _add_root(ap, action=_RootBeforeCommand)
     ap.add_argument("--version", action="store_true")
     ap.add_argument("-h", "--help", action="store_true")
     sub = ap.add_subparsers(dest="cmd", parser_class=_LogoArgumentParser)

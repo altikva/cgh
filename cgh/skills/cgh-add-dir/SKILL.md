@@ -10,7 +10,7 @@ Add an external directory to the cgh index with hot reload: no MCP restart neede
 ## When to use
 
 The user wants to extend the current cgh with another directory:
-- "Add ../ondonne-frontend to cgh"
+- "Add ../shop-frontend to cgh"
 - "Include the infra repo in the graph"
 - "Can you index the shared-lib folder too?"
 

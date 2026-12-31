@@ -85,7 +85,7 @@ def register_knowledge_parser(sub) -> None:
         action="store_true",
         help="Exclude plain notes from the default kinds",
     )
-    pr.add_argument("--pr", default="", help="Provenance: e.g. ondonne-api#123")
+    pr.add_argument("--pr", default="", help="Provenance: e.g. shop-api#123")
     pr.add_argument(
         "--branch", default="", help="Provenance branch (default: --from's git branch)"
     )

@@ -435,6 +435,50 @@ def test_relocate_keeps_the_target_plugins_table(tmp_path):
     assert cfg["plugin"]["codegen"]["command"] == "claude -p"
 
 
+@pytest.mark.parametrize("backend", ["duckdb", "sqlite"])
+def test_init_from_brings_calls_notes_memory_plans_pages_and_settings(
+    tmp_path, monkeypatch, backend
+):
+    # What `cgh index --from` leaves behind, `cgh init --from` goes on copying.
+    from cgh.analysis.fetch_index import _fetched_table
+    from cgh.cli.commands_init import _seed_from_checkout
+    from cgh.core.fts import get_fts_conn
+    from cgh.state import call_log
+
+    monkeypatch.setenv("CGH_DB", backend)
+    src, dst = _roots(tmp_path)
+    if backend == "duckdb":
+        _duckdb_source(src).close()
+    else:
+        _sqlite_source(src)
+    call_log.reset_for_tests()
+    call_log.log_call("t", {"q": "a call"}, 1.0, 1, repo_root=src)
+    call_log.knowledge_record("a note", "body", repo_root=src)
+    call_log.reset_for_tests()
+    con = get_fts_conn(src)
+    _fetched_table(con)
+    con.execute("INSERT INTO memory_entries(path, title) VALUES ('/m', 'a memory')")
+    con.execute("INSERT INTO plan_entries(path, title) VALUES ('/p', 'a plan')")
+    con.execute("INSERT INTO fetched_chunks VALUES ('u', 't', 0, 'a page', 1.0)")
+    con.commit()
+    con.close()
+    (src / ".cgh" / "config.toml").write_text("# mine\n[cgh]\n")
+
+    assert _seed_from_checkout(dst, src) is True
+
+    con = get_fts_conn(dst)
+    assert con.execute("SELECT title FROM memory_entries").fetchall() == [("a memory",)]
+    assert con.execute("SELECT title FROM plan_entries").fetchall() == [("a plan",)]
+    assert con.execute("SELECT text FROM fetched_chunks").fetchall() == [("a page",)]
+    con.close()
+    notes = [n["title"] for n in call_log.knowledge_list(repo_root=dst)]
+    calls = str(call_log.get_logs(repo_root=dst))
+    call_log.reset_for_tests()
+    assert notes == ["a note"]
+    assert "a call" in calls
+    assert (dst / ".cgh" / "config.toml").read_text() == "# mine\n[cgh]\n"
+
+
 def test_relocate_takes_the_source_plugins_when_the_target_has_none(tmp_path):
     import tomllib
 

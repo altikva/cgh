@@ -24,6 +24,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
+from cgh.core.utils import chunks
+
 _log = logging.getLogger(__name__)
 
 _DB_DIR = ".cgh"
@@ -294,6 +296,74 @@ def upsert_symbol(
                 "INSERT INTO symbols_tri(rowid, name, docstring) VALUES (?, ?, ?)",
                 (rowid[0], name, docstring),
             )
+
+
+def add_symbols(conn: sqlite3.Connection, rows: list[tuple]) -> None:
+    """upsert_symbol for many symbols, each row with its arguments in order."""
+    with _FTS_LOCK:
+        # As in upsert_symbol, the last one of an id stays, in its place.
+        last: dict[str, tuple] = {}
+        for row in rows:
+            last.pop(row[0], None)
+            last[row[0]] = row
+        known = {
+            sym_id
+            for chunk in chunks(list(last))
+            for (sym_id,) in conn.execute(
+                "SELECT sym_id FROM symbols WHERE sym_id IN "
+                f"({', '.join('?' for _ in chunk)})",
+                chunk,
+            )
+        }
+        if known:
+            for row in last.values():
+                upsert_symbol(conn, *row)
+            return
+        (top,) = conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM symbols").fetchone()
+        new = list(enumerate(last.values(), top + 1))
+        conn.executemany(
+            "INSERT INTO symbols (rowid, sym_id, kind, name, file_path, start_line, "
+            "end_line, docstring) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [(rowid, *row) for rowid, row in new],
+        )
+        conn.executemany(
+            "INSERT INTO symbols_fts(rowid, name, docstring) VALUES (?, ?, ?)",
+            [(rowid, _tokenize(row[2]), row[6]) for rowid, row in new],
+        )
+        conn.executemany(
+            "INSERT INTO symbols_tri(rowid, name, docstring) VALUES (?, ?, ?)",
+            [(rowid, row[2], row[6]) for rowid, row in new],
+        )
+
+
+def replace_symbols(
+    conn: sqlite3.Connection, rows: list[tuple], scanned_by: set[str]
+) -> None:
+    """Put ``rows`` (see add_symbols) in the place of every symbol, in one
+    transaction. What the scanners of plugins found in the files still there
+    stays, but for those of ``scanned_by``, which read them again."""
+    with _FTS_LOCK:
+        conn.commit()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            there = {row[3] for row in rows}
+            found = [
+                row
+                for row in conn.execute(
+                    "SELECT sym_id, kind, name, file_path, start_line, end_line, "
+                    "docstring FROM symbols WHERE kind = 'finding' ORDER BY rowid"
+                )
+                if row[3] in there
+                and row[0].split("::finding::")[-1].split("::")[0] not in scanned_by
+            ]
+            for index in ("symbols_fts", "symbols_tri"):
+                conn.execute(f"INSERT INTO {index}({index}) VALUES('delete-all')")
+            conn.execute("DELETE FROM symbols")
+            add_symbols(conn, [*rows, *found])
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
 
 
 def delete_file_symbols(conn: sqlite3.Connection, file_path: str) -> None:

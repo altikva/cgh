@@ -69,14 +69,12 @@ def _git_commit_info(repo_root: Path) -> dict:
 def _reindex_cgh(repo_root: Path, files: list[str]) -> int:
     """Re-index changed files in cgh. Returns count of indexed files."""
     try:
-        from cgh.indexer import index_file
+        from cgh.indexer import index_at_once, index_file, indexed_among
 
-        indexed = 0
-        for rel_path in files:
-            full = repo_root / rel_path
-            if full.exists() and index_file(full, repo_root):
-                indexed += 1
-        return indexed
+        there = [repo_root / name for name in files if (repo_root / name).exists()]
+        if index_at_once(repo_root, len(there)):
+            return len(indexed_among(repo_root, there))
+        return sum(index_file(full, repo_root) for full in there)
     except Exception as exc:
         print(f"[post-commit] cgh index error: {exc}", file=sys.stderr)
         return 0

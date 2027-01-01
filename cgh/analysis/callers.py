@@ -197,7 +197,7 @@ def _receiver_filter(
     Anything uncertain keeps the caller: a receiver of unknown type, a call
     result whose return type is not known, a name that is no class of the
     repo. None for a plain function."""
-    from cgh.analysis.call_rules import CLS, SELF, class_bases, subclasses
+    from cgh.analysis.call_rules import ATTR, CLS, SELF, class_bases, family, subclasses
     from cgh.analysis.interfaces import label
     from cgh.analysis.py_types import way_of
 
@@ -212,7 +212,9 @@ def _receiver_filter(
     sites: dict[str, list[tuple[str, str, str, str, str]]] = {}
     for row in conn.call_sites_into([method], [fn_id, *ifaces], ""):
         from_id, path, _name, to_id, kind, hint, ctx = row[:7]
-        ctx = way_of(ctx)[0]
+        ctx, way = way_of(ctx)
+        if way is not None and family(path) == "js":
+            kind = ATTR  # linked by what the way leads to, not by a class name
         sites.setdefault(from_id, []).append((to_id, kind, ctx, hint, path))
     verdicts: dict[str, bool] = {}
     classes: dict[str, bool] = {}

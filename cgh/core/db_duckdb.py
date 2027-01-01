@@ -295,10 +295,16 @@ class DuckDBGraphDB:
         )
 
     def load_from(self, source: sqlite3.Connection) -> None:
-        """Copy every table of a SQLite graph into this empty graph, in one
-        transaction: all of it lands, or none."""
+        """Put every table of a SQLite graph in the place of those of this graph,
+        in one transaction: all of it lands, or none."""
+        empty = self.is_empty()
         self._conn.execute("BEGIN")
         try:
+            if not empty:
+                # Not DELETE: DuckDB refuses a key deleted in the same transaction.
+                for table in self._tables():
+                    self._conn.execute(f"DROP TABLE {table}")
+                init_schema(self._conn)
             for table in self._tables():
                 cols = self._conn.execute(
                     "SELECT column_name, data_type FROM information_schema.columns "
@@ -663,6 +669,47 @@ class DuckDBGraphDB:
             "WHERE to_id = '' AND kind = 'attr' AND substr(ctx, 1, 1) = '?'"
         ).fetchall()
         return sorted(r[0] for r in rows)
+
+    def followed_site_names(self) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT DISTINCT name FROM call_site "
+            "WHERE to_id = '' AND instr(ctx, '?[') > 0"
+        ).fetchall()
+        return sorted(r[0] for r in rows)
+
+    def definitions_in(self, file_path: str) -> set[tuple[str, ...]]:
+        functions = self._conn.execute(
+            "SELECT f.id, f.name, COALESCE(h.from_id, ''), COALESCE(r.name, '') "
+            "FROM function f "
+            "LEFT JOIN edge_has_method h ON h.to_id = f.id "
+            "LEFT JOIN name_ref r ON r.from_id = h.from_id AND r.kind = 'inherits' "
+            "WHERE f.file_path = ?",
+            [file_path],
+        ).fetchall()
+        classes = self._conn.execute(
+            "SELECT '', c.name, c.id, COALESCE(r.name, '') FROM \"class\" c "
+            "LEFT JOIN name_ref r ON r.from_id = c.id AND r.kind = 'inherits' "
+            "WHERE c.file_path = ?",
+            [file_path],
+        ).fetchall()
+        return {tuple(r) for r in (*functions, *classes)}
+
+    def calls_into(self, file_path: str) -> list[tuple[str, str]] | None:
+        whole = self._conn.execute(
+            "SELECT 1 FROM file f JOIN file_stamp s ON s.path = f.path "
+            "WHERE f.path = ? AND abs(s.mtime - f.mtime) < 0.01",
+            [file_path],
+        ).fetchone()
+        if whole is None:
+            return None
+        rows = self._conn.execute(
+            "SELECT e.from_id, e.to_id FROM edge_calls e "
+            "JOIN function t ON t.id = e.to_id "
+            "JOIN function s ON s.id = e.from_id "
+            "WHERE t.file_path = ? AND s.file_path <> ?",
+            [file_path, file_path],
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows]
 
     def function_names_in(self, file_path: str) -> list[str]:
         rows = self._conn.execute(

@@ -22,15 +22,22 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from cgh.core.db import get_connection
+from cgh.core.fts import (
+    add_symbols,
+    commit_seldom,
+    delete_file_symbols,
+    get_fts_conn,
+    replace_symbols,
+    upsert_symbol,
+)
 from cgh.core.fts import commit as fts_commit
-from cgh.core.fts import commit_seldom, delete_file_symbols, get_fts_conn, upsert_symbol
 from cgh.core.protocol import GraphDB
 from cgh.core.utils import quiet_subprocess_kwargs
 
-from .parsers import get_parser, is_supported
+from .parsers import get_parser, is_supported, js_types, python_types
 from .parsers.base import (
     IMPORT_DYNAMIC,
     IMPORT_REEXPORT,
@@ -38,10 +45,10 @@ from .parsers.base import (
     FileIndex,
     ImportRef,
 )
-from .parsers.python_types import forget
 
 if TYPE_CHECKING:
     from cgh.analysis.py_types import PyTypes
+    from cgh.index_workers import Workers
 
 # The tree walks recurse once per nesting level, and generated or heavily
 # nested code (big JSX trees, protobuf stubs, long method chains) goes deeper
@@ -326,6 +333,20 @@ def _bind_scanner_root(scanner, root) -> None:
         scanner.repo_root = root
 
 
+class Found(NamedTuple):
+    """What the scanner of a plugin found in a file, as _keep_found takes it."""
+
+    path: str
+    blob_sha: str
+    scanner: str  # "" when the file waits for the deferred ones
+    rows: list[tuple[str, str, int, str]]  # (key, value, line, severity)
+
+
+# Where a worker of a first index puts what the scanners found, and the indexer
+# too when the graph is built again: the search index is then replaced at the end.
+_FOUND: ContextVar[list[Found] | None] = ContextVar("found", default=None)
+
+
 def _run_scanners(root, path, idx: FileIndex, blob_sha: str | None, fts_conn) -> None:
     """Run registered inline plugin scanners on a freshly indexed file and
     queue the file for the deferred ones. A scanner failure is logged and
@@ -339,14 +360,18 @@ def _run_scanners(root, path, idx: FileIndex, blob_sha: str | None, fts_conn) ->
     if not registered:
         return
 
+    later = _FOUND.get()
+
+    def keep(scanner: str, rows: list[tuple[str, str, int, str]]) -> None:
+        found = Found(str(path), blob_sha or "", scanner, rows)
+        if later is None:
+            _keep_found(root, fts_conn, found)
+        else:
+            later.append(found)
+
     inline = [(n, s) for n, s in registered if not getattr(s, "deferred", False)]
-    deferred = [(n, s) for n, s in registered if getattr(s, "deferred", False)]
-
-    if deferred:
-        from cgh.state.deferred_scan import enqueue
-
-        enqueue(root, path, blob_sha or "")
-
+    if len(inline) < len(registered):
+        keep("", [])
     if not inline:
         return
 
@@ -368,22 +393,45 @@ def _run_scanners(root, path, idx: FileIndex, blob_sha: str | None, fts_conn) ->
         except OSError:
             return
 
-    from cgh.state.findings import record_findings
-
     for plugin_name, scanner in inline:
         _bind_scanner_root(scanner, root)
         try:
             found = scanner.scan(Path(path), text, idx) or []
-            record_findings(
-                root, str(path), scanner.name, found, blob_sha=blob_sha or ""
-            )
-            _fts_ingest_findings(fts_conn, str(path), scanner.name, found)
+            rows = [
+                (
+                    f.key,
+                    str(f.value),
+                    int(getattr(f, "line", 0) or 0),
+                    getattr(f, "severity", "info") or "info",
+                )
+                for f in found
+            ]
+            keep(scanner.name, rows)
         except Exception as exc:
             from cgh.state.activity import log as _act_log
 
             msg = f"{path}: scanner {scanner.name} ({plugin_name}): {exc}"
             print(f"[cgh] scan error: {msg}", file=sys.stderr, flush=True)
             _act_log(root, "scan_error", msg)
+
+
+def _keep_found(root, fts_conn, found: Found) -> None:
+    """Record what a scanner found in a file, or queue it for the deferred ones."""
+    if not found.scanner:
+        from cgh.state.deferred_scan import enqueue
+
+        enqueue(root, found.path, found.blob_sha)
+        return
+    from types import SimpleNamespace
+
+    from cgh.state.findings import record_findings
+
+    rows = [
+        SimpleNamespace(key=key, value=value, line=line, severity=severity)
+        for key, value, line, severity in found.rows
+    ]
+    record_findings(root, found.path, found.scanner, rows, blob_sha=found.blob_sha)
+    _fts_ingest_findings(fts_conn, found.path, found.scanner, rows)
 
 
 def _fts_ingest_findings(fts_conn, file_path: str, scanner: str, found: list) -> None:
@@ -405,60 +453,43 @@ def _fts_ingest_findings(fts_conn, file_path: str, scanner: str, found: list) ->
     fts_commit(fts_conn)
 
 
-def _fts_ingest(fts_conn, idx: FileIndex) -> None:
-    """Index all symbols from a FileIndex into the FTS database."""
-    if fts_conn is None:
-        return
+# (sym_id, kind, name, file_path, start_line, end_line, docstring)
+Symbol = tuple[str, str, str, str, int, int, str]
+# Where a worker of a first index puts the symbols, for the indexer to add.
+_SYMBOLS: ContextVar[list[Symbol] | None] = ContextVar("symbols", default=None)
+
+
+def _symbols_of(idx: FileIndex) -> Iterator[Symbol]:
+    """What a search by word should find in a file."""
     for fn in idx.functions:
         if fn.name == MODULE_NAME:  # nothing anyone looks for
             continue
-        upsert_symbol(
-            fts_conn,
-            sym_id=fn.id,
-            kind=fn.kind,
-            name=fn.name,
-            file_path=fn.file_path,
-            start_line=fn.start_line,
-            end_line=fn.end_line,
-            docstring=fn.docstring,
-        )
+        where = (fn.file_path, fn.start_line, fn.end_line)
+        yield (fn.id, fn.kind, fn.name, *where, fn.docstring)
     for cls in idx.classes:
-        upsert_symbol(
-            fts_conn,
-            sym_id=cls.id,
-            kind=cls.kind,
-            name=cls.name,
-            file_path=cls.file_path,
-            start_line=cls.start_line,
-            end_line=cls.end_line,
-            docstring=cls.docstring,
-        )
+        where = (cls.file_path, cls.start_line, cls.end_line)
+        yield (cls.id, cls.kind, cls.name, *where, cls.docstring)
     for res in idx.resources:
         # Terraform blocks are found by address (var.region, module.iam,
         # google_x.y): the address is the searchable name, the summary
         # (arguments, nested blocks, a tfvars value) the text.
-        kind = f"tf_{res.kind}"
-        upsert_symbol(
-            fts_conn,
-            sym_id=res.id,
-            kind=kind,
-            name=res.address or res.name,
-            file_path=res.file_path,
-            start_line=res.start_line,
-            end_line=res.end_line,
-            docstring=res.docstring or res.type,
-        )
+        where = (res.file_path, res.start_line, res.end_line)
+        text = res.docstring or res.type
+        yield (res.id, f"tf_{res.kind}", res.address or res.name, *where, text)
     for sec in idx.sections:
-        upsert_symbol(
-            fts_conn,
-            sym_id=sec.id,
-            kind="md_section",
-            name=sec.title,
-            file_path=sec.file_path,
-            start_line=sec.start_line,
-            end_line=sec.end_line,
-            docstring=sec.body_preview,
-        )
+        where = (sec.file_path, sec.start_line, sec.end_line)
+        yield (sec.id, "md_section", sec.title, *where, sec.body_preview)
+
+
+def _fts_ingest(fts_conn, idx: FileIndex) -> None:
+    """Index all symbols from a FileIndex into the FTS database."""
+    kept = _SYMBOLS.get()
+    if kept is not None:
+        kept.extend(_symbols_of(idx))
+    if fts_conn is None:
+        return
+    for symbol in _symbols_of(idx):
+        upsert_symbol(fts_conn, *symbol)
     fts_commit(fts_conn)
 
 
@@ -509,9 +540,10 @@ def _link_call_sites(
         typed_sites,
     )
 
-    names = sorted({s.name for s in sites})
+    linked = {s.name for s in sites}
     sites = typed_sites(sites, root, types)
     _keep_types_read(conn, types)
+    names = sorted(linked | {s.name for s in sites})
 
     by_name: dict[str, list] = {}
     for fn_id, name, file_path, class_id, bases in conn.call_targets_named(names):
@@ -544,7 +576,11 @@ def _link_call_sites(
             for t in targets_for(site, candidates, root_s, imp, hierarchy)
         )
     if replace is not None:
-        existing = set(conn.calls_by_name(sorted(by_name), replace))
+        if only:
+            # Every call of these files is here, whatever the name it reached.
+            renamed = conn.name_refs_from(RENAMED, sorted(only))
+            linked |= {*names, *(name for _, name in renamed)}
+        existing = set(conn.calls_by_name(sorted(linked), replace))
         if only:
             existing = {e for e in existing if e[0].rsplit("::", 1)[0] in only}
         stale = existing - desired
@@ -560,7 +596,17 @@ def _keep_types_read(conn: GraphDB, types: PyTypes) -> None:
     change to one of them resolves these calls again and no others."""
     read = {path: names - {path} for path, names in types.read_for.items()}
     read = {path: names for path, names in read.items() if names}
-    types.read_for = {}
+    types.read_for.clear()
+    renamed = {
+        (RENAMED, path, path, name, called)
+        for path, pairs in types.js.renamed.items()
+        for name, called in pairs
+    }
+    types.js.renamed.clear()
+    if renamed:
+        names = sorted({row[3] for row in renamed})
+        renamed.difference_update(conn.name_refs_into(names, ""))
+        conn.add_name_refs(sorted(renamed))
     if not read:
         return
     known = set(conn.name_refs_from(TYPES_FROM, sorted(read)))
@@ -625,6 +671,12 @@ def _resolve_inbound_calls(
     names = {fn.name for fn in functions} | set(old_names)
     if classes:
         names.update(conn.call_site_names_on(sorted(subclasses(conn, set(classes)))))
+    # And those that call one of them by another name.
+    new = names
+    while new:
+        into = conn.name_refs_into(sorted(new), "")
+        new = {called for kind, *_, called in into if kind == RENAMED} - names
+        names |= new
     ids = {fn.id for fn in functions}
     if not names and not ids:
         return
@@ -667,7 +719,9 @@ _NAMES_PER_ROUND = 2000
 
 
 @contextmanager
-def _calls_linked_once(root: Path, first: bool) -> Iterator[None]:
+def _calls_linked_once(
+    root: Path, first: bool, workers: Workers | None = None
+) -> Iterator[None]:
     """With ``first``, link the calls when every file is in the graph, instead
     of trying those to a name again each time a file defines it. Only for a
     first_build, which keeps nothing when it is killed halfway or when the
@@ -684,30 +738,89 @@ def _calls_linked_once(root: Path, first: bool) -> Iterator[None]:
         yield
     finally:
         _CALLS_WAIT.reset(token)
-        _link_all_calls(get_connection(root), root)
+        _link_all_calls(get_connection(root), root, workers)
         build_incomplete(root, False)
 
 
-def _link_all_calls(conn: GraphDB, root: Path) -> None:
-    ids_of: dict[str, list[str]] = {}
-    for fn in conn.find_nodes("Function", return_fields=["id", "name"]):
-        ids_of.setdefault(fn["name"], []).append(fn["id"])
+def _link_all_calls(conn: GraphDB, root: Path, workers: Workers | None = None) -> None:
+    functions = conn.list_node_fields("Function", ["name"])
+    names = sorted({*(name for (name,) in functions), *conn.followed_site_names()})
+    if workers is not None:
+        names = workers.link(conn, names)
+    types = types_of(root)
+    for start in range(0, len(names), _NAMES_PER_ROUND):
+        link_names(conn, root, names[start : start + _NAMES_PER_ROUND], types)
+
+
+def types_of(root: Path) -> PyTypes:
     from cgh.analysis.py_types import PyTypes
 
-    types = PyTypes(root)
-    names = sorted(ids_of)
-    for start in range(0, len(names), _NAMES_PER_ROUND):
-        chunk = names[start : start + _NAMES_PER_ROUND]
-        ids = {i for name in chunk for i in ids_of[name]}
-        rows = conn.call_sites_into(chunk, sorted(ids), "")
-        _link_rows(conn, rows, ids, root, replace=None, types=types)
+    return PyTypes(root)
+
+
+def link_names(conn: GraphDB, root: Path, names: list[str], types: PyTypes) -> None:
+    """Link every call of these names."""
+    ids = {fn_id for fn_id, *_ in conn.function_defs_named(names)}
+    rows = conn.call_sites_into(names, sorted(ids), "")
+    _link_rows(conn, rows, ids, root, replace=None, types=types)
+
+
+@contextmanager
+def _searched_later() -> Iterator[tuple[list[Symbol], list[Found]]]:
+    """Keep apart what the files indexed in the block add to the search index."""
+    symbols: list[Symbol] = []
+    found: list[Found] = []
+    tokens = _SYMBOLS.set(symbols), _FOUND.set(found)
+    try:
+        yield symbols, found
+    finally:
+        _SYMBOLS.reset(tokens[0])
+        _FOUND.reset(tokens[1])
+
+
+@contextmanager
+def _search_index_replaced(root: Path, again: bool) -> Iterator[None]:
+    """With ``again``, around the build of a new graph: the search index is
+    replaced as a whole once the graph is, and not at all when the block raises."""
+    if not again:
+        yield
+        return
+    with _searched_later() as (symbols, found):
+        yield
+    fts_conn = _get_fts(root)
+    replace_symbols(fts_conn, symbols, {one.scanner for one in found})
+    for one in found:
+        _keep_found(root, fts_conn, one)
+
+
+@contextmanager
+def batch_of_first_index(
+    root: Path, graph: GraphDB
+) -> Iterator[tuple[list[Symbol], list[Found]]]:
+    """In a worker of a first index (cgh/index_workers.py): index_in_batch writes
+    to ``graph``, and the rest of what it has to say to the lists given."""
+    from cgh.core.db import lent_connection
+
+    calls, types = _CALLS_WAIT.set(True), _TYPES_WAIT.set(True)
+    try:
+        with lent_connection(root, graph), _searched_later() as lists:
+            yield lists
+    finally:
+        _CALLS_WAIT.reset(calls)
+        _TYPES_WAIT.reset(types)
+
+
+def index_in_batch(path: str, root: Path, blob_sha: str | None, cfg) -> bool:
+    """index_file for a worker. The process that started it holds the locks."""
+    return _index_file(path, root, False, blob_sha, cfg)
 
 
 # True during a scan, which resolves typed calls again at its end: see _type_links_once.
 _TYPES_WAIT: ContextVar[bool] = ContextVar("types_wait", default=False)
 
 # Files whose declarations say what the calls of other files reach.
-_TYPED_SUFFIXES = (".go", ".py", ".pyw")
+_JS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
+_TYPED_SUFFIXES = (".go", ".py", ".pyw", *sorted(_JS_SUFFIXES))
 
 # A file of the state directory that is there while typed calls wait to be
 # resolved again. The changed file is recorded, and skipped by the next scan,
@@ -719,14 +832,17 @@ _GO_TYPED = "*"
 
 def _types_keys(path: str, old: str, new: str) -> list[str]:
     """What the calls to resolve again depend on once ``path`` declares other
-    types: all the Go ones, or the Python ones that read the file, and those
-    that did not find it when it is new."""
+    types: all the Go ones, or the Python, JS and TS ones that read the file, and
+    those that did not find it when it is new."""
     if path.endswith(".go"):
         return [_GO_TYPED]
     if old and new:
         return [path]
     name = Path(path).stem
-    return [path, f"?{Path(path).parent.name if name == '__init__' else name}"]
+    return [
+        path,
+        f"?{Path(path).parent.name if name in ('__init__', 'index') else name}",
+    ]
 
 
 def _types_digest(conn: GraphDB, file_path: str) -> str:
@@ -774,6 +890,16 @@ def _relink_typed(conn: GraphDB, root: Path | None, keys: list[str]) -> None:
         (state_dir_for(root) / _TYPES_PENDING).unlink(missing_ok=True)
 
 
+# What the files edited one after the other and their imports declare stays in
+# memory, for a server: about 15 MB, and the next edit does not read them.
+_DECLARATIONS_KEPT = 200
+
+
+def _forget(keep: int = 0) -> None:
+    js_types.forget(keep)
+    python_types.forget(keep)
+
+
 @contextmanager
 def _declarations_kept() -> Iterator[None]:
     """Keep what each file declares until the calls are linked, so a scan reads
@@ -781,7 +907,7 @@ def _declarations_kept() -> Iterator[None]:
     try:
         yield
     finally:
-        forget()
+        _forget()
 
 
 @contextmanager
@@ -863,12 +989,12 @@ def _relink_calls_named(
 #             that module
 #   calls_import  file path -> a repo file it imports (at module level or in
 #             a function body), read by the call rules of its call sites
-#   types     file path -> digest of the types a Go or Python file declares,
+#   types     file path -> digest of the types a Go, Python, JS or TS file declares,
 #             to tell when the calls that depend on them must be resolved again
-#   types_from  file path -> a file that the types of its Python calls came
-#             from, or "?name" for a module that was not found
-#   js_export file path -> the function a JS / TS module exports as itself, as
-#             "<file>::<name>", or "-": its callers record it by that name
+#   types_from  file path -> a file that the types of its Python, JS or TS
+#             calls came from, or "?name" for a module that was not found
+#   renamed   file path -> a function its JS / TS calls reach by another name
+#             (extra): `{ get: function _get() {} }` and `require("./m")(x)`
 #   pkg_dep   Package id -> key of a package it depends on ("npm:<name>",
 #             "python:<normalized name>"), extra = "<group>\t<name>\t<spec>"
 #             (see cgh/analysis/packages.py)
@@ -876,7 +1002,7 @@ NameRef = tuple[str, str, str, str]
 CALLS_IMPORT = "calls_import"
 TYPES = "types"
 TYPES_FROM = "types_from"
-JS_EXPORT = "js_export"
+RENAMED = "renamed"
 PKG_DEP = "pkg_dep"
 
 
@@ -1154,6 +1280,27 @@ def take_import_coverage(
     return snapshot
 
 
+def take_import_counts() -> dict[str, dict]:
+    """What a worker counted since the last call, for add_import_counts."""
+    counts = {
+        "imports": {lang: dict(found) for lang, found in _IMPORT_COVERAGE.items()},
+        "unresolved_python": dict(_IMPORT_UNRESOLVED_PYTHON),
+    }
+    _IMPORT_COVERAGE.clear()
+    _IMPORT_UNRESOLVED_PYTHON.clear()
+    return counts
+
+
+def _add_import_counts(counts: dict[str, dict]) -> None:
+    for lang, found in counts["imports"].items():
+        total = _IMPORT_COVERAGE.setdefault(lang, {})
+        for key, count in found.items():
+            total[key] = total.get(key, 0) + count
+    for module, count in counts["unresolved_python"].items():
+        seen = _IMPORT_UNRESOLVED_PYTHON.get(module, 0)
+        _IMPORT_UNRESOLVED_PYTHON[module] = seen + count
+
+
 def take_import_coverage_partial() -> bool:
     """Whether the coverage gathered since the last call missed any file."""
     global _IMPORT_COVERAGE_SKIPPED
@@ -1241,8 +1388,7 @@ def _ingest_imports(conn: GraphDB, idx: FileIndex, repo_root: Path | None) -> No
     if not idx.imports or repo_root is None:
         return
 
-    seen_targets: set[str] = set()
-    stubbed: set[str] = set()
+    edges: dict[tuple[str, str], tuple[str, str, str, str]] = {}
     # One edge per (target, symbol): when a file both re-exports and imports
     # a module, or imports it statically and dynamically, the edge keeps the
     # strongest kind. A re-export first (impact follows it through the
@@ -1257,26 +1403,18 @@ def _ingest_imports(conn: GraphDB, idx: FileIndex, repo_root: Path | None) -> No
                 # File importing itself, skip the self-loop.
                 continue
 
-            # Make sure the target File exists. During incremental indexing
-            # the importer may be processed before its dependency, so upsert
-            # creates a stub node carrying just the path. Once the target's
-            # own index_file runs, the same key gets upserted with full
-            # metadata.
-            if target_str not in stubbed:
-                conn.upsert_node("File", "path", target_str, {})
-                stubbed.add(target_str)
-
-            edge_key = f"{target_str}::{sym}"
-            if edge_key in seen_targets:
-                continue
-            seen_targets.add(edge_key)
-            conn.ensure_edge(
-                "IMPORTS", idx.path, target_str, {"symbol": sym, "kind": imp.kind}
-            )
+            edges.setdefault((target_str, sym), (idx.path, target_str, sym, imp.kind))
+    targets = sorted({target for target, _ in edges})
+    # Make sure the target Files exist. During incremental indexing the importer
+    # may be processed before its dependency, so upsert creates a stub node
+    # carrying just the path. Once the target's own index_file runs, the same key
+    # gets upserted with full metadata.
+    conn.upsert_nodes("File", "path", [(target, {}) for target in targets])
+    conn.ensure_edges("IMPORTS", list(edges.values()))
     # A stub can be the only File node a path ever gets (a target cgh does not
     # parse), so markdown links waiting for it must land now, as they would
     # had the doc been ingested after this file.
-    _resolve_inbound_links(conn, sorted(stubbed), str(idx.path))
+    _resolve_inbound_links(conn, targets, str(idx.path))
 
 
 def _handler_candidate_files(idx: FileIndex, repo_root: Path | None) -> list[str]:
@@ -1653,10 +1791,25 @@ def index_file(
             return _index_file(path, repo_root, force, git_blob_sha, cfg, reparse)
         finally:
             if not _TYPES_WAIT.get():
-                forget()
+                _forget(_DECLARATIONS_KEPT)
 
 
-_JS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
+def index_at_once(root: Path, changed: int) -> bool:
+    """Bring the whole index up to date when ``changed`` files are too many to do
+    one by one, a branch switch for example. Returns whether it did."""
+    from cgh.core.config import load_config
+    from cgh.state.index_lock import IndexBusy
+
+    known = _indexed_files(root)
+    if not known or not _worth_rebuilding(changed, map(Path, known), load_config(root)):
+        return False
+    try:
+        index_repo(root)
+    except IndexBusy:
+        return False
+    return True
+
+
 # A stamp no file has: _reparse_unstamped then parses the file again.
 _TO_DO_AGAIN = -1.0
 
@@ -1704,13 +1857,19 @@ def _index_file(
         except Exception:
             pass
 
-    fts_conn = _get_fts(repo_root) if repo_root else None
+    for_later = _SYMBOLS.get() is not None
+    fts_conn = _get_fts(repo_root) if repo_root and not for_later else None
     # The names this file defined: callers of those names elsewhere are
     # resolved again once the file is back in (or gone).
     old_names = conn.function_names_in(str(path))
     old_classes = _class_names_in(conn, str(path))
     old_types = _types_digest(conn, str(path))
-    old_export = next((n for _, n in conn.name_refs_from(JS_EXPORT, [str(path)])), "")
+    # The calls into this file stay as they are, except those to what changes in
+    # it. Not when the rules themselves may have changed.
+    inbound = None
+    if not (force or reparse or _CALLS_WAIT.get()):
+        inbound = conn.calls_into(str(path))
+    defined = conn.definitions_in(str(path)) if inbound is not None else set()
 
     # Read before anything is deleted: what the types of a Go file are comes from
     # the same parse.
@@ -1740,31 +1899,25 @@ def _index_file(
         _relink_calls_named(conn, str(path), old_names, root, old_classes)
         return False
 
-    types = export = ""
+    types = ""
     if suffix == ".go":
         from cgh.analysis.go_types import declarations_digest
 
         types = declarations_digest(str(path))
+    elif suffix in _JS_SUFFIXES:
+        from cgh.parsers.js_types import declarations_of
+
+        declared = declarations_of(str(path))
+        types = declared.digest if declared is not None else ""
     elif suffix in _TYPED_SUFFIXES:
         from cgh.analysis.py_types import declarations_digest
 
         types = declarations_digest(str(path))
-    elif suffix in _JS_SUFFIXES:
-        from cgh.analysis.js_exports import exported_function
-
-        export = "::".join(exported_function(str(path), root, indexed=True) or ("-",))
     # What other files must do again because this one changed is noted before
     # the graph records the change: a scan cut in between finds it there.
     keys = _types_keys(str(path), old_types, types)
     if types != old_types:
         _types_change(root, keys)
-    importers: list[str] = []
-    if old_export and export != old_export:
-        # The calls of the module itself carry the name of the old function.
-        rows = conn.find_neighbors("IMPORTS", dst_key=str(path), return_src=["path"])
-        importers = sorted({str(r["src_path"]) for r in rows} - {str(path)})
-        for importer in importers:
-            conn.stamp_file(importer, _TO_DO_AGAIN)
     _purge_file(conn, str(path), fts_conn)
 
     lang = idx.lang
@@ -1843,8 +1996,6 @@ def _index_file(
 
     if types:
         refs.append((TYPES, str(path), types, ""))
-    if suffix in _JS_SUFFIXES:
-        refs.append((JS_EXPORT, str(path), export, ""))
 
     # Keep this file's by-name references, then link the references other
     # files hold to what this one defines (purge_file_data cleared both).
@@ -1858,14 +2009,19 @@ def _index_file(
     if not _CALLS_WAIT.get():
         for rows, imported in pending_calls:
             _resolve_calls(conn, idx, root, rows, imported)
-        _resolve_inbound_calls(
-            conn,
-            str(path),
-            idx.functions,
-            old_names,
-            root,
-            old_classes | {c.name for c in idx.classes},
-        )
+        functions = idx.functions
+        classes = old_classes | {c.name for c in idx.classes}
+        if inbound is not None:
+            now = conn.definitions_in(str(path))
+            there = {row[0] for row in now}
+            kept = [edge for edge in inbound if edge[1] in there]
+            if kept:
+                conn.ensure_edges("CALLS", kept)
+            changed = now ^ defined
+            old_names = sorted({name for fn_id, name, *_ in changed if fn_id})
+            classes = {name for fn_id, name, *_ in changed if not fn_id}
+            functions = [fn for fn in functions if fn.name in old_names]
+        _resolve_inbound_calls(conn, str(path), functions, old_names, root, classes)
     if types != old_types:
         _types_changed(conn, root, keys)
 
@@ -1876,12 +2032,6 @@ def _index_file(
 
     # Plugin scanners: inline tier runs now, deferred tier gets queued
     _run_scanners(root, path, idx, blob_sha, fts_conn)
-
-    for importer in importers:
-        # Path.exists() raises up to Python 3.13 when a parent folder denies
-        # access; os.path answers no.
-        if os.path.exists(importer):
-            _index_file(Path(importer), root, False, None, cfg, reparse=True)
 
     # Last, so a run killed halfway leaves the file unstamped and the next
     # index parses it again (see _reparse_unstamped).
@@ -2285,11 +2435,27 @@ def _changed_on_disk(stored: float | None, path: Path) -> bool:
     return stored is None or abs(float(stored) - disk) > 0.01
 
 
+def _unchanged(stored: float | None, path: Path) -> bool:
+    """Whether a file has the mtime it was indexed with."""
+    if stored is None:
+        return False
+    try:
+        return abs(stored - path.stat().st_mtime) < 0.01
+    except OSError:
+        return False
+
+
 def _indexed_files(repo_root: Path) -> dict[str, float]:
     """{path: mtime} of the indexed files. A File node without an mtime is only
     the target of an import."""
     rows = get_connection(repo_root).list_node_fields("File", ["path", "mtime"])
     return {path: mtime for path, mtime in rows if mtime is not None}
+
+
+def indexed_among(repo_root: Path, files: list[Path]) -> list[Path]:
+    """Those of ``files`` that are in the index."""
+    known = _indexed_files(repo_root)
+    return [path for path in files if str(path) in known]
 
 
 def _drop_left_out(repo_root: Path, cfg, activity_log, on_file, on_discovery) -> dict:
@@ -2427,7 +2593,7 @@ def _purge_fts_orphans(repo_root: Path, activity_log) -> int:
     every seeded checkout. Returns the number of files purged.
     """
     fts_conn = _get_fts(repo_root)
-    if fts_conn is None:
+    if fts_conn is None or _SYMBOLS.get() is not None:  # replaced as a whole
         return 0
     try:
         in_graph = {
@@ -2503,11 +2669,13 @@ def _index_extra_dirs(
     activity_log,
     reparse: bool = False,
     tf_reparse: bool = False,
+    done: set[str] | frozenset[str] = frozenset(),
 ) -> list[str]:
-    """Index every file of the declared sibling directories."""
+    """Index every file of the declared sibling directories, but for ``done``."""
     from cgh.state.scan_meta import git_hash_objects
 
     extra_dirs, files = _extra_dir_files(repo_root, activity_log)
+    files = [path for path in files if str(path) not in done]
     # One git run hashes them all; index_file would spawn one per file.
     shas = git_hash_objects(repo_root, files)
     for full_path in files:
@@ -2873,15 +3041,116 @@ def _index_repo_recovering(
         )
 
 
+# Indexing one changed file costs about what this many cost in a build of the whole
+# graph, by one process and by several: the graph on disk takes its rows a few at a
+# time.
+_REBUILD_WORTH = 20
+_REBUILD_WORTH_SHARED = 40
+_REBUILD_MIN_CHANGED = 10
+
+
+def _worth_rebuilding(changed: int, files: Iterable[Path], cfg) -> bool:
+    """Whether building the graph again is faster than indexing ``changed`` of its
+    ``files`` one by one. Not when more than a parse is done for each file."""
+    if changed < _REBUILD_MIN_CHANGED:
+        return False
+    if getattr(cfg, "precise_calls", False) or scanner_names():
+        return False
+    from cgh.index_workers import worker_count
+
+    files = list(files)
+    shared = worker_count(files) > 1
+    return changed * (_REBUILD_WORTH_SHARED if shared else _REBUILD_WORTH) > len(files)
+
+
+def _rebuilt(root: Path, files: list[Path], cfg, asked: bool) -> bool:
+    """Whether to build the whole graph again next to the one in use, which then
+    takes its place: when ``asked``, or when enough of ``files`` changed. Never
+    when a file of the graph that is still there would be missing."""
+    known = _indexed_files(root)
+    if not files or not known:
+        return False
+    found = {str(path) for path in files}
+    lost = known.keys() - found - _forced_files(root)
+    if any(os.path.exists(path) for path in lost):
+        return False
+    if asked:
+        return True
+    changed = sum(not _unchanged(known.get(str(path)), path) for path in files)
+    return _worth_rebuilding(changed, files, cfg)
+
+
+def scanner_names() -> list[str]:
+    from cgh.plugins import scanners
+
+    return [
+        f"{plugin}:{getattr(scanner, 'name', '')}" for plugin, scanner in scanners()
+    ]
+
+
+@contextmanager
+def _first_index_workers(
+    root: Path, first: bool, files: list[Path]
+) -> Iterator[Workers | None]:
+    """The processes that share the work of a first index, None when one is
+    better: a small repo, or one core."""
+    from cgh.index_workers import Workers, worker_count
+    from cgh.plugins import loaded_plugins
+
+    shared = [path for path in files if not _is_terraform(path)]
+    count = worker_count(shared) if first else 1
+    workers = None
+    if count > 1:
+        try:
+            workers = Workers(root, count, scanner_names(), bool(loaded_plugins()))
+        except OSError as exc:
+            print(f"[cgh] index on one core: {exc}", file=sys.stderr, flush=True)
+    try:
+        yield workers
+    finally:
+        if workers is not None:
+            workers.close()
+
+
+def _index_with(
+    workers: Workers,
+    root: Path,
+    files: list[tuple[str, str | None]],
+    ended: Callable[[str, bool], None],
+) -> set[str]:
+    """Index ``files`` with the workers. Returns those done: a file whose worker
+    failed is not, and was not given to ``ended``."""
+    symbols, later = _SYMBOLS.get(), _FOUND.get()
+
+    def add(results: list[tuple[str, bool]], answer: dict, batch) -> None:
+        _add_import_counts(answer["counts"])
+        rows = batch.execute("SELECT * FROM worker_symbol ORDER BY rowid").fetchall()
+        found = [Found(*row) for row in answer["found"]]
+        if symbols is not None and later is not None:
+            symbols.extend(rows)
+            later.extend(found)
+        else:
+            fts_conn = _get_fts(root)
+            add_symbols(fts_conn, rows)
+            for one in found:
+                _keep_found(root, fts_conn, one)
+        for path, ok in results:
+            ended(path, ok)
+
+    return workers.index(get_connection(root), files, add)
+
+
 def _index_repo(
     repo_root: str | Path,
     verbose: bool = False,
     on_file: Callable[[Path, str, dict], None] | None = None,
     on_discovery: Callable[[int, str], None] | None = None,
     method: str = "auto",
+    rebuild: bool = False,
 ) -> dict:
     """
-    Walk the repo, index all supported files.
+    Walk the repo, index all supported files. ``rebuild``: build the whole graph
+    again when that is possible, see _rebuilt.
 
     Discovery strategies (`method`):
       - auto          default; tries git_ls_files, falls back to os_walk
@@ -3022,44 +3291,75 @@ def _index_repo(
     # ------------------------------------------------------------------
     # Index loop (shared across all methods)
     # ------------------------------------------------------------------
+    extra_files = _extra_dir_files(repo_root, _activity_log)[1]
+    again = _rebuilt(
+        repo_root, [*parseable, *extra_files], scan_cfg, reparse or rebuild
+    )
     with (
-        first_build(repo_root) as first,
+        _search_index_replaced(repo_root, again),
+        first_build(repo_root, again) as first,
+        _first_index_workers(repo_root, first, [*parseable, *extra_files]) as workers,
         commit_seldom(_get_fts(repo_root), first),
-        _calls_linked_once(repo_root, first),
+        _calls_linked_once(repo_root, first, workers),
         _type_links_once(repo_root),
     ):
-        for full_path in parseable:
-            try:
-                rel = str(full_path.relative_to(repo_root))
-            except ValueError:
-                rel = str(full_path)
-            sha = blob_shas.get(rel) or unstaged_shas.get(str(full_path))
-            if sha is None:
-                sha = _git_hash(repo_root, full_path)
-            ok = index_file(
-                full_path,
-                repo_root,
-                git_blob_sha=sha,
-                cfg=scan_cfg,
-                reparse=reparse or (tf_reparse and _is_terraform(full_path)),
-            )
-            status = "indexed" if ok else "error"
-            if ok:
-                stats["indexed"] += 1
-            else:
-                stats["errors"] += 1
 
+        def sha_of(path: Path, rel: str) -> str | None:
+            sha = blob_shas.get(rel) or unstaged_shas.get(str(path))
+            return _git_hash(repo_root, path) if sha is None else sha
+
+        def ended(path: Path, rel: str, ok: bool) -> None:
+            stats["indexed" if ok else "errors"] += 1
             if not ok or stats["indexed"] % 25 == 0:
                 _activity_log(
                     repo_root,
                     "scan_progress" if ok else "scan_error",
                     f"{stats['indexed']}/{len(parseable)} {rel}",
                 )
+            said(path, rel, "indexed" if ok else "error")
 
+        def said(path: Path, rel: str, status: str) -> None:
             if on_file:
-                on_file(full_path, status, stats)
+                on_file(path, status, stats)
             elif verbose:
                 print(f"  + {rel}")
+
+        done: set[str] = set()
+        if workers is not None:
+            rels = {
+                str(p): _rel_or_abs(p, repo_root) for p in [*parseable, *extra_files]
+            }
+            unstaged_shas.update(git_hash_objects(repo_root, extra_files))
+            done = _index_with(
+                workers,
+                repo_root,
+                [
+                    (path, sha_of(Path(path), rel))
+                    for path, rel in rels.items()
+                    # Its references are linked by rules of their own.
+                    if not _is_terraform(path)
+                ],
+                lambda path, ok: ended(Path(path), rels[path], ok),
+            )
+        # One query for the files that did not change, instead of one each.
+        known = {} if first or reparse or tf_reparse else _indexed_files(repo_root)
+        for full_path in parseable:
+            if str(full_path) in done:
+                continue
+            rel = _rel_or_abs(full_path, repo_root)
+            if _unchanged(known.get(str(full_path)), full_path):
+                _note_unparsed_file()
+                stats["indexed"] += 1
+                said(full_path, rel, "indexed")
+                continue
+            ok = index_file(
+                full_path,
+                repo_root,
+                git_blob_sha=sha_of(full_path, rel),
+                cfg=scan_cfg,
+                reparse=reparse or (tf_reparse and _is_terraform(full_path)),
+            )
+            ended(full_path, rel, ok)
 
         # The files a person forced that no discovery lists.
         left = sorted(_forced_files(repo_root) - {str(p) for p in parseable})
@@ -3073,7 +3373,7 @@ def _index_repo(
                 stats["indexed" if ok else "errors"] += 1
 
         extra_dirs = _index_extra_dirs(
-            repo_root, stats, _activity_log, reparse, tf_reparse
+            repo_root, stats, _activity_log, reparse, tf_reparse, done
         )
         repaired = _reparse_unstamped(repo_root, _activity_log)
         if repaired:
@@ -3309,6 +3609,23 @@ def _incremental_reindex(
     for full in let_in(dated):
         to_index.setdefault(full, None)
     shas = git_hash_objects(repo_root, [p for p, sha in to_index.items() if not sha])
+
+    if _worth_rebuilding(len(to_index), map(Path, stored), cfg):
+        _activity_log(repo_root, "incremental_rebuild", f"{len(to_index)} changed")
+        stats = _index_repo(
+            repo_root, on_file=on_file, on_discovery=on_discovery, rebuild=True
+        )
+        names_of = [_rel_or_abs(path, repo_root) for path in to_index]
+        return {
+            **stats,
+            **dropped,
+            "mode": "incremental",
+            "reindexed": names_of,
+            "reindexed_count": len(names_of),
+            "deleted": to_delete,
+            "deleted_count": stats.get("deleted_count", 0),
+            "unchanged_count": max(0, stats["indexed"] - len(names_of)),
+        }
 
     # Delete stale File nodes + attached graph nodes. A failed delete
     # leaves ghost nodes and stale FTS rows behind, so it is logged

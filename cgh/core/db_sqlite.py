@@ -18,6 +18,10 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from cgh.core.protocol import QueryResult
@@ -228,6 +232,8 @@ _INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_package_key ON package(pkg_key)",
     "CREATE INDEX IF NOT EXISTS idx_depends_on_to ON edge_depends_on(to_id)",
 ]
+
+_INDEX_NAMES = [ddl.split(" ON ")[0].rsplit(" ", 1)[-1] for ddl in _INDEXES]
 
 _NAMED_PARAM = re.compile(r"\$(\w+)")
 
@@ -738,6 +744,47 @@ class SQLiteGraphDB:
         ).fetchall()
         return sorted(r[0] for r in rows)
 
+    def followed_site_names(self) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT DISTINCT name FROM call_site "
+            "WHERE to_id = '' AND instr(ctx, '?[') > 0"
+        ).fetchall()
+        return sorted(r[0] for r in rows)
+
+    def definitions_in(self, file_path: str) -> set[tuple[str, ...]]:
+        functions = self._conn.execute(
+            "SELECT f.id, f.name, COALESCE(h.from_id, ''), COALESCE(r.name, '') "
+            "FROM function f "
+            "LEFT JOIN edge_has_method h ON h.to_id = f.id "
+            "LEFT JOIN name_ref r ON r.from_id = h.from_id AND r.kind = 'inherits' "
+            "WHERE f.file_path = ?",
+            [file_path],
+        ).fetchall()
+        classes = self._conn.execute(
+            "SELECT '', c.name, c.id, COALESCE(r.name, '') FROM \"class\" c "
+            "LEFT JOIN name_ref r ON r.from_id = c.id AND r.kind = 'inherits' "
+            "WHERE c.file_path = ?",
+            [file_path],
+        ).fetchall()
+        return {tuple(r) for r in (*functions, *classes)}
+
+    def calls_into(self, file_path: str) -> list[tuple[str, str]] | None:
+        whole = self._conn.execute(
+            "SELECT 1 FROM file f JOIN file_stamp s ON s.path = f.path "
+            "WHERE f.path = ? AND abs(s.mtime - f.mtime) < 0.01",
+            [file_path],
+        ).fetchone()
+        if whole is None:
+            return None
+        rows = self._conn.execute(
+            "SELECT e.from_id, e.to_id FROM edge_calls e "
+            "JOIN function t ON t.id = e.to_id "
+            "JOIN function s ON s.id = e.from_id "
+            "WHERE t.file_path = ? AND s.file_path <> ?",
+            [file_path, file_path],
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows]
+
     def function_names_in(self, file_path: str) -> list[str]:
         rows = self._conn.execute(
             "SELECT DISTINCT name FROM function WHERE file_path = ?", [file_path]
@@ -1047,6 +1094,144 @@ class SQLiteGraphDB:
     @property
     def raw(self) -> sqlite3.Connection:
         return self._conn
+
+    # --- First build ----------------------------------------------------
+
+    def _tables(self) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT name FROM main.sqlite_master WHERE type = 'table' "
+            "AND name NOT LIKE 'sqlite_%' ORDER BY rowid"
+        )
+        return [name for (name,) in rows.fetchall()]
+
+    def is_empty(self) -> bool:
+        """True when no table holds a row."""
+        return not any(
+            self._conn.execute(f"SELECT 1 FROM {_ident(table)} LIMIT 1").fetchone()
+            for table in self._tables()
+        )
+
+    def load_from(self, source: sqlite3.Connection) -> None:
+        """Put every table of another graph in the place of those of this one, in
+        one transaction: all of it lands, or none."""
+        source.commit()
+        with tempfile.TemporaryDirectory(prefix="cgh-graph-") as folder:
+            copy = str(Path(folder) / "graph.db")
+            source.execute("VACUUM INTO ?", [copy])
+            self._conn.commit()
+            self._conn.execute("ATTACH ? AS built", [copy])
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                for name in _INDEX_NAMES:
+                    self._conn.execute(f"DROP INDEX IF EXISTS main.{_ident(name)}")
+                for table in map(_ident, self._tables()):
+                    names = ", ".join(self._columns(table))
+                    self._conn.execute(f"DELETE FROM main.{table}")
+                    self._conn.execute(
+                        f"INSERT INTO main.{table} ({names}) "
+                        f"SELECT {names} FROM built.{table} ORDER BY rowid"
+                    )
+                for ddl in _INDEXES:
+                    self._conn.execute(ddl)
+                self._conn.commit()
+            finally:
+                self._conn.rollback()
+                self._conn.execute("DETACH built")
+
+    def _columns(self, table: str) -> list[str]:
+        rows = self._conn.execute(f"PRAGMA main.table_info({table})")
+        return [row[1] for row in rows]
+
+    # --- First index on several cores (cgh/index_workers.py) ----------------
+
+    def copy_to(self, path: str) -> None:
+        """Write the whole graph to a new file."""
+        self._conn.commit()
+        self._conn.execute("VACUUM INTO ?", [path])
+
+    @contextmanager
+    def filled_from_shards(self) -> Iterator[None]:
+        """Around the add_shard calls that fill this empty graph. What the files
+        of one shard refer to in another is linked at the end, also after an
+        error: the shards added stay."""
+        # Much cheaper to build once than to keep up to date.
+        for name in _INDEX_NAMES:
+            self._conn.execute(f"DROP INDEX IF EXISTS {_ident(name)}")
+        try:
+            yield
+        finally:
+            for ddl in _INDEXES:
+                self._conn.execute(ddl)
+            self._link_shards()
+            self._conn.commit()
+
+    def add_shard(self, path: str) -> None:
+        """Add the rows of a graph that holds other files of the same repo."""
+        self._conn.commit()
+        self._conn.execute("ATTACH ? AS shard", [path])
+        try:
+            for table in self._tables():
+                cols = self._columns(table)
+                names = ", ".join(cols)
+                # A File node without an mtime is only the target of an import:
+                # the shard that indexed the file has the rest.
+                conflict = (
+                    "ON CONFLICT (path) DO UPDATE SET "
+                    + ", ".join(f"{c} = excluded.{c}" for c in cols[1:])
+                    + " WHERE excluded.mtime IS NOT NULL"
+                    if table == "file"
+                    else "ON CONFLICT DO NOTHING"
+                )
+                self._conn.execute(
+                    f"INSERT INTO main.{table} ({names}) SELECT {names} "
+                    f"FROM shard.{table} WHERE true ORDER BY rowid {conflict}"
+                )
+            self._conn.commit()
+        finally:
+            self._conn.rollback()
+            self._conn.execute("DETACH shard")
+
+    def _link_shards(self) -> None:
+        """Link every name reference of the graph to what it names, by the rules
+        of indexer._resolve_inbound_refs."""
+        for edge, source in (
+            ("edge_inherits", "class t ON t.name = r.name WHERE r.kind = 'inherits'"),
+            (
+                "edge_implemented_by",
+                "function t ON t.name = r.name AND t.file_path = r.extra "
+                "WHERE r.kind = 'handler'",
+            ),
+        ):
+            self._conn.execute(
+                f"INSERT OR IGNORE INTO {edge} (from_id, to_id) "
+                f"SELECT r.from_id, t.id FROM name_ref r JOIN {source}"
+            )
+        for edge, column, source in (
+            ("edge_md_refs_symbol", "context", "function t ON t.name = r.name"),
+            ("edge_md_refs_class", "context", "class t ON t.name = r.name"),
+        ):
+            self._conn.execute(
+                f"INSERT OR IGNORE INTO {edge} (from_id, to_id, {column}) "
+                f"SELECT r.from_id, t.id, r.extra FROM name_ref r JOIN {source} "
+                "WHERE r.kind = 'md_ref'"
+            )
+        self._conn.execute(
+            "INSERT OR IGNORE INTO edge_md_links_to (from_id, to_path, label) "
+            "SELECT r.from_id, f.path, r.extra FROM name_ref r "
+            "JOIN file f ON f.path = r.name WHERE r.kind = 'md_link'"
+        )
+        packages = self._conn.execute(
+            "SELECT r.from_id, p.id, r.extra FROM name_ref r "
+            "JOIN package p ON p.pkg_key = r.name "
+            "WHERE r.kind = 'pkg_dep' AND p.id <> r.from_id"
+        ).fetchall()
+        self.ensure_edges(
+            "DEPENDS_ON",
+            [
+                (source, target, *extra.split("\t", 2)[::2])
+                for source, target, extra in packages
+            ],
+        )
 
 
 __all__ = ["SQLiteGraphDB", "SQLiteQueryResult"]

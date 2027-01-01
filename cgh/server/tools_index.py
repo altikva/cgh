@@ -35,7 +35,7 @@ def _reindex_since(root: Path, since: str) -> str:
     staged ones for "staged"."""
     import subprocess
 
-    from cgh.indexer import index_file
+    from cgh.indexer import index_at_once, index_file, indexed_among
 
     if since == "staged":
         cmd = ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"]
@@ -68,6 +68,15 @@ def _reindex_since(root: Path, since: str) -> str:
     indexed = []
     skipped = []
     errors = []
+    there = [root / name for name in files if (root / name).exists()]
+    try:
+        if index_at_once(root, len(there)):
+            done = {str(path) for path in indexed_among(root, there)}
+            indexed = [name for name in files if str(root / name) in done]
+            skipped = [name for name in files if str(root / name) not in done]
+            files = []
+    except Exception as exc:
+        errors.append({"file": "", "error": str(exc)})
     for rel_path in files:
         full_path = root / rel_path
         if not full_path.exists():

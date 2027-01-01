@@ -34,6 +34,7 @@ from cgh.indexer import (
     _is_cghignored,
     _on_disk,
     _rel_or_abs,
+    index_at_once,
     index_file,
     skipped_path_parts,
 )
@@ -227,8 +228,9 @@ class _CghHandler(FileSystemEventHandler):
         if not batch:
             return
         gitignored = self._resolve_gitignored(batch)
-        for path in batch:
-            if not gitignored.get(path, False):
+        batch = [path for path in batch if not gitignored.get(path, False)]
+        if not self._reindex_at_once(batch):
+            for path in batch:
                 self._reindex(path)
         self._maybe_release_lock()
 
@@ -249,6 +251,19 @@ class _CghHandler(FileSystemEventHandler):
             reset_connection()
         except Exception:
             pass
+
+    def _reindex_at_once(self, batch: list[str]) -> bool:
+        from cgh.state.activity import log as _activity_log
+
+        try:
+            done = index_at_once(self._root, len(batch))
+        except Exception as exc:
+            _log.error("error on %s files: %s", len(batch), exc)
+            _activity_log(self._root, "error", f"{len(batch)} files: {exc}")
+            return False
+        if done:
+            _log.info("+ %s files", len(batch))
+        return done
 
     def _reindex(self, path: str) -> None:
         from cgh.state.activity import log as _activity_log

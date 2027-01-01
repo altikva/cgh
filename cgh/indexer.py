@@ -2093,8 +2093,36 @@ def _discover_git_diff(repo_root: Path) -> tuple[list[Path], list[Path]]:
         return [], []
 
 
+def _without_git_list(
+    repo_root: Path, moved: bool, head: dict[str, str] | None
+) -> tuple[list[Path], str]:
+    """A directory walk cannot enforce git's ignore rules."""
+    root = repo_root.resolve()
+    if head is None and all(
+        _on_disk(d / ".git") is False for d in (root, *root.parents)
+    ):
+        return _discover_os_walk(repo_root), "os_walk"
+
+    names = set(head or {})
+    if not moved:
+        for path in _indexed_files(repo_root):
+            if Path(path).is_relative_to(root):
+                names.add(Path(path).relative_to(root).as_posix())
+    if head is None and not names:
+        raise RuntimeError(
+            "Cannot read the git file list or HEAD. Restore git access or "
+            "use --method os_walk to include ignored files."
+        )
+    files = _git_tracked_files(repo_root, sorted(names)) or []
+    return files, "git_snapshot"
+
+
 def _discover_candidates(
-    repo_root: Path, method: str
+    repo_root: Path,
+    method: str,
+    *,
+    moved: bool = False,
+    head: dict[str, str] | None = None,
 ) -> tuple[list[Path], list[Path], str]:
     """Run the requested discovery strategy with its documented
     fallbacks. Returns (candidates, deletions, actual_method)."""
@@ -2109,9 +2137,7 @@ def _discover_candidates(
                 raise RuntimeError(
                     "git_ls_files requested but git is unavailable or repo not initialised"
                 )
-            # auto -> fall back
-            actual_method = "os_walk"
-            candidates = _discover_os_walk(repo_root)
+            candidates, actual_method = _without_git_list(repo_root, moved, head)
         else:
             actual_method = "git_ls_files"
             candidates = list(git_files)
@@ -2132,13 +2158,10 @@ def _discover_candidates(
             # No prior scan meta -> do a full scan instead
             actual_method = "git_ls_files"
             git_files = _git_tracked_files(repo_root)
-            candidates = (
-                list(git_files)
-                if git_files is not None
-                else _discover_os_walk(repo_root)
-            )
             if git_files is None:
-                actual_method = "os_walk"
+                candidates, actual_method = _without_git_list(repo_root, moved, head)
+            else:
+                candidates = list(git_files)
         # The other strategies leave these folders out as they list. Only what
         # is below the root counts: the root itself may be in a build/.
         candidates = [
@@ -2797,7 +2820,7 @@ def _index_repo(
     Walk the repo, index all supported files.
 
     Discovery strategies (`method`):
-      - auto          default; tries git_ls_files, falls back to os_walk
+      - auto          default; use git, walk only outside a checkout
       - git_ls_files  force git; respects .gitignore
       - os_walk       Python os.walk; respects _IGNORE_DIRS + .cghignore
       - find          GNU `find -type f`; fast on huge repos
@@ -2839,14 +2862,8 @@ def _index_repo(
     # the graph and index from scratch; the FTS rows of the old paths are
     # dropped by the orphan purge at the end of the scan.
     moved = _foreign_root(repo_root)
-    if moved:
-        from cgh.state.scan_meta import clear_meta
-
-        _activity_log(repo_root, "root_moved_rebuild", moved)
-        _recover_corrupt_graph(repo_root)
-        clear_meta(repo_root)
-        if method == "git_diff":
-            method = "auto"
+    if moved and method == "git_diff":
+        method = "auto"
 
     # An index written by an older graph format lacks data that only a parse
     # produces (call sites, for format 2), so every file is parsed again once,
@@ -2874,12 +2891,21 @@ def _index_repo(
     try:
         from cgh.state.scan_meta import git_tree_blob_shas
 
-        blob_shas = git_tree_blob_shas(repo_root) or {}
+        head = git_tree_blob_shas(repo_root)
     except Exception:
-        blob_shas = {}
+        head = None
+    blob_shas = head or {}
     from cgh.state.scan_meta import git_hash_object as _git_hash
 
-    candidates, deletions, actual_method = _discover_candidates(repo_root, method)
+    candidates, deletions, actual_method = _discover_candidates(
+        repo_root, method, moved=bool(moved), head=head
+    )
+    if moved:
+        from cgh.state.scan_meta import clear_meta
+
+        _activity_log(repo_root, "root_moved_rebuild", moved)
+        _recover_corrupt_graph(repo_root)
+        clear_meta(repo_root)
 
     # Load config once for the whole scan (size cap + ignore patterns), then
     # thread it into every index_file call so config.toml is read a single
@@ -2911,7 +2937,7 @@ def _index_repo(
             repo_root, [Path(p) for p in gone], _activity_log
         )
     # HEAD has files, so this is a repository, and git should have listed some.
-    if gone is None or (actual_method == "os_walk" and method == "auto" and blob_shas):
+    if gone is None or actual_method == "git_snapshot":
         stats["git_list_unread"] = True
 
     if on_discovery:

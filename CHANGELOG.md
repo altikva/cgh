@@ -8,6 +8,11 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
 
 ## [Unreleased]
 
+- Full indexing in a checkout now falls back to HEAD and previously indexed
+  files when git cannot list files. If git is missing or refuses the checkout
+  and no local index is available, use `--method os_walk` only if you intend
+  to include ignored files (#753).
+
 ### Removed
 - **17 MCP tools that agents did not use.** Over eight months and 47 projects,
   10 tools made 95 % of the agent calls and 39 made none. What to use instead:

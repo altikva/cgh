@@ -30,7 +30,9 @@ from cgh.analysis.federation import child_paths_to_skip, is_under_any
 from cgh.core.config import state_dir_for
 from cgh.core.utils import quiet_subprocess_kwargs
 from cgh.indexer import (
+    _indexed_files,
     _is_cghignored,
+    _on_disk,
     _rel_or_abs,
     index_file,
     skipped_path_parts,
@@ -61,6 +63,13 @@ class _CghHandler(FileSystemEventHandler):
         # Each watched directory as a full index writes it, and as the system
         # may name it in an event when a symbolic link leads there.
         self._dirs = [(d, {d, d.resolve()}) for d in (repo_root, *extra_dirs)]
+        # The directories of extra_dirs below the root, written as its files are.
+        root, *extra = (d.resolve() for d, _ in self._dirs)
+        self._apart = [
+            repo_root / d.relative_to(root)
+            for d in extra
+            if d != root and d.is_relative_to(root)
+        ]
         self._pending: set[str] = set()
         self._batch_timer: threading.Timer | None = None
         self._lock = threading.Lock()
@@ -108,30 +117,81 @@ class _CghHandler(FileSystemEventHandler):
     def _cheap_ignore(self, path: str) -> bool:
         return self._index_path(path) is None
 
-    def _git_ignored_batch(self, paths: list[str]) -> set[str]:
-        """One `git check-ignore --stdin -z` for the whole batch. Returns
-        the subset of ``paths`` git considers ignored. Exit code 1 means
-        none ignored; anything above 1 is an error and nothing is treated
-        as ignored (indexing an ignored file once beats dropping a real
-        one)."""
+    def _judged_by_git(self, path: str) -> bool:
+        """False outside the repository, and in a directory of extra_dirs: a
+        full index takes its files even where git ignores them. One that holds
+        the repository leaves the files of the repository to git."""
+        p = Path(path)
+        return p.is_relative_to(self._root) and not any(
+            map(p.is_relative_to, self._apart)
+        )
+
+    def _in_repository(self) -> bool:
+        """Whether the root is in a git repository, asked to the disk. git says
+        "not a git repository" for a broken one too, and may be missing."""
+        root = self._root.resolve()
+        return any(_on_disk(d / ".git") is not False for d in (root, *root.parents))
+
+    def _out_of_reach(self, path: str) -> bool:
+        """Whether a symbolic link or another checkout, such as a submodule,
+        is between the root and the file. git stops on such a path."""
+        folders = list(Path(path).relative_to(self._root).parents)[:-1]
+        return any(
+            os.path.islink(self._root / d) or os.path.lexists(self._root / d / ".git")
+            for d in folders
+        )
+
+    def _git_ignored_batch(
+        self, paths: list[str], again: bool = True
+    ) -> dict[str, bool]:
+        """{path: ignored} for the ``paths`` git gave an answer on, from one
+        `git check-ignore --stdin -z`. Exit code 1 means none ignored; anything
+        above 1 is an error. One path out of reach is enough for it, so git is
+        asked a second and last time without those.
+
+        A path left out of the answer may be ignored, so a new file must not be
+        indexed on it. It is not lost: the next `cgh index` lists the files
+        again and takes it, in a running server too."""
+        code = None
         try:
             result = subprocess.run(
                 ["git", "check-ignore", "-z", "--stdin"],
                 input="\0".join(paths) + "\0",
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="surrogateescape",
                 cwd=str(self._root),
                 timeout=5,
                 **quiet_subprocess_kwargs(),
             )
-        except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+            code = result.returncode
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+        if code in (0, 1):
+            ignored = set(result.stdout.split("\0"))
+            return {p: p in ignored for p in paths}
+        if not self._in_repository():
+            return dict.fromkeys(paths, False)
+        if again and code is not None:
+            rest = [p for p in paths if not self._out_of_reach(p)]
+            if len(rest) < len(paths):
+                return self._git_ignored_batch(rest, again=False) if rest else {}
+        _log.warning("no answer from git: new files wait for the next cgh index")
+        return {}
+
+    def _known(self) -> set[str]:
+        """The files the index holds, or none when it cannot be read."""
+        try:
+            return set(_indexed_files(self._root))
+        except Exception as exc:
+            _log.warning("the index cannot be read: %s", exc)
             return set()
-        if result.returncode not in (0, 1):
-            return set()
-        return {p for p in result.stdout.split("\0") if p}
 
     def _resolve_gitignored(self, paths: list[str]) -> dict[str, bool]:
-        """Cached batch resolution of git-ignore status."""
+        """Cached batch resolution of git-ignore status: True for a file to
+        leave. Only an answer is cached. Without one, a file of the index may be
+        read again and a new one is left."""
         global _GIT_IGNORE_CACHE, _GIT_IGNORE_CACHE_TS
 
         now = time.time()
@@ -140,11 +200,13 @@ class _CghHandler(FileSystemEventHandler):
             _GIT_IGNORE_CACHE_TS = now
 
         unknown = [p for p in paths if p not in _GIT_IGNORE_CACHE]
-        if unknown:
-            ignored = self._git_ignored_batch(unknown)
-            for p in unknown:
-                _GIT_IGNORE_CACHE[p] = p in ignored
-        return {p: _GIT_IGNORE_CACHE.get(p, False) for p in paths}
+        asked = [p for p in unknown if self._judged_by_git(p)]
+        _GIT_IGNORE_CACHE.update(dict.fromkeys(set(unknown) - set(asked), False))
+        if asked:
+            _GIT_IGNORE_CACHE.update(self._git_ignored_batch(asked))
+        answers = {p: _GIT_IGNORE_CACHE.get(p) for p in paths}
+        known = self._known() if None in answers.values() else set()
+        return {p: p not in known if a is None else a for p, a in answers.items()}
 
     def _schedule(self, path: str) -> None:
         found = self._index_path(path)

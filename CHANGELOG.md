@@ -160,6 +160,15 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   docs/MEMORY.md.
 
 ### Fixed
+- **The watcher no longer indexes a file that git ignores.** One changed file
+  outside the repository, in a submodule or behind a symbolic link was enough for
+  git to answer nothing, and every file changed with it was indexed. Those files
+  are now kept apart, and a directory of `extra_dirs` is taken as a full index
+  takes it. When git is slow, missing or fails, a file of the index is read again,
+  a new one waits for the next `cgh index`, and git is asked again at the next
+  change. In a repository that git refuses to read, such as one that belongs to
+  another user, new files always wait for `cgh index`. A folder without a
+  repository is watched as before (#750).
 - **The watcher follows a repository kept below a hidden folder, or below one
   named `build`, `dist` or `venv`.** It looked at the whole path and ignored
   every change. Only the path below the repository counts now, or below the

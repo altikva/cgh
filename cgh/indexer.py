@@ -30,7 +30,7 @@ from cgh.core.fts import commit_seldom, delete_file_symbols, get_fts_conn, upser
 from cgh.core.protocol import GraphDB
 from cgh.core.utils import quiet_subprocess_kwargs
 
-from .parsers import get_parser, is_supported
+from .parsers import get_parser, is_supported, js_types, python_types
 from .parsers.base import (
     IMPORT_DYNAMIC,
     IMPORT_REEXPORT,
@@ -38,7 +38,6 @@ from .parsers.base import (
     FileIndex,
     ImportRef,
 )
-from .parsers.python_types import forget
 
 if TYPE_CHECKING:
     from cgh.analysis.py_types import PyTypes
@@ -509,9 +508,10 @@ def _link_call_sites(
         typed_sites,
     )
 
-    names = sorted({s.name for s in sites})
+    linked = {s.name for s in sites}
     sites = typed_sites(sites, root, types)
     _keep_types_read(conn, types)
+    names = sorted(linked | {s.name for s in sites})
 
     by_name: dict[str, list] = {}
     for fn_id, name, file_path, class_id, bases in conn.call_targets_named(names):
@@ -544,7 +544,11 @@ def _link_call_sites(
             for t in targets_for(site, candidates, root_s, imp, hierarchy)
         )
     if replace is not None:
-        existing = set(conn.calls_by_name(sorted(by_name), replace))
+        if only:
+            # Every call of these files is here, whatever the name it reached.
+            renamed = conn.name_refs_from(RENAMED, sorted(only))
+            linked |= {*names, *(name for _, name in renamed)}
+        existing = set(conn.calls_by_name(sorted(linked), replace))
         if only:
             existing = {e for e in existing if e[0].rsplit("::", 1)[0] in only}
         stale = existing - desired
@@ -560,7 +564,17 @@ def _keep_types_read(conn: GraphDB, types: PyTypes) -> None:
     change to one of them resolves these calls again and no others."""
     read = {path: names - {path} for path, names in types.read_for.items()}
     read = {path: names for path, names in read.items() if names}
-    types.read_for = {}
+    types.read_for.clear()
+    renamed = {
+        (RENAMED, path, path, name, called)
+        for path, pairs in types.js.renamed.items()
+        for name, called in pairs
+    }
+    types.js.renamed.clear()
+    if renamed:
+        names = sorted({row[3] for row in renamed})
+        renamed.difference_update(conn.name_refs_into(names, ""))
+        conn.add_name_refs(sorted(renamed))
     if not read:
         return
     known = set(conn.name_refs_from(TYPES_FROM, sorted(read)))
@@ -625,6 +639,12 @@ def _resolve_inbound_calls(
     names = {fn.name for fn in functions} | set(old_names)
     if classes:
         names.update(conn.call_site_names_on(sorted(subclasses(conn, set(classes)))))
+    # And those that call one of them by another name.
+    new = names
+    while new:
+        into = conn.name_refs_into(sorted(new), "")
+        new = {called for kind, *_, called in into if kind == RENAMED} - names
+        names |= new
     ids = {fn.id for fn in functions}
     if not names and not ids:
         return
@@ -695,10 +715,10 @@ def _link_all_calls(conn: GraphDB, root: Path) -> None:
     from cgh.analysis.py_types import PyTypes
 
     types = PyTypes(root)
-    names = sorted(ids_of)
+    names = sorted({*ids_of, *conn.followed_site_names()})
     for start in range(0, len(names), _NAMES_PER_ROUND):
         chunk = names[start : start + _NAMES_PER_ROUND]
-        ids = {i for name in chunk for i in ids_of[name]}
+        ids = {i for name in chunk for i in ids_of.get(name, ())}
         rows = conn.call_sites_into(chunk, sorted(ids), "")
         _link_rows(conn, rows, ids, root, replace=None, types=types)
 
@@ -707,7 +727,8 @@ def _link_all_calls(conn: GraphDB, root: Path) -> None:
 _TYPES_WAIT: ContextVar[bool] = ContextVar("types_wait", default=False)
 
 # Files whose declarations say what the calls of other files reach.
-_TYPED_SUFFIXES = (".go", ".py", ".pyw")
+_JS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
+_TYPED_SUFFIXES = (".go", ".py", ".pyw", *sorted(_JS_SUFFIXES))
 
 # A file of the state directory that is there while typed calls wait to be
 # resolved again. The changed file is recorded, and skipped by the next scan,
@@ -719,14 +740,17 @@ _GO_TYPED = "*"
 
 def _types_keys(path: str, old: str, new: str) -> list[str]:
     """What the calls to resolve again depend on once ``path`` declares other
-    types: all the Go ones, or the Python ones that read the file, and those
-    that did not find it when it is new."""
+    types: all the Go ones, or the Python, JS and TS ones that read the file, and
+    those that did not find it when it is new."""
     if path.endswith(".go"):
         return [_GO_TYPED]
     if old and new:
         return [path]
     name = Path(path).stem
-    return [path, f"?{Path(path).parent.name if name == '__init__' else name}"]
+    return [
+        path,
+        f"?{Path(path).parent.name if name in ('__init__', 'index') else name}",
+    ]
 
 
 def _types_digest(conn: GraphDB, file_path: str) -> str:
@@ -774,6 +798,11 @@ def _relink_typed(conn: GraphDB, root: Path | None, keys: list[str]) -> None:
         (state_dir_for(root) / _TYPES_PENDING).unlink(missing_ok=True)
 
 
+def _forget() -> None:
+    js_types.forget()
+    python_types.forget()
+
+
 @contextmanager
 def _declarations_kept() -> Iterator[None]:
     """Keep what each file declares until the calls are linked, so a scan reads
@@ -781,7 +810,7 @@ def _declarations_kept() -> Iterator[None]:
     try:
         yield
     finally:
-        forget()
+        _forget()
 
 
 @contextmanager
@@ -863,12 +892,12 @@ def _relink_calls_named(
 #             that module
 #   calls_import  file path -> a repo file it imports (at module level or in
 #             a function body), read by the call rules of its call sites
-#   types     file path -> digest of the types a Go or Python file declares,
+#   types     file path -> digest of the types a Go, Python, JS or TS file declares,
 #             to tell when the calls that depend on them must be resolved again
-#   types_from  file path -> a file that the types of its Python calls came
-#             from, or "?name" for a module that was not found
-#   js_export file path -> the function a JS / TS module exports as itself, as
-#             "<file>::<name>", or "-": its callers record it by that name
+#   types_from  file path -> a file that the types of its Python, JS or TS
+#             calls came from, or "?name" for a module that was not found
+#   renamed   file path -> a function its JS / TS calls reach by another name
+#             (extra): `{ get: function _get() {} }` and `require("./m")(x)`
 #   pkg_dep   Package id -> key of a package it depends on ("npm:<name>",
 #             "python:<normalized name>"), extra = "<group>\t<name>\t<spec>"
 #             (see cgh/analysis/packages.py)
@@ -876,7 +905,7 @@ NameRef = tuple[str, str, str, str]
 CALLS_IMPORT = "calls_import"
 TYPES = "types"
 TYPES_FROM = "types_from"
-JS_EXPORT = "js_export"
+RENAMED = "renamed"
 PKG_DEP = "pkg_dep"
 
 
@@ -1653,10 +1682,9 @@ def index_file(
             return _index_file(path, repo_root, force, git_blob_sha, cfg, reparse)
         finally:
             if not _TYPES_WAIT.get():
-                forget()
+                _forget()
 
 
-_JS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
 # A stamp no file has: _reparse_unstamped then parses the file again.
 _TO_DO_AGAIN = -1.0
 
@@ -1710,7 +1738,6 @@ def _index_file(
     old_names = conn.function_names_in(str(path))
     old_classes = _class_names_in(conn, str(path))
     old_types = _types_digest(conn, str(path))
-    old_export = next((n for _, n in conn.name_refs_from(JS_EXPORT, [str(path)])), "")
 
     # Read before anything is deleted: what the types of a Go file are comes from
     # the same parse.
@@ -1740,31 +1767,25 @@ def _index_file(
         _relink_calls_named(conn, str(path), old_names, root, old_classes)
         return False
 
-    types = export = ""
+    types = ""
     if suffix == ".go":
         from cgh.analysis.go_types import declarations_digest
 
         types = declarations_digest(str(path))
+    elif suffix in _JS_SUFFIXES:
+        from cgh.parsers.js_types import declarations_of
+
+        declared = declarations_of(str(path))
+        types = declared.digest if declared is not None else ""
     elif suffix in _TYPED_SUFFIXES:
         from cgh.analysis.py_types import declarations_digest
 
         types = declarations_digest(str(path))
-    elif suffix in _JS_SUFFIXES:
-        from cgh.analysis.js_exports import exported_function
-
-        export = "::".join(exported_function(str(path), root, indexed=True) or ("-",))
     # What other files must do again because this one changed is noted before
     # the graph records the change: a scan cut in between finds it there.
     keys = _types_keys(str(path), old_types, types)
     if types != old_types:
         _types_change(root, keys)
-    importers: list[str] = []
-    if old_export and export != old_export:
-        # The calls of the module itself carry the name of the old function.
-        rows = conn.find_neighbors("IMPORTS", dst_key=str(path), return_src=["path"])
-        importers = sorted({str(r["src_path"]) for r in rows} - {str(path)})
-        for importer in importers:
-            conn.stamp_file(importer, _TO_DO_AGAIN)
     _purge_file(conn, str(path), fts_conn)
 
     lang = idx.lang
@@ -1843,8 +1864,6 @@ def _index_file(
 
     if types:
         refs.append((TYPES, str(path), types, ""))
-    if suffix in _JS_SUFFIXES:
-        refs.append((JS_EXPORT, str(path), export, ""))
 
     # Keep this file's by-name references, then link the references other
     # files hold to what this one defines (purge_file_data cleared both).
@@ -1876,12 +1895,6 @@ def _index_file(
 
     # Plugin scanners: inline tier runs now, deferred tier gets queued
     _run_scanners(root, path, idx, blob_sha, fts_conn)
-
-    for importer in importers:
-        # Path.exists() raises up to Python 3.13 when a parent folder denies
-        # access; os.path answers no.
-        if os.path.exists(importer):
-            _index_file(Path(importer), root, False, None, cfg, reparse=True)
 
     # Last, so a run killed halfway leaves the file unstamped and the next
     # index parses it again (see _reparse_unstamped).

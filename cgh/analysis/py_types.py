@@ -21,6 +21,7 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
+from cgh.analysis.js_types import JsTypes
 from cgh.parsers.base import FileIndex
 from cgh.parsers.python_types import (
     PyClass,
@@ -143,6 +144,8 @@ class PyTypes:
         # and "?name" for a module that is not there.
         self.read_for: dict[str, set[str]] = {}
         self._doing: set[tuple] = set()
+        # The same for the JS and TS files, see js_types.
+        self.js = JsTypes(root, self.read_for)
 
     # -- the question the call rules ask --------------------------------------
 

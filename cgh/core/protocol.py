@@ -231,6 +231,10 @@ class GraphDB(Protocol):
         """The distinct called names of the Go call sites whose receiver type
         another file declares (ctx starts with "?", see analysis/go_types.py)."""
 
+    def followed_site_names(self) -> list[str]:
+        """The distinct called names of the call sites that keep the way to
+        their receiver, see analysis/py_types.py and analysis/js_types.py."""
+
     def function_names_in(self, file_path: str) -> list[str]:
         """The distinct names of the Functions ``file_path`` defines."""
 

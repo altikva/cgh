@@ -276,6 +276,19 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   `<dir>` when `--from` is not given (#724).
 - **`cgh federate remove` on the last subrepo removes the `subrepos` line** from
   `.cgh/config.toml` instead of leaving `subrepos = []` (#646).
+- **JavaScript calls follow a value across files.** In code without types, a call
+  such as `new Client().close()` or `require('./server')().listen()` was linked by
+  name, or not at all. cgh now reads what each file exports and follows it:
+  classes written as values (`module.exports = class {}`), objects a function
+  returns, members given later (`A.prototype.go = ...`, `Object.assign`,
+  `inherits`), base classes of another file, and functions exported under another
+  name. `const A = class {}` is now a class of the graph, and a function that an
+  exported one returns in an object is found as `<outer>/<name>`. TypeScript files
+  gain from it too. On eight repos kept aside to judge it (mocha, joi, restify,
+  passport, moleculer, mongoose, superagent, sinon), against the TypeScript
+  compiler, 67 to 100% of the real calls are found, up from 34 to 79%, and 89 to
+  100% of the edges are right. The first index takes 10 to 15% longer on large
+  JavaScript repos. Existing indexes are parsed again once.
 - **Python calls follow the type of a value across files.** A call such as
   `open_store().first().save()` was linked by name, or not at all. cgh now reads
   what each file declares and follows it: annotations, what a function returns,

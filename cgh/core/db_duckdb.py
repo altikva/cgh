@@ -664,6 +664,13 @@ class DuckDBGraphDB:
         ).fetchall()
         return sorted(r[0] for r in rows)
 
+    def followed_site_names(self) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT DISTINCT name FROM call_site "
+            "WHERE to_id = '' AND instr(ctx, '?[') > 0"
+        ).fetchall()
+        return sorted(r[0] for r in rows)
+
     def function_names_in(self, file_path: str) -> list[str]:
         rows = self._conn.execute(
             "SELECT DISTINCT name FROM function WHERE file_path = ?", [file_path]

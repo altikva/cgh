@@ -33,6 +33,7 @@ from .base import (
     bind_calls,
     typed_receivers,
 )
+from .js_types import JsReader, remember
 
 _TS_LANGUAGE = Language(tsts.language_typescript())
 _TSX_LANGUAGE = Language(tsts.language_tsx())
@@ -94,7 +95,7 @@ def _receiver(obj: Node, src: bytes) -> str:
 class _Inner:
     """A function written inside another one: its own, or the outermost."""
 
-    __slots__ = ("called", "id", "name", "node", "parent", "raw")
+    __slots__ = ("called", "calls", "id", "name", "node", "parent", "raw")
 
     def __init__(self, node: Node, name: str, parent: _Inner | None) -> None:
         self.node = node
@@ -103,6 +104,7 @@ class _Inner:
         self.called = parent is None  # by its name, from outside of itself
         self.id = ""
         self.raw: list[tuple[str, str]] = []
+        self.calls: list[Node] = []  # those of raw, in the same order
 
     def within(self, other: _Inner) -> bool:
         cur: _Inner | None = self
@@ -158,6 +160,11 @@ _BLOCKS = frozenset(
 )
 
 
+def _named_calls(calls: list[Node], src: bytes) -> list[tuple[str, str, Node]]:
+    """(name, receiver, call) of the calls that name something."""
+    return [(*found, call) for call in calls if (found := _called(call, src))]
+
+
 def _var_names(node: Node, src: bytes) -> Iterator[str]:
     """The names of the ``var`` statements of a function, which it sees
     everywhere, whatever the block they are in."""
@@ -171,7 +178,8 @@ def _var_names(node: Node, src: bytes) -> Iterator[str]:
             kind = child.child_by_field_name("kind")
             if kind is not None and kind.type == "var":
                 yield from _bound_names(child.child_by_field_name("left"), src)
-        yield from _var_names(child, src)
+        if child.named_child_count:
+            yield from _var_names(child, src)
 
 
 def _statements(node: Node) -> Iterator[Node]:
@@ -241,12 +249,13 @@ def _scope_of(node: Node, owner: _Inner, src: bytes) -> tuple[_Scope, list[_Inne
 
 
 def _collect_calls(
-    node: Node, src: bytes, own_id: str, taken: set[str]
+    node: Node, src: bytes, own_id: str, taken: set[str], reached: set[int]
 ) -> list[_Inner]:
     """The calls of a function, by the function that makes them: ``node``
     itself first, then those written inside it that are called by their name.
-    One that is only passed or returned stays part of the function around it,
-    or nothing would lead to what it calls.
+    One that is only passed stays part of the function around it, or nothing
+    would lead to what it calls, unless it is one of those (``reached``, by where
+    they start) that other files get at through what the function returns.
 
     ``raw`` holds (name, receiver) pairs. The receiver of a call to an inner
     function is "=" and its id, ``<own_id>/<name>``; ``taken`` keeps the ids of
@@ -255,11 +264,17 @@ def _collect_calls(
     outer.id = own_id
     inners: dict[int, _Inner] = {}
     ordered = [outer]
-    calls: list[tuple[_Inner, str, str, _Inner | None]] = []
+    calls: list[tuple[_Inner, str, str, _Inner | None, Node]] = []
 
     def walk(n: Node, scope: _Scope, owner: _Inner) -> None:
         kind = n.type
         if kind in _FUNCTION_NODES or kind in _BLOCKS:
+            if n.start_byte in reached and n is not node and kind in _FUNCTION_NODES:
+                if n.id not in inners and (name := _fn_name(n, src)) != _ANONYMOUS:
+                    inners[n.id] = _Inner(n, name, owner)
+                    ordered.append(inners[n.id])
+                if n.id in inners:
+                    inners[n.id].called = True
             owner = inners.get(n.id, owner)
             names, inner = _scope_of(n, owner, src)
             if names:
@@ -272,11 +287,12 @@ def _collect_calls(
             if found is not None:
                 name, receiver = found
                 target = None if receiver else scope.get(name)
-                calls.append((owner, name, receiver, target))
+                calls.append((owner, name, receiver, target, n))
                 if target is not None and not owner.within(target):
                     target.called = True
         for child in n.children:
-            walk(child, scope, owner)
+            if child.child_count:  # not a name or punctuation
+                walk(child, scope, owner)
 
     walk(node, {}, outer)
     recorded = [fn for fn in ordered if fn.called]
@@ -288,13 +304,15 @@ def _collect_calls(
             nth += 1
             fn.id = f"{base}~{nth}"
         taken.add(fn.id)
-    for owner, name, receiver, target in calls:
+    for owner, name, receiver, target, call in calls:
         if target is not None:
             # Only itself calls it: it is not in the graph.
             if not target.called:
                 continue
             receiver = f"={target.id}"
-        owner.recorded().raw.append((name, receiver))
+        owner = owner.recorded()
+        owner.raw.append((name, receiver))
+        owner.calls.append(call)
     return recorded
 
 
@@ -303,6 +321,8 @@ def _called(call: Node, src: bytes) -> tuple[str, str] | None:
     fn = call.child_by_field_name("function")
     if fn is None:
         return None
+    if _required_module(fn, src):
+        return "exports", "?"  # require("./routes")(app)
     name = _ident(fn, src).rsplit(".", 1)[-1]
     # Allow $ (JS identifier char) plus Unicode word chars, and `#` for a
     # private method.
@@ -312,21 +332,6 @@ def _called(call: Node, src: bytes) -> tuple[str, str] | None:
         return name, ""
     obj = fn.child_by_field_name("object") if fn.type == "member_expression" else None
     return name, _receiver(obj, src) if obj is not None else "?"
-
-
-def _module_calls(root: Node, src: bytes) -> list[tuple[str, str, int]]:
-    """(name, receiver, line) of the calls outside of any function, which run
-    when the file is loaded."""
-    out = []
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if node.type in _FUNCTION_NODES:
-            continue
-        if node.type == "call_expression" and (found := _called(node, src)):
-            out.append((*found, node.start_point[0] + 1))
-        stack.extend(reversed(node.children))
-    return out
 
 
 def _import_bindings(node: Node, module: str, src: bytes) -> Bindings:
@@ -546,92 +551,39 @@ def _require_bindings(declarator: Node, module: str, src: bytes) -> Bindings:
     return out
 
 
-def _requires(root: Node, src: bytes) -> tuple[list[ImportRef], Bindings]:
-    """Every ``require('<literal>')`` in the file, as imports, and the names
-    those at module level bind. One inside a function body runs later, like
-    ``import()``, and is marked the same way."""
+def _requires(
+    calls: list[tuple[Node, bool]], src: bytes
+) -> tuple[list[ImportRef], Bindings]:
+    """Every ``require('<literal>')`` of a file, as imports, and the names those
+    at module level bind. One inside a function body runs later, like
+    ``import()``, and is marked the same way. ``calls`` holds the calls of
+    ``require``, and whether each is inside a function."""
     refs: list[ImportRef] = []
     bindings: Bindings = {}
-    stack = [(root, False)] if b"require" in src else []
-    while stack:
-        node, inside = stack.pop()
+    for node, inside in calls:
         module = _required_module(node, src)
-        if module:
-            # Up through `.a` and `(...)` of `require(m).a` / `require(m)(x)`.
-            top = node
-            while top.parent is not None and top.parent.type in (
-                "member_expression",
-                "call_expression",
-            ):
-                top = top.parent
-            bound: Bindings = {}
-            if top.parent is not None and top.parent.type == "variable_declarator":
-                bound = _require_bindings(top.parent, module, src)
-            if not inside:
-                bindings.update(bound)
-            refs.append(
-                ImportRef(
-                    source_module=module,
-                    symbols=[sym for _, sym in bound.values() if sym],
-                    kind=IMPORT_DYNAMIC if inside else "",
-                )
+        if not module:
+            continue
+        # Up through `.a` and `(...)` of `require(m).a` / `require(m)(x)`.
+        top = node
+        while top.parent is not None and top.parent.type in (
+            "member_expression",
+            "call_expression",
+        ):
+            top = top.parent
+        bound: Bindings = {}
+        if top.parent is not None and top.parent.type == "variable_declarator":
+            bound = _require_bindings(top.parent, module, src)
+        if not inside:
+            bindings.update(bound)
+        refs.append(
+            ImportRef(
+                source_module=module,
+                symbols=[sym for _, sym in bound.values() if sym],
+                kind=IMPORT_DYNAMIC if inside else "",
             )
-        inside = inside or node.type in _FUNCTION_NODES
-        stack.extend((child, inside) for child in reversed(node.children))
-    return refs, bindings
-
-
-def _exported_value(statement: Node, src: bytes) -> Node | None:
-    """The value of ``module.exports = <value>`` (or ``exports = module.exports
-    = <value>``) and of ``export default <value>``."""
-    if statement.type == "export_statement":
-        if not any(c.type == "default" for c in statement.children):
-            return None
-        return statement.child_by_field_name("value") or statement.child_by_field_name(
-            "declaration"
         )
-    if statement.type != "expression_statement" or not statement.named_children:
-        return None
-    node, found = statement.named_children[0], False
-    while node is not None and node.type == "assignment_expression":
-        left = node.child_by_field_name("left")
-        found = found or (left is not None and _text(left, src) == "module.exports")
-        node = node.child_by_field_name("right")
-    return node if found else None
-
-
-def module_export(path: str) -> tuple[str, str]:
-    """(module, name) of what a file exports as itself: ("", "f") for a
-    function of the file, ("./m", "") when it is what ``./m`` exports, and
-    ("", "") for anything else."""
-    src = Path(path).read_bytes()
-    if b"module.exports" not in src and b"export default" not in src:
-        return "", ""
-    parser = _tsx_parser if path.lower().endswith((".tsx", ".jsx")) else _ts_parser
-    root = parser.parse(src).root_node
-    value = None
-    for statement in root.children:
-        value = _exported_value(statement, src) or value
-    if value is None:
-        return "", ""
-    if value.type in _FUNCTION_NODES:
-        name = _fn_name(value, src)
-        return "", "" if name == "<anonymous>" else name
-    if module := _required_module(value, src):
-        return module, ""
-    if value.type != "identifier":
-        return "", ""
-    name = _ident(value, src)
-    bindings = _requires(root, src)[1]
-    for statement in root.children:
-        if statement.type == "import_statement":
-            source = statement.child_by_field_name("source")
-            module = _text(source, src).strip("\"'") if source else ""
-            bindings.update(_import_bindings(statement, module, src))
-    module, symbol = bindings.get(name, ("", ""))
-    if not module:
-        return "", name
-    return (module, "") if symbol in ("", "default") else ("", "")
+    return refs, bindings
 
 
 def _type_decl(node: Node, src: bytes, path_str: str) -> ClassDef | None:
@@ -671,6 +623,9 @@ def _type_decl(node: Node, src: bytes, path_str: str) -> ClassDef | None:
     )
 
 
+_ANONYMOUS = "<anonymous>"
+
+
 def _fn_name(node: Node, src: bytes) -> str:
     """Best-effort function name extraction across declaration styles."""
     # function foo() / function* foo()
@@ -699,7 +654,22 @@ def _fn_name(node: Node, src: bytes) -> str:
         key = node.parent.child_by_field_name("key")
         if key is not None and key.type == "property_identifier":
             return _ident(key, src)
-    return "<anonymous>"
+    return _ANONYMOUS
+
+
+_CLASS_NODES = frozenset({"class_declaration", "class"})
+
+
+def _class_name(node: Node, src: bytes) -> str:
+    """The name of a class, or of what a class without one is given to:
+    ``const A = class {}``, ``internals.A = class {}``. "" when there is none."""
+    name = node.child_by_field_name("name")
+    if name is not None:
+        return _ident(name, src)
+    if node.type == "class_declaration":
+        return "?"
+    name = _fn_name(node, src)
+    return "" if name in (_ANONYMOUS, "exports") else name
 
 
 def _this_class(part: _Inner, current_class: str | None) -> str:
@@ -784,8 +754,20 @@ class TypeScriptParser(BaseParser):
         root = tree.root_node
         index = FileIndex(path=path_str, lang=lang_label)
         bindings: Bindings = {}
+        for statement in root.children:
+            if statement.type == "import_statement":
+                source = statement.child_by_field_name("source")
+                module = _text(source, src).strip("\"'") if source else ""
+                bindings.update(_import_bindings(statement, module, src))
+        reader = JsReader(root, src, bindings)
+        required, names = _requires(reader.requires, src)
+        bindings = names | bindings
+        reader.keep(reader.exported())
+        reached = reader.inner()
+        # Where each function starts -> its id, after the path.
+        ids: dict[int, str] = {}
         # Each function with its raw calls, and those written inside it.
-        pending: list[tuple[SymbolDef, list, list[tuple[SymbolDef, list]]]] = []
+        pending: list[tuple[SymbolDef, _Inner, list[tuple[SymbolDef, _Inner]]]] = []
         inner_ids: set[str] = set()
         # Ids of the functions a name declares, and the functions no name reaches.
         declared: set[str] = set()
@@ -798,7 +780,6 @@ class TypeScriptParser(BaseParser):
             if node.type == "import_statement":
                 source_node = node.child_by_field_name("source")
                 module = _text(source_node, src).strip("\"'") if source_node else ""
-                bindings.update(_import_bindings(node, module, src))
                 symbols: list[str] = []
                 for child in node.children:
                     if child.type == "import_clause":
@@ -833,9 +814,7 @@ class TypeScriptParser(BaseParser):
                 return
 
             # --- class ---
-            elif node.type == "class_declaration":
-                name_node = node.child_by_field_name("name")
-                name = _ident(name_node, src) if name_node else "?"
+            elif node.type in _CLASS_NODES and (name := _class_name(node, src)):
                 bases = _class_bases(node, src)
                 body = node.child_by_field_name("body")
                 index.classes.append(
@@ -871,7 +850,7 @@ class TypeScriptParser(BaseParser):
                     if node.type == "arrow_function"
                     else "function"
                 )
-                outer, *inner = _collect_calls(node, src, fn_id, inner_ids)
+                outer, *inner = _collect_calls(node, src, fn_id, inner_ids, reached)
 
                 def _symbol(id_: str, name: str, at: Node, raw: list) -> SymbolDef:
                     return SymbolDef(
@@ -892,8 +871,8 @@ class TypeScriptParser(BaseParser):
                     if part.node.type == "arrow_function":
                         child.kind = "arrow"
                         child.this_class = _this_class(part, current_class)
-                    nested.append((child, part.raw))
-                pending.append((fn, outer.raw, nested))
+                    nested.append((child, part))
+                pending.append((fn, outer, nested))
                 if current_class is None and not _is_unbound(node, src):
                     declared.add(fn_id)
                 elif current_class is None:
@@ -906,37 +885,48 @@ class TypeScriptParser(BaseParser):
         for child in root.children:
             _visit(child)
         index.imports.extend(_dynamic_imports(root, src))
-        required, names = _requires(root, src)
         index.imports.extend(required)
-        bindings = names | bindings
 
         # `function format() {}`, `{ format: function () {} }` and
         # `on(function format() {})` share an id: the declared one keeps it,
         # wherever each is in the file.
         hidden = {id(fn) for fn in unbound if fn.id in declared}
-        for fn, raw, nested in pending:
-            if id(fn) in hidden:
-                continue
-            for part, raw_calls in ((fn, raw), *nested):
-                index.functions.append(part)
-                owner = part.class_name or part.this_class
-                if owner:
-                    raw_calls = typed_receivers(
-                        raw_calls, attr_types.get(owner, {}), "this"
-                    )
-                part.call_refs = bind_calls(raw_calls, bindings)
+        after = len(path_str) + 2
+        kept = [
+            part
+            for fn, outer, nested in pending
+            if id(fn) not in hidden
+            for part in ((fn, outer), *nested)
+        ]
+        for part, made in kept:
+            if part.name != _ANONYMOUS:
+                ids[made.node.start_byte] = part.id[after:]
+        reader.named(ids)
+        for part, made in kept:
+            raw_calls = made.raw
+            index.functions.append(part)
+            owner = part.class_name or part.this_class
+            if owner:
+                raw_calls = typed_receivers(
+                    raw_calls, attr_types.get(owner, {}), "this"
+                )
+            ways = [reader.called(call) for call in made.calls]
+            part.call_refs = bind_calls(raw_calls, bindings, ways)
+            reader.keep(ways)
 
         # What the module calls while it loads: only calls that a name of the
         # file or an import explains, so not the `describe` of a test file.
         known = {fn.name for fn, *_ in pending if fn.id in declared} | set(bindings)
         loading = [
             call
-            for call in _module_calls(root, src)
+            for call in _named_calls(reader.loading, src)
             if (call[1] or call[0]).split(".", 1)[0].removesuffix("()") in known
         ]
         if loading:
             raw = [(name, receiver) for name, receiver, _ in loading]
-            line = min(line for *_, line in loading)
+            line = min(call.start_point[0] + 1 for *_, call in loading)
+            ways = [reader.called(call) for *_, call in loading]
+            reader.keep(ways)
             index.functions.append(
                 SymbolDef(
                     id=f"{path_str}::{MODULE_NAME}",
@@ -946,7 +936,8 @@ class TypeScriptParser(BaseParser):
                     end_line=line,
                     calls=list(dict.fromkeys(name for name, _ in raw)),
                     kind="module",
-                    call_refs=bind_calls(raw, bindings),
+                    call_refs=bind_calls(raw, bindings, ways),
                 )
             )
+        remember(path_str, reader.file)
         return index

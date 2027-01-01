@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -39,6 +40,9 @@ INNER = "inner"  # f() where f is written inside a function; hint = its id
 # A Python call on a value another file declares. Never stored: typed_sites
 # finds the function; hint = its file, ctx = its class or "".
 EXACT = "exact"
+# A JS / TS call on a value followed to a function. Never stored; hint = its
+# file, ctx = its id after the path.
+NAMED = "named"
 # A Go call on an interface. Never stored: typed_sites tells it from CLS.
 IFACE = "iface"
 
@@ -402,7 +406,6 @@ def site_rows(
     parsers/builtins.py) unless an import binds them, so callees like
     isinstance / println / parseInt don't accumulate spurious edges.
     """
-    from cgh.analysis.js_exports import exported_function
     from cgh.analysis.py_types import with_way
     from cgh.parsers.builtins import is_builtin
 
@@ -427,24 +430,16 @@ def site_rows(
                 if ref.module and ref.symbol != "*":
                     imported.add(modules.lookup(ref.module))
                 kind, hint, ctx = _shape(ref, fn, bases, modules, lang)
-                name = ref.name
-                if (
-                    kind == BARE
-                    and ref.module
-                    and ref.symbol in ("", "default")
-                    and hint not in ("", EXTERNAL)
-                    and lang in _JS_LANGS
-                ):
-                    # f() where f is the module itself, whatever the file
-                    # that defines the function calls it.
-                    hint, name = exported_function(hint, root) or (hint, name)
                 own = fn.class_name or fn.this_class
                 if kind == ATTR and own and lang != "go":
                     # The caller's class and bases, see unknown_receiver.
                     ctx = f"{own}:{','.join(bases.get(own, ()))}"
-                if ref.way and hint != EXTERNAL:
+                if ref.way in (("x",), ("f", ("x",))):
+                    # A value of the language: [].push(), JSON.parse().
+                    kind, hint, ctx = MOD, EXTERNAL, ""
+                elif ref.way and hint != EXTERNAL:
                     ctx = with_way(ctx, ref.way)
-                row = (fn.id, name, "", kind, hint, ctx)
+                row = (fn.id, ref.name, "", kind, hint, ctx)
                 if row not in seen:
                     seen.add(row)
                     rows.append(row)
@@ -497,13 +492,13 @@ def typed_sites(
         from cgh.analysis.py_types import PyTypes
 
         types = PyTypes(root)
-    return _py_typed(_go_typed(sites, root), types)
+    return _followed(_go_typed(sites, root), types)
 
 
-def _py_typed(sites: list[Site], types: PyTypes) -> list[Site]:
-    """The same for Python: one EXACT site for each function the call may
-    reach, none when it leaves the repo, the site without its way when the
-    type is unknown."""
+def _followed(sites: list[Site], types: PyTypes) -> list[Site]:
+    """The same for Python, JS and TS: one EXACT or NAMED site for each function
+    the call may reach, none when it leaves the repo, the site without its way
+    when the type is unknown."""
     from cgh.analysis.py_types import way_of
 
     out: list[Site] = []
@@ -511,6 +506,19 @@ def _py_typed(sites: list[Site], types: PyTypes) -> list[Site]:
         ctx, way = way_of(site.ctx)
         if way is None:
             out.append(site)
+            continue
+        if family(site.file_path) == "js":
+            there = types.js.called(way, site.name, site.file_path)
+            if there is None:
+                out.append(replace(site, ctx=ctx))
+            for path, qual in there or ():
+                name = re.split(r"[./]", qual)[-1].partition("~")[0]
+                if name != site.name:
+                    pairs = types.js.renamed.setdefault(site.file_path, set())
+                    pairs.add((name, site.name))
+                out.append(
+                    replace(site, name=name, kind=NAMED, hint=real(path), ctx=qual)
+                )
             continue
         found = types.called(way, site.name, site.file_path)
         if found is None:
@@ -676,6 +684,15 @@ class Candidates:
         ]
         self._pools: dict[tuple[str, bool], _Pool] = {}
 
+    def named(self, path: str, qual: str) -> list[Target]:
+        """The function of ``path`` whose id ends with ``qual``."""
+        inner = self.inner.values() if "/" in qual else ()
+        return [
+            t
+            for t in (*inner, *(t for t, *_ in self.info))
+            if t.id.endswith(f"::{qual}") and real(t.file_path) == path
+        ][:1]
+
     def pool(self, fam: str, caller_test: bool) -> _Pool:
         key = (fam, caller_test)
         if key not in self._pools:
@@ -730,6 +747,8 @@ def targets_for(
     if site.kind == INNER:
         target = candidates.inner.get(site.hint)
         return [target] if target else []
+    if site.kind == NAMED:
+        return candidates.named(site.hint, site.ctx)
     pool = candidates.pool(family(caller), is_test_path(caller, root))
     if site.kind == EXACT:
         there = pool.by_real.get((bool(site.ctx), site.hint), [])

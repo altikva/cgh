@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 import cgh.indexer as idx
@@ -47,6 +49,9 @@ def test_index_repo_self_heals_corrupt_graph(tmp_path, monkeypatch):
         return real_index_file(*args, **kwargs)
 
     monkeypatch.setattr(idx, "index_file", flaky)
+    # An unchanged file is not indexed again.
+    (tmp_path / "a.py").write_text("def foo():\n    return 22\n", encoding="utf-8")
+    os.utime(tmp_path / "a.py", (1, 1))
 
     # Must recover (wipe + rebuild the graph, retry) instead of propagating.
     stats = idx.index_repo(tmp_path, method="os_walk")

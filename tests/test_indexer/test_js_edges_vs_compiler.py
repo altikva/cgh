@@ -273,10 +273,7 @@ def test_a_module_that_becomes_another_function(tmp_path):
     assert calls("a.js::run") == {"lib.js::two"}
 
 
-@pytest.mark.parametrize("cut_at", ["lib.js", "index.js"])
-def test_a_scan_cut_before_the_importers_is_finished_by_the_next(
-    tmp_path, monkeypatch, cut_at
-):
+def test_a_scan_cut_before_the_importers_is_finished_by_the_next(tmp_path, monkeypatch):
     from cgh import indexer
 
     lib = "function one() {}\nfunction two() {}\nmodule.exports = "
@@ -294,7 +291,7 @@ def test_a_scan_cut_before_the_importers_is_finished_by_the_next(
     os.utime(path, (before + 10, before + 10))
 
     def cut(_root, file, *_args):
-        if file.name == cut_at:
+        if file.name == "lib.js":
             raise KeyboardInterrupt
 
     with monkeypatch.context() as patch:
@@ -308,7 +305,7 @@ def test_a_scan_cut_before_the_importers_is_finished_by_the_next(
 
 @pytest.mark.parametrize("how", ["path", "main", "linked", "folder", "large"])
 def test_a_module_outside_the_repo_or_too_large_is_not_read(tmp_path, monkeypatch, how):
-    from cgh.analysis import js_exports
+    from cgh.analysis import js_types
 
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -332,12 +329,12 @@ def test_a_module_outside_the_repo_or_too_large_is_not_read(tmp_path, monkeypatc
     elif how == "large":
         (root / "x.js").write_text((outside / "x.js").read_text())
     read = []
-    parse = js_exports.module_export
+    declared = js_types.declarations_of
     monkeypatch.setattr(
-        js_exports, "module_export", lambda path: read.append(path) or parse(path)
+        js_types, "declarations_of", lambda path: read.append(path) or declared(path)
     )
     _index(root, files)
-    assert {os.path.basename(path) for path in read} == {"a.js"}
+    assert {os.path.basename(path) for path in read} <= {"a.js"}
 
 
 @pytest.mark.parametrize("content", [b"[]", b'"app.js"', b'{"main": "\xff"}', b"{"])

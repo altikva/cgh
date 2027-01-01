@@ -1738,6 +1738,12 @@ def _index_file(
     old_names = conn.function_names_in(str(path))
     old_classes = _class_names_in(conn, str(path))
     old_types = _types_digest(conn, str(path))
+    # The calls into this file stay as they are, except those to what changes in
+    # it. Not when the rules themselves may have changed.
+    inbound = None
+    if not (force or reparse or _CALLS_WAIT.get()):
+        inbound = conn.calls_into(str(path))
+    defined = conn.definitions_in(str(path)) if inbound is not None else set()
 
     # Read before anything is deleted: what the types of a Go file are comes from
     # the same parse.
@@ -1877,14 +1883,19 @@ def _index_file(
     if not _CALLS_WAIT.get():
         for rows, imported in pending_calls:
             _resolve_calls(conn, idx, root, rows, imported)
-        _resolve_inbound_calls(
-            conn,
-            str(path),
-            idx.functions,
-            old_names,
-            root,
-            old_classes | {c.name for c in idx.classes},
-        )
+        functions = idx.functions
+        classes = old_classes | {c.name for c in idx.classes}
+        if inbound is not None:
+            now = conn.definitions_in(str(path))
+            there = {row[0] for row in now}
+            kept = [edge for edge in inbound if edge[1] in there]
+            if kept:
+                conn.ensure_edges("CALLS", kept)
+            changed = now ^ defined
+            old_names = sorted({name for fn_id, name, *_ in changed if fn_id})
+            classes = {name for fn_id, name, *_ in changed if not fn_id}
+            functions = [fn for fn in functions if fn.name in old_names]
+        _resolve_inbound_calls(conn, str(path), functions, old_names, root, classes)
     if types != old_types:
         _types_changed(conn, root, keys)
 
@@ -2296,6 +2307,16 @@ def _changed_on_disk(stored: float | None, path: Path) -> bool:
     except OSError:
         return False
     return stored is None or abs(float(stored) - disk) > 0.01
+
+
+def _unchanged(stored: float | None, path: Path) -> bool:
+    """Whether a file has the mtime it was indexed with."""
+    if stored is None:
+        return False
+    try:
+        return abs(stored - path.stat().st_mtime) < 0.01
+    except OSError:
+        return False
 
 
 def _indexed_files(repo_root: Path) -> dict[str, float]:
@@ -3041,11 +3062,21 @@ def _index_repo(
         _calls_linked_once(repo_root, first),
         _type_links_once(repo_root),
     ):
+        # One query for the files that did not change, instead of one each.
+        known = {} if first or reparse or tf_reparse else _indexed_files(repo_root)
         for full_path in parseable:
             try:
                 rel = str(full_path.relative_to(repo_root))
             except ValueError:
                 rel = str(full_path)
+            if _unchanged(known.get(str(full_path)), full_path):
+                _note_unparsed_file()
+                stats["indexed"] += 1
+                if on_file:
+                    on_file(full_path, "indexed", stats)
+                elif verbose:
+                    print(f"  + {rel}")
+                continue
             sha = blob_shas.get(rel) or unstaged_shas.get(str(full_path))
             if sha is None:
                 sha = _git_hash(repo_root, full_path)

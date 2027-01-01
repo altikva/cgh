@@ -235,6 +235,16 @@ class GraphDB(Protocol):
         """The distinct called names of the call sites that keep the way to
         their receiver, see analysis/py_types.py and analysis/js_types.py."""
 
+    def definitions_in(self, file_path: str) -> set[tuple[str, ...]]:
+        """What the call rules know of the functions and classes a file defines:
+        (function id, name, class id, base) and ("", class name, class id, base),
+        one row for each base."""
+
+    def calls_into(self, file_path: str) -> list[tuple[str, str]] | None:
+        """The CALLS edges (from_id, to_id) of other files into the functions of
+        this one. None when the file was not indexed to the end: some may be
+        missing."""
+
     def function_names_in(self, file_path: str) -> list[str]:
         """The distinct names of the Functions ``file_path`` defines."""
 

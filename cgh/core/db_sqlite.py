@@ -745,6 +745,40 @@ class SQLiteGraphDB:
         ).fetchall()
         return sorted(r[0] for r in rows)
 
+    def definitions_in(self, file_path: str) -> set[tuple[str, ...]]:
+        functions = self._conn.execute(
+            "SELECT f.id, f.name, COALESCE(h.from_id, ''), COALESCE(r.name, '') "
+            "FROM function f "
+            "LEFT JOIN edge_has_method h ON h.to_id = f.id "
+            "LEFT JOIN name_ref r ON r.from_id = h.from_id AND r.kind = 'inherits' "
+            "WHERE f.file_path = ?",
+            [file_path],
+        ).fetchall()
+        classes = self._conn.execute(
+            "SELECT '', c.name, c.id, COALESCE(r.name, '') FROM \"class\" c "
+            "LEFT JOIN name_ref r ON r.from_id = c.id AND r.kind = 'inherits' "
+            "WHERE c.file_path = ?",
+            [file_path],
+        ).fetchall()
+        return {tuple(r) for r in (*functions, *classes)}
+
+    def calls_into(self, file_path: str) -> list[tuple[str, str]] | None:
+        whole = self._conn.execute(
+            "SELECT 1 FROM file f JOIN file_stamp s ON s.path = f.path "
+            "WHERE f.path = ? AND abs(s.mtime - f.mtime) < 0.01",
+            [file_path],
+        ).fetchone()
+        if whole is None:
+            return None
+        rows = self._conn.execute(
+            "SELECT e.from_id, e.to_id FROM edge_calls e "
+            "JOIN function t ON t.id = e.to_id "
+            "JOIN function s ON s.id = e.from_id "
+            "WHERE t.file_path = ? AND s.file_path <> ?",
+            [file_path, file_path],
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows]
+
     def function_names_in(self, file_path: str) -> list[str]:
         rows = self._conn.execute(
             "SELECT DISTINCT name FROM function WHERE file_path = ?", [file_path]

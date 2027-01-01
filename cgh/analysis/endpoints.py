@@ -443,11 +443,18 @@ _JS_METHOD_CALL = re.compile(
 )
 
 
+# What every call above has. Looking for this first is much faster than trying
+# the whole pattern from each letter of a line.
+_JS_METHOD = re.compile(r"\.(?:get|post|put|patch|delete)\s*\(")
+
+
 def extract_express(path: str | Path, src: str) -> list[EndpointDef]:
     """Heuristic Express/Fastify extraction, very light, may produce noise."""
     out: list[EndpointDef] = []
+    if not _JS_METHOD.search(src):
+        return out
     for i, line in enumerate(src.splitlines(), start=1):
-        m = _JS_METHOD_CALL.search(line)
+        m = _JS_METHOD.search(line) and _JS_METHOD_CALL.search(line)
         if not m:
             continue
         obj = m.group("obj").lower()

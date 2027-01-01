@@ -37,6 +37,7 @@ from cgh.analysis.call_rules import (
     EXTERNAL,
     INNER,
     MOD,
+    NAMED,
     SELF,
     Site,
     is_inner,
@@ -177,6 +178,9 @@ class EdgeProvenance:
         plain, way = way_of(ctx)
         if way is not None:
             typed = self._typed_sites(site)
+            if any(s.kind == NAMED for s in typed):
+                there = (real(t_file), target.rsplit("::", 1)[-1])
+                return any(there == (s.hint, s.ctx) for s in typed)
             if any(s.kind == EXACT for s in typed):
                 return any((real(t_file), t_cls) == (s.hint, s.ctx) for s in typed)
             ctx = plain
@@ -222,9 +226,11 @@ class EdgeProvenance:
         if to_id not in same:
             same = [*same, to_id]
         shared = False
-        for site in sites:
-            if site[1] != name or site[2]:
-                continue
+        called = [s for s in sites if s[1] == name and not s[2]]
+        if not called:
+            # A JS / TS function may be called by another name than its own.
+            called = [s for s in sites if way_of(s[5])[1] is not None]
+        for site in called:
             pinned = [t for t in same if self._pins(site, t)]
             if to_id in pinned:
                 if len(pinned) == 1:

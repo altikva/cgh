@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from functools import lru_cache
 from pathlib import Path
 
 from cgh.parsers.base import FileIndex
@@ -33,12 +32,8 @@ def is_way(text: str) -> bool:
     return text.startswith("?") and len(text) > 1
 
 
-@lru_cache(maxsize=4096)
-def _declarations(path: str, mtime_ns: int, size: int) -> GoFile | None:
-    try:
-        return go_declarations(path)
-    except (OSError, RecursionError):
-        return None
+# The files read, by path: (mtime, size, declarations).
+_READ: dict[str, tuple[int, int, GoFile | None]] = {}
 
 
 def _read(path: str) -> GoFile | None:
@@ -46,7 +41,16 @@ def _read(path: str) -> GoFile | None:
         st = os.stat(path)
     except OSError:
         return None
-    return _declarations(path, st.st_mtime_ns, st.st_size)
+    known = _READ.get(path)
+    if known is None or known[:2] != (st.st_mtime_ns, st.st_size):
+        try:
+            file = go_declarations(path)
+        except (OSError, RecursionError):
+            file = None
+        if len(_READ) >= 8192:
+            _READ.clear()
+        known = _READ[path] = (st.st_mtime_ns, st.st_size, file)
+    return known[2]
 
 
 def declarations_digest(path: str) -> str:
@@ -103,6 +107,7 @@ class GoTypes:
         self.root = root
         self._packages: dict[str, _Package] = {}
         self._modules: dict[tuple[str, str], str] = {}
+        self._folders: dict[str, str] = {}  # file: its directory
 
     def receiver(self, way: str, path: str) -> tuple[str, str] | None:
         """(directory, type name) of the value ``way`` leads to from the file
@@ -175,7 +180,10 @@ class GoTypes:
             if folder in ("", _BUILTIN):
                 return folder
         else:
-            folder = os.path.dirname(os.path.realpath(path)) + os.sep
+            folder = self._folders.get(path)
+            if folder is None:
+                folder = os.path.dirname(os.path.realpath(path)) + os.sep
+                self._folders[path] = folder
         return f"{prefix}{folder}!{name}{bar}{steps}"
 
     def _follow(self, way: str, depth: int) -> str:

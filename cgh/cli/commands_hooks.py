@@ -257,6 +257,16 @@ def _shell_search_hint(command: str) -> str | None:
     return None
 
 
+def _folder_of(command: str, cwd: Path) -> Path:
+    """Where a shell line works: ``cwd``, or where the ``cd`` it starts with
+    leads. A session opened above several checkouts names one that way."""
+    for toks in _pipeline_heads(hook_advice.strip_heredocs(command)):
+        if toks[0] != "cd" or len(toks) != 2:
+            break
+        cwd = (cwd / Path(toks[1]).expanduser()).resolve()
+    return cwd
+
+
 def _shell_answer(command: str, cwd: Path) -> str | None:
     """Answer mode for a shell line: the lookup a code search or a full read
     of a source file was after, run here. A leading ``cd`` moves the base
@@ -266,7 +276,7 @@ def _shell_answer(command: str, cwd: Path) -> str | None:
     for toks in _pipeline_heads(command):
         prog, args = os.path.basename(toks[0]), toks[1:]
         if prog == "cd" and args:
-            cwd = (cwd / args[0]).resolve()
+            cwd = (cwd / Path(args[0]).expanduser()).resolve()
             continue
         searching = (
             (prog == "git" and args[:1] == ["grep"])
@@ -361,10 +371,11 @@ def cmd_hook_precheck_bash(args: argparse.Namespace) -> None:
         else:
             _emit_nudge(verdict.message)
 
-    if not _in_cgh_repo(Path(cwd)):
+    folder = _folder_of(command, Path(cwd))
+    if not _in_cgh_repo(folder):
         sys.exit(0)
 
-    if hook_answers.enabled(Path(cwd)):
+    if hook_answers.enabled(folder):
         answer = _shell_answer(command, Path(cwd))
         if answer:
             _emit_nudge(answer)
@@ -373,11 +384,11 @@ def cmd_hook_precheck_bash(args: argparse.Namespace) -> None:
         if hint:
             m = _HINT_LABEL_RE.search(hint)
             kind = f"`{m.group(1)}`" if m else "shell search"
-            nudge = _once_per_session(payload, Path(cwd), kind, hint)
+            nudge = _once_per_session(payload, folder, kind, hint)
             if nudge:
                 _emit_nudge(nudge)
     # Nothing to say about locating code: maybe about the output size.
-    if hook_advice.bash_advice_enabled(Path(cwd)):
+    if hook_advice.bash_advice_enabled(folder):
         advice = hook_advice.bash_advice(command, Path(cwd))
         if advice:
             _emit_nudge(advice)

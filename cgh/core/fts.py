@@ -24,6 +24,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
+from cgh.core.utils import chunks
+
 _log = logging.getLogger(__name__)
 
 _DB_DIR = ".cgh"
@@ -294,6 +296,44 @@ def upsert_symbol(
                 "INSERT INTO symbols_tri(rowid, name, docstring) VALUES (?, ?, ?)",
                 (rowid[0], name, docstring),
             )
+
+
+def add_symbols(conn: sqlite3.Connection, rows: list[tuple]) -> None:
+    """upsert_symbol for many symbols, each row with its arguments in order."""
+    with _FTS_LOCK:
+        # As in upsert_symbol, the last one of an id stays, in its place.
+        last: dict[str, tuple] = {}
+        for row in rows:
+            last.pop(row[0], None)
+            last[row[0]] = row
+        known = {
+            sym_id
+            for chunk in chunks(list(last))
+            for (sym_id,) in conn.execute(
+                "SELECT sym_id FROM symbols WHERE sym_id IN "
+                f"({', '.join('?' for _ in chunk)})",
+                chunk,
+            )
+        }
+        if known:
+            for row in last.values():
+                upsert_symbol(conn, *row)
+            return
+        (top,) = conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM symbols").fetchone()
+        new = list(enumerate(last.values(), top + 1))
+        conn.executemany(
+            "INSERT INTO symbols (rowid, sym_id, kind, name, file_path, start_line, "
+            "end_line, docstring) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [(rowid, *row) for rowid, row in new],
+        )
+        conn.executemany(
+            "INSERT INTO symbols_fts(rowid, name, docstring) VALUES (?, ?, ?)",
+            [(rowid, _tokenize(row[2]), row[6]) for rowid, row in new],
+        )
+        conn.executemany(
+            "INSERT INTO symbols_tri(rowid, name, docstring) VALUES (?, ?, ?)",
+            [(rowid, row[2], row[6]) for rowid, row in new],
+        )
 
 
 def delete_file_symbols(conn: sqlite3.Connection, file_path: str) -> None:

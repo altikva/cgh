@@ -38,6 +38,19 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   list shows these names: a client may refuse one before cgh gets it (#683).
 
 ### Changed
+- **The first index uses several cores.** The files are shared between up to eight
+  processes, then the calls are linked by them too. On 4 cores mongoose takes 5 s
+  instead of 12, undici 4.4 s instead of 16 and hugo 5 s instead of 13, and the
+  graph is the same, row for row. Small repos still use one process, as do a
+  SQLite graph, `precise_calls` and a plugin that scans files. Each process takes
+  about 200 MB while it runs, and `CGH_INDEX_WORKERS=1` keeps to one.
+- **An index after a change of one file, or of none, is faster.** The files that
+  did not change are told apart with one query instead of one each: 0.2 s instead
+  of 0.8 s on mongoose (738 files), plus the start of the command. A changed file
+  keeps the calls other files make to what stayed the same in it, and cgh looks
+  again only for the calls to what was added, removed or renamed. The server also
+  remembers what the last 200 files declare (about 15 MB), so from the second edit
+  on, a file is indexed in 0.16 s instead of 0.30 s on mongoose.
 - **The first index is up to three times faster.** Calls are linked once every
   file is read, instead of again for each file that defines a name, and a Go
   import is looked up once per package. hugo (1,131 files) takes 8 s instead of
@@ -276,6 +289,21 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   `<dir>` when `--from` is not given (#724).
 - **`cgh federate remove` on the last subrepo removes the `subrepos` line** from
   `.cgh/config.toml` instead of leaving `subrepos = []` (#646).
+- **A shell search that starts with `cd` is seen from a folder above the repo.**
+  With a session opened above several checkouts, `cd api && grep -rn name .` got
+  neither the hint nor, with hook answers on, the answer.
+- **JavaScript calls follow a value across files.** In code without types, a call
+  such as `new Client().close()` or `require('./server')().listen()` was linked by
+  name, or not at all. cgh now reads what each file exports and follows it:
+  classes written as values (`module.exports = class {}`), objects a function
+  returns, members given later (`A.prototype.go = ...`, `Object.assign`,
+  `inherits`), base classes of another file, and functions exported under another
+  name. `const A = class {}` is now a class of the graph, and a function that an
+  exported one returns in an object is found as `<outer>/<name>`. TypeScript files
+  gain from it too. On eight repos kept aside to judge it (mocha, joi, restify,
+  passport, moleculer, mongoose, superagent, sinon), against the TypeScript
+  compiler, 67 to 100% of the real calls are found, up from 34 to 79%, and 89 to
+  100% of the edges are right. Existing indexes are parsed again once.
 - **Python calls follow the type of a value across files.** A call such as
   `open_store().first().save()` was linked by name, or not at all. cgh now reads
   what each file declares and follows it: annotations, what a function returns,

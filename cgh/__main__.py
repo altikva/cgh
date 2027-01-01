@@ -1022,6 +1022,13 @@ def main() -> None:
     # in a carriage return or newline, so this is safe.
     sys.argv[:] = [a.rstrip("\r\n") for a in sys.argv]
 
+    # How the standalone binary starts a worker of a first index.
+    if sys.argv[1:2] == ["_index_worker"]:
+        from cgh.index_workers import main as index_worker
+
+        index_worker(sys.argv[2:])
+        return
+
     # Hook commands take no arguments, but the commands cgh writes into an
     # agent's settings end with a marker comment (`cgh _bob_prompt  # cgh-bob-
     # prompt`) so a re-init can find its own hooks. A host that runs the

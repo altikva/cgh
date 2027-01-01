@@ -639,6 +639,21 @@ CGH_DB=sqlite cgh index    # force the SQLite backend
 
 ---
 
+## Processes of the first index
+
+The first index of a repo in a DuckDB graph is shared between processes: one per
+core, eight at most, fewer on a machine with little memory. A repo with less than
+500 KB to read uses one. `CGH_INDEX_WORKERS` sets the number yourself:
+
+```bash
+CGH_INDEX_WORKERS=1 cgh index    # one process
+CGH_INDEX_WORKERS=4 cgh index    # four
+```
+
+Later runs only read what changed, in one process.
+
+---
+
 ## Precedence Examples
 
 **Disable Terraform globally, re-enable it for one project:**

@@ -91,6 +91,16 @@ class _Repo(_Git):
         rows = get_connection(self.root).list_node_fields("Function", ["name"])
         return {name for (name,) in rows}
 
+    def calls(self) -> set[tuple[str, str]]:
+        """(caller, callee), by name."""
+        rows = get_connection(self.root).execute(
+            "SELECT from_id, to_id FROM edge_calls"
+        )
+        found = set()
+        while rows.has_next():
+            found.add(tuple(key.rsplit("::", 1)[-1] for key in rows.get_next()))
+        return found
+
 
 @pytest.fixture(autouse=True)
 def _apart(tmp_path, monkeypatch):
@@ -533,8 +543,9 @@ def test_a_folder_that_cannot_be_read_keeps_its_files(repo, index, mode, tracked
 
 
 @needs_modes
-def test_an_importer_that_cannot_be_reached_does_not_stop_the_pass(repo, index):
-    """A new name for the default export has its importers read again. The file
+def test_an_importer_that_cannot_be_reached_is_linked_again(repo, index):
+    """A new name for the default export has the calls of its importers linked
+    again, from what the graph holds: the importer itself is not read. The file
     also imports from the folder that can not be read."""
     text = "import { g } from './b/y'\nexport default function first() {}\n"
     repo.write("x.js", text)
@@ -552,11 +563,13 @@ def test_an_importer_that_cannot_be_reached_does_not_stop_the_pass(repo, index):
         stats = index(repo.root)
         assert repo.held() == {"a/m.py", "x.js", "b/y.js"}
         assert repo.functions() == {"f", "second", "g"}
-        assert stats["errors"] == 1  # the importer, still to be read again
+        assert stats["errors"] == 0
+        assert repo.calls() == {("g", "second")}
     finally:
         path.parent.chmod(0o755)
     assert index(repo.root)["errors"] == 0
     assert repo.functions() == {"f", "second", "g"}
+    assert repo.calls() == {("g", "second")}
 
 
 # ---------------------------------------------------------------------------

@@ -219,6 +219,15 @@ def test_a_repository_that_starts_above_the_root_counts(base, git):
     assert _functions(root) == {"old"}
 
 
+def test_a_folder_that_cannot_be_read_may_be_a_repository(base, git, monkeypatch):
+    """Nothing tells whether it has a .git, so the failure of git stands."""
+    root = _project(base / "repo", git=False)
+    monkeypatch.setattr(watcher, "_on_disk", lambda path: None)
+    git.fails = 128
+    _save(_start(root), {root / "known.py": "read_again", root / "new.py": "fresh"})
+    assert _functions(root) == {"read_again"}
+
+
 # ---------------------------------------------------------------------------
 # What git is asked
 # ---------------------------------------------------------------------------

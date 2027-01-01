@@ -48,7 +48,9 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   did not change are told apart with one query instead of one each: 0.2 s instead
   of 0.8 s on mongoose (738 files), plus the start of the command. A changed file
   keeps the calls other files make to what stayed the same in it, and cgh looks
-  again only for the calls to what was added, removed or renamed.
+  again only for the calls to what was added, removed or renamed. The server also
+  remembers what the last 200 files declare (about 15 MB), so from the second edit
+  on, a file is indexed in 0.16 s instead of 0.30 s on mongoose.
 - **The first index is up to three times faster.** Calls are linked once every
   file is read, instead of again for each file that defines a name, and a Go
   import is looked up once per package. hugo (1,131 files) takes 8 s instead of

@@ -40,7 +40,6 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 
 import tree_sitter_python as tsp
@@ -815,28 +814,21 @@ def read(src: bytes, tests: bool = False) -> PyFile:
 
 
 # The files the parser read, by path: (mtime, size, declarations).
-_READ: dict[str, tuple[int, int, PyFile]] = {}
+_READ: dict[str, tuple[int, int, PyFile | None]] = {}
 
 
-@lru_cache(maxsize=8192)
-def _parsed(path: str, _mtime_ns: int, _size: int) -> PyFile | None:
-    try:
-        return read(Path(path).read_bytes(), is_test_file(path))
-    except (OSError, RecursionError):
-        return None
-
-
-def remember(path: str, stat: os.stat_result, file: PyFile) -> None:
+def remember(path: str, stat: os.stat_result, file: PyFile | None) -> None:
     """Keep what the parser just read, so that the file is read once."""
     if len(_READ) >= 8192:
         _READ.clear()
     _READ[path] = (stat.st_mtime_ns, stat.st_size, file)
 
 
-def forget() -> None:
-    """Drop the declarations read, which a server would keep in memory."""
-    _READ.clear()
-    _parsed.cache_clear()
+def forget(keep: int = 0) -> None:
+    """Drop the declarations read, which a server would keep in memory, but for
+    the last ``keep``."""
+    for path in list(_READ)[: max(0, len(_READ) - keep)]:
+        _READ.pop(path, None)
 
 
 def declarations_of(path: str) -> PyFile | None:
@@ -847,4 +839,9 @@ def declarations_of(path: str) -> PyFile | None:
     known = _READ.get(path)
     if known is not None and known[:2] == (st.st_mtime_ns, st.st_size):
         return known[2]
-    return _parsed(path, st.st_mtime_ns, st.st_size)
+    try:
+        file = read(Path(path).read_bytes(), is_test_file(path))
+    except (OSError, RecursionError):
+        file = None
+    remember(path, st, file)
+    return file

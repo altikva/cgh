@@ -339,6 +339,7 @@ class _Worker:
             graph.raw.executemany(
                 "INSERT INTO worker_symbol VALUES (?, ?, ?, ?, ?, ?, ?)", symbols
             )
+            mine = {path for path, _ in files}
             graph.raw.execute(_DECLARED)
             graph.raw.executemany(
                 "INSERT INTO worker_declared VALUES (?, ?, ?, ?, ?)",
@@ -346,6 +347,7 @@ class _Worker:
                     (name, path, *stat, pickle.dumps(file, pickle.HIGHEST_PROTOCOL))
                     for name, module in _declaration_modules().items()
                     for path, (*stat, file) in module._READ.items()
+                    if path in mine  # not those it only imports
                 ],
             )
             graph.copy_to(str(self._folder / to))

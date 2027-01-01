@@ -823,9 +823,14 @@ def _relink_typed(conn: GraphDB, root: Path | None, keys: list[str]) -> None:
         (state_dir_for(root) / _TYPES_PENDING).unlink(missing_ok=True)
 
 
-def _forget() -> None:
-    js_types.forget()
-    python_types.forget()
+# What the files edited one after the other and their imports declare stays in
+# memory, for a server: about 15 MB, and the next edit does not read them.
+_DECLARATIONS_KEPT = 200
+
+
+def _forget(keep: int = 0) -> None:
+    js_types.forget(keep)
+    python_types.forget(keep)
 
 
 @contextmanager
@@ -1316,8 +1321,7 @@ def _ingest_imports(conn: GraphDB, idx: FileIndex, repo_root: Path | None) -> No
     if not idx.imports or repo_root is None:
         return
 
-    seen_targets: set[str] = set()
-    stubbed: set[str] = set()
+    edges: dict[tuple[str, str], tuple[str, str, str, str]] = {}
     # One edge per (target, symbol): when a file both re-exports and imports
     # a module, or imports it statically and dynamically, the edge keeps the
     # strongest kind. A re-export first (impact follows it through the
@@ -1332,26 +1336,18 @@ def _ingest_imports(conn: GraphDB, idx: FileIndex, repo_root: Path | None) -> No
                 # File importing itself, skip the self-loop.
                 continue
 
-            # Make sure the target File exists. During incremental indexing
-            # the importer may be processed before its dependency, so upsert
-            # creates a stub node carrying just the path. Once the target's
-            # own index_file runs, the same key gets upserted with full
-            # metadata.
-            if target_str not in stubbed:
-                conn.upsert_node("File", "path", target_str, {})
-                stubbed.add(target_str)
-
-            edge_key = f"{target_str}::{sym}"
-            if edge_key in seen_targets:
-                continue
-            seen_targets.add(edge_key)
-            conn.ensure_edge(
-                "IMPORTS", idx.path, target_str, {"symbol": sym, "kind": imp.kind}
-            )
+            edges.setdefault((target_str, sym), (idx.path, target_str, sym, imp.kind))
+    targets = sorted({target for target, _ in edges})
+    # Make sure the target Files exist. During incremental indexing the importer
+    # may be processed before its dependency, so upsert creates a stub node
+    # carrying just the path. Once the target's own index_file runs, the same key
+    # gets upserted with full metadata.
+    conn.upsert_nodes("File", "path", [(target, {}) for target in targets])
+    conn.ensure_edges("IMPORTS", list(edges.values()))
     # A stub can be the only File node a path ever gets (a target cgh does not
     # parse), so markdown links waiting for it must land now, as they would
     # had the doc been ingested after this file.
-    _resolve_inbound_links(conn, sorted(stubbed), str(idx.path))
+    _resolve_inbound_links(conn, targets, str(idx.path))
 
 
 def _handler_candidate_files(idx: FileIndex, repo_root: Path | None) -> list[str]:
@@ -1728,7 +1724,7 @@ def index_file(
             return _index_file(path, repo_root, force, git_blob_sha, cfg, reparse)
         finally:
             if not _TYPES_WAIT.get():
-                _forget()
+                _forget(_DECLARATIONS_KEPT)
 
 
 # A stamp no file has: _reparse_unstamped then parses the file again.

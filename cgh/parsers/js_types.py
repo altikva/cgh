@@ -1011,9 +1011,11 @@ def remember(path: str, file: JsFile) -> None:
     _READ[path] = (st.st_mtime_ns, st.st_size, file)
 
 
-def forget() -> None:
-    """Drop the declarations read, which a server would keep in memory."""
-    _READ.clear()
+def forget(keep: int = 0) -> None:
+    """Drop the declarations read, which a server would keep in memory, but for
+    the last ``keep``."""
+    for path in list(_READ)[: max(0, len(_READ) - keep)]:
+        _READ.pop(path, None)
 
 
 def declarations_of(path: str) -> JsFile | None:

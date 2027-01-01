@@ -73,7 +73,7 @@ def test_first_build_gives_the_same_graph_as_direct_writes(repo, monkeypatch):
     indexer.index_repo(repo)
     built = _dump(repo)
     _wipe(repo)
-    monkeypatch.setattr(db, "first_build", lambda root: nullcontext(False))
+    monkeypatch.setattr(db, "first_build", lambda *_: nullcontext(False))
     indexer.index_repo(repo)
     assert built == _dump(repo)
     for table in ("function", "class", "endpoint", "md_section", "tf_resource",
@@ -108,7 +108,7 @@ def test_calls_linked_at_the_end_are_those_linked_file_by_file(
     for link in ("::Use", "a.go::Open", "a.go::DB.Get", "two.js::create"):
         assert link in calls, link
     _wipe(repo)
-    monkeypatch.setattr(db, "first_build", lambda root: nullcontext(False))
+    monkeypatch.setattr(db, "first_build", lambda *_: nullcontext(False))
     indexer.index_repo(repo)
     assert built == _dump(repo)
 
@@ -156,7 +156,7 @@ def test_where_a_go_import_leads_is_forgotten_after_the_scan(repo):
     assert resolve_go("example.com/m/a", importer, repo) == package.resolve()
 
 
-def test_only_an_empty_duckdb_graph_is_staged(repo, monkeypatch):
+def test_only_an_empty_graph_is_staged(repo, monkeypatch):
     with db.first_build(repo) as staged:
         assert staged
         assert isinstance(db.get_connection(repo), SQLiteGraphDB)
@@ -166,6 +166,9 @@ def test_only_an_empty_duckdb_graph_is_staged(repo, monkeypatch):
         assert isinstance(db.get_connection(repo), DuckDBGraphDB)
     _wipe(repo)
     monkeypatch.setenv("CGH_DB", "sqlite")
+    with db.first_build(repo) as staged:
+        assert staged
+    indexer.index_repo(repo)
     with db.first_build(repo) as staged:
         assert not staged
 

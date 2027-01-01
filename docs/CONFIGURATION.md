@@ -639,9 +639,9 @@ CGH_DB=sqlite cgh index    # force the SQLite backend
 
 ---
 
-## Processes of the first index
+## Processes of an index
 
-The first index of a repo in a DuckDB graph is shared between processes: one per
+The first index of a repo is shared between processes: one per
 core, eight at most, fewer on a machine with little memory. A repo with less than
 500 KB to read uses one. `CGH_INDEX_WORKERS` sets the number yourself:
 
@@ -650,7 +650,9 @@ CGH_INDEX_WORKERS=1 cgh index    # one process
 CGH_INDEX_WORKERS=4 cgh index    # four
 ```
 
-Later runs only read what changed, in one process.
+Later runs only read what changed, in one process. When many files changed (a branch
+switch), or when a new version of cgh reads every file again, the graph is built
+again like the first time, next to the one in use, and then takes its place.
 
 ---
 

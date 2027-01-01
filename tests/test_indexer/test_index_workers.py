@@ -11,10 +11,13 @@
 #              gives the graph that one process gives, also when a worker fails.
 
 import json
+import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +25,7 @@ pytest.importorskip("duckdb")
 
 from cgh import index_workers, indexer
 from cgh.core import db
+from cgh.state import scan_meta
 
 FILES = {
     "lib/base.py": "class Base:\n    def run(self):\n        return 1\n",
@@ -58,9 +62,9 @@ FILES = {
 }
 
 
-@pytest.fixture
-def repo(tmp_path, monkeypatch):
-    monkeypatch.setenv("CGH_DB", "duckdb")
+@pytest.fixture(params=["duckdb", "sqlite"])
+def repo(request, tmp_path, monkeypatch):
+    monkeypatch.setenv("CGH_DB", request.param)
     root = tmp_path / "repo"
     for name, text in FILES.items():
         path = root / name
@@ -84,11 +88,12 @@ def _index(root: Path, monkeypatch, count: int, **options) -> tuple[dict, dict]:
 
 
 def _rows(root: Path) -> dict[str, list[str]]:
-    raw = db.get_connection(root).raw
-    tables = raw.execute("SELECT table_name FROM information_schema.tables").fetchall()
+    conn = db.get_connection(root)
     rows = {
-        table: sorted(map(repr, raw.execute(f'SELECT * FROM "{table}"').fetchall()))
-        for (table,) in tables
+        table: sorted(
+            map(repr, conn.raw.execute(f'SELECT * FROM "{table}"').fetchall())
+        )
+        for table in conn._tables()
     }
     fts = indexer._get_fts(root)
     for table in ("symbols", "symbols_fts", "symbols_tri"):
@@ -111,9 +116,9 @@ def test_the_graph_is_the_one_of_a_single_process(repo, monkeypatch):
     started: list[int] = []
     real = index_workers.Workers.__init__
 
-    def counted(self, root, count, plugins):
+    def counted(self, root, count, *others):
         started.append(count)
-        real(self, root, count, plugins)
+        real(self, root, count, *others)
 
     monkeypatch.setattr(index_workers.Workers, "__init__", counted)
     shared, said = _index(repo, monkeypatch, 3)
@@ -234,30 +239,208 @@ def test_a_small_repo_is_indexed_by_one_process(tmp_path, monkeypatch):
     assert index_workers.worker_count([small, large]) == 1
 
 
-def test_a_plugin_that_scans_files_keeps_one_process(repo, monkeypatch):
-    def refused(*_args):
-        raise AssertionError("no worker should start")
+class _Scanner:
+    name = "marks"
+    deferred = False
 
-    class Scanner:
-        name = "one"
-        deferred = False
+    def scan(self, path, text, idx):
+        return [
+            SimpleNamespace(key="mark", value=path.name, line=3, severity="low")
+            for _ in range(text.count("WHY"))
+        ]
 
-        def scan(self, *_args, **_options):
-            return []
 
-    monkeypatch.setattr(index_workers.Workers, "__init__", refused)
-    monkeypatch.setattr("cgh.plugins.scanners", lambda: [("one", Scanner())])
-    _, said = _index(repo, monkeypatch, 3)
-    assert said["indexed"]
+def _marks(root: Path) -> tuple[list, list]:
+    from cgh.state.findings import _get_conn
+
+    stored = _get_conn(root).execute(
+        "SELECT file_path, key, value, line, severity FROM findings WHERE key <> ''"
+    )
+    searched = indexer._get_fts(root).execute(
+        "SELECT name, file_path FROM symbols WHERE kind = 'finding'"
+    )
+    return stored.fetchall(), searched.fetchall()
+
+
+def test_scanners_of_this_process_only_are_not_lost(repo, monkeypatch):
+    """A worker that has not got them leaves the files to the indexer."""
+    alone, _ = _index(repo, monkeypatch, 1)
+    monkeypatch.setattr("cgh.plugins.scanners", lambda: [("one", _Scanner())])
+    shared, _ = _index(repo, monkeypatch, 2)
+    views = str(repo / "app/views.py")
+    expected = [(views, "mark", "views.py", 3, "low")], [("mark", views)]
+    assert _marks(repo) == expected
+    assert shared["edge_calls"] == alone["edge_calls"]
+
+    # Nor when the graph is built again.
+    monkeypatch.setattr(scan_meta, "graph_format_outdated", lambda _: True)
+    indexer.index_repo(repo)
+    assert _marks(repo) == expected
+
+
+def test_a_worker_tells_what_the_scanners_found(repo, monkeypatch, tmp_path):
+    monkeypatch.setattr("cgh.plugins.scanners", lambda: [("one", _Scanner())])
+    (repo / ".cgh").mkdir()
+    worker = index_workers._Worker(repo, tmp_path)
+    views = str(repo / "app/views.py")
+    answer = json.loads(json.dumps(worker.index([(views, "sha")], "0.db")))
+    assert answer["found"] == [
+        [views, "sha", "marks", [["mark", "views.py", 3, "low"]]]
+    ]
+
+
+def test_precise_calls_are_found_by_the_workers(repo, monkeypatch):
+    pytest.importorskip("jedi")
+    monkeypatch.setenv("CGH_PRECISE_CALLS", "1")
+    alone, _ = _index(repo, monkeypatch, 1)
+    shared, _ = _index(repo, monkeypatch, 3)
+    _same(shared, alone)
+    assert alone["edge_calls"]
+
+
+def test_the_files_of_another_folder_are_shared_too(repo, monkeypatch, tmp_path):
+    (tmp_path / "beside").mkdir()
+    (tmp_path / "beside" / "more.py").write_text("def more():\n    return 1\n")
+    monkeypatch.setattr(
+        indexer,
+        "_extra_dir_files",
+        lambda *_: (["../beside"], [tmp_path / "beside" / "more.py"]),
+    )
+    alone, said_alone = _index(repo, monkeypatch, 1)
+    shared, said = _index(repo, monkeypatch, 3)
+    _same(shared, alone)
+    assert said["indexed"] == said_alone["indexed"]
+    assert any("more.py::more" in row for row in shared["function"])
+
+
+# ---------------------------------------------------------------------------
+# A graph built again next to the one in use
+# ---------------------------------------------------------------------------
+
+
+def _edit(root: Path) -> None:
+    (root / "lib/base.py").write_text(
+        "class Base:\n    def walk(self):\n        pass\n"
+    )
+    (root / "web/store.js").write_text("exports.shut = function shut() {}\n")
+    (root / "docs/b.md").unlink()
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_an_index_of_an_older_format_is_replaced(repo, monkeypatch, count):
+    _index(repo, monkeypatch, count)
+    _edit(repo)
+    monkeypatch.setattr(scan_meta, "graph_format_outdated", lambda _: True)
+    seen: list[int] = []
+    conn = db.get_connection(repo)
+
+    def reader(*_):
+        # Another thread still gets the graph in use.
+        thread = threading.Thread(
+            target=lambda: seen.append(db.get_connection(repo) is conn)
+        )
+        thread.start()
+        thread.join()
+
+    indexer.index_repo(repo, on_file=reader)
+    assert seen
+    assert all(seen)
+    rows = _rows(repo)
+    monkeypatch.undo()
+    monkeypatch.setenv("CGH_DB", db._backend(repo))
+    _same(rows, _index(repo, monkeypatch, 1)[0])
+
+
+def test_a_graph_stays_when_its_replacement_fails(repo, monkeypatch):
+    before, _ = _index(repo, monkeypatch, 2)
+    _edit(repo)
+    monkeypatch.setattr(scan_meta, "graph_format_outdated", lambda _: True)
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        indexer.index_repo(repo, on_file=stop)
+    _same(_rows(repo), before)
+
+
+def _rebuilds(monkeypatch) -> list[bool]:
+    asked: list[bool] = []
+    real = db.first_build
+
+    def first_build(root, again=False):
+        asked.append(again)
+        return real(root, again)
+
+    monkeypatch.setattr(db, "first_build", first_build)
+    return asked
+
+
+def test_many_changed_files_are_indexed_as_a_whole(repo, monkeypatch):
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=a", "-c", "user.email=a@b.c", *args],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+        )
+
+    (repo / ".gitignore").write_text(".cgh\n")
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "one")
+    _index(repo, monkeypatch, 2)
+    for name in FILES:
+        if name.endswith((".py", ".js", ".go", ".md")):
+            with (repo / name).open("a") as file:
+                file.write("\n")
+    git("add", "-A")
+    git("commit", "-qm", "two")
+    asked = _rebuilds(monkeypatch)
+    said = indexer.incremental_reindex(repo)
+    assert asked == [True]
+    assert said["mode"] == "incremental"
+    assert "lib/base.py" in said["reindexed"]
+    assert said["reindexed_count"] == len(said["reindexed"]) >= 10
+    rows = _rows(repo)
+    _same(rows, _index(repo, monkeypatch, 1)[0])
+
+
+def test_changed_files_one_by_one_or_at_once(repo, monkeypatch):
+    _index(repo, monkeypatch, 2)
+    asked = _rebuilds(monkeypatch)
+    assert not indexer.index_at_once(repo, 1)
+    assert asked == []
+    for name in FILES:
+        os.utime(repo / name, (1, 1))
+    assert indexer.index_at_once(repo, len(FILES))
+    assert asked == [True]
+
+
+def test_a_graph_with_files_the_scan_did_not_find_is_not_replaced(repo, monkeypatch):
+    _index(repo, monkeypatch, 2)
+    monkeypatch.setattr(scan_meta, "graph_format_outdated", lambda _: True)
+    real = indexer._discover_candidates
+
+    def fewer(*args):
+        candidates, *others = real(*args)
+        return [p for p in candidates if p.name != "base.py"], *others
+
+    monkeypatch.setattr(indexer, "_discover_candidates", fewer)
+    asked = _rebuilds(monkeypatch)
+    indexer.index_repo(repo)
+    assert asked == [False]
+    assert any("base.py::Base" in row for row in _rows(repo)["class"])
 
 
 def test_the_standalone_binary_starts_a_worker_by_command(repo, tmp_path):
     folder = tmp_path / "shared"
     folder.mkdir()
     (repo / ".cgh").mkdir()
+    said = json.dumps({"plugins": False, "scanners": []})
     request = {"index": [[str(repo / "lib" / "base.py"), None]], "to": "0.db"}
     ended = subprocess.run(
-        [sys.executable, "-m", "cgh", "_index_worker", str(repo), str(folder), ""],
+        [sys.executable, "-m", "cgh", "_index_worker", str(repo), str(folder), said],
         input=json.dumps(request) + "\n",
         capture_output=True,
         text=True,

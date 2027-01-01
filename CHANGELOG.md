@@ -38,12 +38,21 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   list shows these names: a client may refuse one before cgh gets it (#683).
 
 ### Changed
+- **An index with much to do builds the graph again instead of editing it.** After
+  an upgrade that reads every file again, mongoose takes 4 s instead of 79, and
+  hugo 4 s instead of more than two minutes. So does a branch switch, a pull or a
+  commit that changes many files: 400 files of hugo take 4 s instead of 64. The
+  graph in use answers until the new one takes its place, in one step, and it
+  stays when the build fails. With a plugin that scans files or `precise_calls`,
+  changed files are still indexed one by one.
+- **A search over several linked repos asks them at the same time**, instead of
+  one after the other.
 - **The first index uses several cores.** The files are shared between up to eight
   processes, then the calls are linked by them too. On 4 cores mongoose takes 5 s
   instead of 12, undici 4.4 s instead of 16 and hugo 5 s instead of 13, and the
-  graph is the same, row for row. Small repos still use one process, as do a
-  SQLite graph, `precise_calls` and a plugin that scans files. Each process takes
-  about 200 MB while it runs, and `CGH_INDEX_WORKERS=1` keeps to one.
+  graph is the same, row for row. This is for DuckDB and SQLite graphs, with
+  plugins and `precise_calls` too. Small repos still use one process. Each process
+  takes about 200 MB while it runs, and `CGH_INDEX_WORKERS=1` keeps to one.
 - **An index after a change of one file, or of none, is faster.** The files that
   did not change are told apart with one query instead of one each: 0.2 s instead
   of 0.8 s on mongoose (738 files), plus the start of the command. A changed file

@@ -336,6 +336,36 @@ def add_symbols(conn: sqlite3.Connection, rows: list[tuple]) -> None:
         )
 
 
+def replace_symbols(
+    conn: sqlite3.Connection, rows: list[tuple], scanned_by: set[str]
+) -> None:
+    """Put ``rows`` (see add_symbols) in the place of every symbol, in one
+    transaction. What the scanners of plugins found in the files still there
+    stays, but for those of ``scanned_by``, which read them again."""
+    with _FTS_LOCK:
+        conn.commit()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            there = {row[3] for row in rows}
+            found = [
+                row
+                for row in conn.execute(
+                    "SELECT sym_id, kind, name, file_path, start_line, end_line, "
+                    "docstring FROM symbols WHERE kind = 'finding' ORDER BY rowid"
+                )
+                if row[3] in there
+                and row[0].split("::finding::")[-1].split("::")[0] not in scanned_by
+            ]
+            for index in ("symbols_fts", "symbols_tri"):
+                conn.execute(f"INSERT INTO {index}({index}) VALUES('delete-all')")
+            conn.execute("DELETE FROM symbols")
+            add_symbols(conn, [*rows, *found])
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+
 def delete_file_symbols(conn: sqlite3.Connection, file_path: str) -> None:
     """Remove all symbols for a file from both tables.
 

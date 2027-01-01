@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from cgh.core.protocol import QueryResult
@@ -230,6 +232,8 @@ _INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_package_key ON package(pkg_key)",
     "CREATE INDEX IF NOT EXISTS idx_depends_on_to ON edge_depends_on(to_id)",
 ]
+
+_INDEX_NAMES = [ddl.split(" ON ")[0].rsplit(" ", 1)[-1] for ddl in _INDEXES]
 
 _NAMED_PARAM = re.compile(r"\$(\w+)")
 
@@ -1091,6 +1095,53 @@ class SQLiteGraphDB:
     def raw(self) -> sqlite3.Connection:
         return self._conn
 
+    # --- First build ----------------------------------------------------
+
+    def _tables(self) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT name FROM main.sqlite_master WHERE type = 'table' "
+            "AND name NOT LIKE 'sqlite_%' ORDER BY rowid"
+        )
+        return [name for (name,) in rows.fetchall()]
+
+    def is_empty(self) -> bool:
+        """True when no table holds a row."""
+        return not any(
+            self._conn.execute(f"SELECT 1 FROM {_ident(table)} LIMIT 1").fetchone()
+            for table in self._tables()
+        )
+
+    def load_from(self, source: sqlite3.Connection) -> None:
+        """Put every table of another graph in the place of those of this one, in
+        one transaction: all of it lands, or none."""
+        source.commit()
+        with tempfile.TemporaryDirectory(prefix="cgh-graph-") as folder:
+            copy = str(Path(folder) / "graph.db")
+            source.execute("VACUUM INTO ?", [copy])
+            self._conn.commit()
+            self._conn.execute("ATTACH ? AS built", [copy])
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                for name in _INDEX_NAMES:
+                    self._conn.execute(f"DROP INDEX IF EXISTS main.{_ident(name)}")
+                for table in map(_ident, self._tables()):
+                    names = ", ".join(self._columns(table))
+                    self._conn.execute(f"DELETE FROM main.{table}")
+                    self._conn.execute(
+                        f"INSERT INTO main.{table} ({names}) "
+                        f"SELECT {names} FROM built.{table} ORDER BY rowid"
+                    )
+                for ddl in _INDEXES:
+                    self._conn.execute(ddl)
+                self._conn.commit()
+            finally:
+                self._conn.rollback()
+                self._conn.execute("DETACH built")
+
+    def _columns(self, table: str) -> list[str]:
+        rows = self._conn.execute(f"PRAGMA main.table_info({table})")
+        return [row[1] for row in rows]
+
     # --- First index on several cores (cgh/index_workers.py) ----------------
 
     def copy_to(self, path: str) -> None:
@@ -1103,9 +1154,8 @@ class SQLiteGraphDB:
         """Around the add_shard calls that fill this empty graph. What the files
         of one shard refer to in another is linked at the end, also after an
         error: the shards added stay."""
-        names = [ddl.split(" ON ")[0].rsplit(" ", 1)[-1] for ddl in _INDEXES]
         # Much cheaper to build once than to keep up to date.
-        for name in names:
+        for name in _INDEX_NAMES:
             self._conn.execute(f"DROP INDEX IF EXISTS {_ident(name)}")
         try:
             yield
@@ -1120,17 +1170,8 @@ class SQLiteGraphDB:
         self._conn.commit()
         self._conn.execute("ATTACH ? AS shard", [path])
         try:
-            tables = [
-                name
-                for (name,) in self._conn.execute(
-                    "SELECT name FROM main.sqlite_master WHERE type = 'table' "
-                    "AND name NOT LIKE 'sqlite_%' ORDER BY rowid"
-                )
-            ]
-            for table in tables:
-                cols = [
-                    r[1] for r in self._conn.execute(f"PRAGMA main.table_info({table})")
-                ]
+            for table in self._tables():
+                cols = self._columns(table)
                 names = ", ".join(cols)
                 # A File node without an mtime is only the target of an import:
                 # the shard that indexed the file has the rest.

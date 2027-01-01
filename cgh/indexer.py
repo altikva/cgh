@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from cgh.core.db import get_connection
 from cgh.core.fts import (
@@ -30,6 +30,7 @@ from cgh.core.fts import (
     commit_seldom,
     delete_file_symbols,
     get_fts_conn,
+    replace_symbols,
     upsert_symbol,
 )
 from cgh.core.fts import commit as fts_commit
@@ -332,6 +333,20 @@ def _bind_scanner_root(scanner, root) -> None:
         scanner.repo_root = root
 
 
+class Found(NamedTuple):
+    """What the scanner of a plugin found in a file, as _keep_found takes it."""
+
+    path: str
+    blob_sha: str
+    scanner: str  # "" when the file waits for the deferred ones
+    rows: list[tuple[str, str, int, str]]  # (key, value, line, severity)
+
+
+# Where a worker of a first index puts what the scanners found, and the indexer
+# too when the graph is built again: the search index is then replaced at the end.
+_FOUND: ContextVar[list[Found] | None] = ContextVar("found", default=None)
+
+
 def _run_scanners(root, path, idx: FileIndex, blob_sha: str | None, fts_conn) -> None:
     """Run registered inline plugin scanners on a freshly indexed file and
     queue the file for the deferred ones. A scanner failure is logged and
@@ -345,14 +360,18 @@ def _run_scanners(root, path, idx: FileIndex, blob_sha: str | None, fts_conn) ->
     if not registered:
         return
 
+    later = _FOUND.get()
+
+    def keep(scanner: str, rows: list[tuple[str, str, int, str]]) -> None:
+        found = Found(str(path), blob_sha or "", scanner, rows)
+        if later is None:
+            _keep_found(root, fts_conn, found)
+        else:
+            later.append(found)
+
     inline = [(n, s) for n, s in registered if not getattr(s, "deferred", False)]
-    deferred = [(n, s) for n, s in registered if getattr(s, "deferred", False)]
-
-    if deferred:
-        from cgh.state.deferred_scan import enqueue
-
-        enqueue(root, path, blob_sha or "")
-
+    if len(inline) < len(registered):
+        keep("", [])
     if not inline:
         return
 
@@ -374,22 +393,45 @@ def _run_scanners(root, path, idx: FileIndex, blob_sha: str | None, fts_conn) ->
         except OSError:
             return
 
-    from cgh.state.findings import record_findings
-
     for plugin_name, scanner in inline:
         _bind_scanner_root(scanner, root)
         try:
             found = scanner.scan(Path(path), text, idx) or []
-            record_findings(
-                root, str(path), scanner.name, found, blob_sha=blob_sha or ""
-            )
-            _fts_ingest_findings(fts_conn, str(path), scanner.name, found)
+            rows = [
+                (
+                    f.key,
+                    str(f.value),
+                    int(getattr(f, "line", 0) or 0),
+                    getattr(f, "severity", "info") or "info",
+                )
+                for f in found
+            ]
+            keep(scanner.name, rows)
         except Exception as exc:
             from cgh.state.activity import log as _act_log
 
             msg = f"{path}: scanner {scanner.name} ({plugin_name}): {exc}"
             print(f"[cgh] scan error: {msg}", file=sys.stderr, flush=True)
             _act_log(root, "scan_error", msg)
+
+
+def _keep_found(root, fts_conn, found: Found) -> None:
+    """Record what a scanner found in a file, or queue it for the deferred ones."""
+    if not found.scanner:
+        from cgh.state.deferred_scan import enqueue
+
+        enqueue(root, found.path, found.blob_sha)
+        return
+    from types import SimpleNamespace
+
+    from cgh.state.findings import record_findings
+
+    rows = [
+        SimpleNamespace(key=key, value=value, line=line, severity=severity)
+        for key, value, line, severity in found.rows
+    ]
+    record_findings(root, found.path, found.scanner, rows, blob_sha=found.blob_sha)
+    _fts_ingest_findings(fts_conn, found.path, found.scanner, rows)
 
 
 def _fts_ingest_findings(fts_conn, file_path: str, scanner: str, found: list) -> None:
@@ -724,23 +766,48 @@ def link_names(conn: GraphDB, root: Path, names: list[str], types: PyTypes) -> N
 
 
 @contextmanager
-def batch_of_first_index(root: Path, graph: GraphDB) -> Iterator[list[Symbol]]:
+def _searched_later() -> Iterator[tuple[list[Symbol], list[Found]]]:
+    """Keep apart what the files indexed in the block add to the search index."""
+    symbols: list[Symbol] = []
+    found: list[Found] = []
+    tokens = _SYMBOLS.set(symbols), _FOUND.set(found)
+    try:
+        yield symbols, found
+    finally:
+        _SYMBOLS.reset(tokens[0])
+        _FOUND.reset(tokens[1])
+
+
+@contextmanager
+def _search_index_replaced(root: Path, again: bool) -> Iterator[None]:
+    """With ``again``, around the build of a new graph: the search index is
+    replaced as a whole once the graph is, and not at all when the block raises."""
+    if not again:
+        yield
+        return
+    with _searched_later() as (symbols, found):
+        yield
+    fts_conn = _get_fts(root)
+    replace_symbols(fts_conn, symbols, {one.scanner for one in found})
+    for one in found:
+        _keep_found(root, fts_conn, one)
+
+
+@contextmanager
+def batch_of_first_index(
+    root: Path, graph: GraphDB
+) -> Iterator[tuple[list[Symbol], list[Found]]]:
     """In a worker of a first index (cgh/index_workers.py): index_in_batch writes
-    to ``graph``, and the symbols of the files to the list given."""
+    to ``graph``, and the rest of what it has to say to the lists given."""
     from cgh.core.db import lent_connection
 
-    symbols: list[Symbol] = []
-    tokens = [
-        (_SYMBOLS, _SYMBOLS.set(symbols)),
-        (_CALLS_WAIT, _CALLS_WAIT.set(True)),
-        (_TYPES_WAIT, _TYPES_WAIT.set(True)),
-    ]
+    calls, types = _CALLS_WAIT.set(True), _TYPES_WAIT.set(True)
     try:
-        with lent_connection(root, graph):
-            yield symbols
+        with lent_connection(root, graph), _searched_later() as lists:
+            yield lists
     finally:
-        for variable, token in tokens:
-            variable.reset(token)
+        _CALLS_WAIT.reset(calls)
+        _TYPES_WAIT.reset(types)
 
 
 def index_in_batch(path: str, root: Path, blob_sha: str | None, cfg) -> bool:
@@ -1727,6 +1794,22 @@ def index_file(
                 _forget(_DECLARATIONS_KEPT)
 
 
+def index_at_once(root: Path, changed: int) -> bool:
+    """Bring the whole index up to date when ``changed`` files are too many to do
+    one by one, a branch switch for example. Returns whether it did."""
+    from cgh.core.config import load_config
+    from cgh.state.index_lock import IndexBusy
+
+    known = _indexed_files(root)
+    if not known or not _worth_rebuilding(changed, map(Path, known), load_config(root)):
+        return False
+    try:
+        index_repo(root)
+    except IndexBusy:
+        return False
+    return True
+
+
 # A stamp no file has: _reparse_unstamped then parses the file again.
 _TO_DO_AGAIN = -1.0
 
@@ -1774,8 +1857,8 @@ def _index_file(
         except Exception:
             pass
 
-    in_worker = _SYMBOLS.get() is not None
-    fts_conn = _get_fts(repo_root) if repo_root and not in_worker else None
+    for_later = _SYMBOLS.get() is not None
+    fts_conn = _get_fts(repo_root) if repo_root and not for_later else None
     # The names this file defined: callers of those names elsewhere are
     # resolved again once the file is back in (or gone).
     old_names = conn.function_names_in(str(path))
@@ -2369,6 +2452,12 @@ def _indexed_files(repo_root: Path) -> dict[str, float]:
     return {path: mtime for path, mtime in rows if mtime is not None}
 
 
+def indexed_among(repo_root: Path, files: list[Path]) -> list[Path]:
+    """Those of ``files`` that are in the index."""
+    known = _indexed_files(repo_root)
+    return [path for path in files if str(path) in known]
+
+
 def _drop_left_out(repo_root: Path, cfg, activity_log, on_file, on_discovery) -> dict:
     """Remove the indexed files that .cghignore or the settings now leave out.
     Returns what the pass has to say of it: how many left, or that .cghignore
@@ -2504,7 +2593,7 @@ def _purge_fts_orphans(repo_root: Path, activity_log) -> int:
     every seeded checkout. Returns the number of files purged.
     """
     fts_conn = _get_fts(repo_root)
-    if fts_conn is None:
+    if fts_conn is None or _SYMBOLS.get() is not None:  # replaced as a whole
         return 0
     try:
         in_graph = {
@@ -2580,11 +2669,13 @@ def _index_extra_dirs(
     activity_log,
     reparse: bool = False,
     tf_reparse: bool = False,
+    done: set[str] | frozenset[str] = frozenset(),
 ) -> list[str]:
-    """Index every file of the declared sibling directories."""
+    """Index every file of the declared sibling directories, but for ``done``."""
     from cgh.state.scan_meta import git_hash_objects
 
     extra_dirs, files = _extra_dir_files(repo_root, activity_log)
+    files = [path for path in files if str(path) not in done]
     # One git run hashes them all; index_file would spawn one per file.
     shas = git_hash_objects(repo_root, files)
     for full_path in files:
@@ -2950,23 +3041,68 @@ def _index_repo_recovering(
         )
 
 
+# Indexing one changed file costs about what this many cost in a build of the whole
+# graph, by one process and by several: the graph on disk takes its rows a few at a
+# time.
+_REBUILD_WORTH = 20
+_REBUILD_WORTH_SHARED = 40
+_REBUILD_MIN_CHANGED = 10
+
+
+def _worth_rebuilding(changed: int, files: Iterable[Path], cfg) -> bool:
+    """Whether building the graph again is faster than indexing ``changed`` of its
+    ``files`` one by one. Not when more than a parse is done for each file."""
+    if changed < _REBUILD_MIN_CHANGED:
+        return False
+    if getattr(cfg, "precise_calls", False) or scanner_names():
+        return False
+    from cgh.index_workers import worker_count
+
+    files = list(files)
+    shared = worker_count(files) > 1
+    return changed * (_REBUILD_WORTH_SHARED if shared else _REBUILD_WORTH) > len(files)
+
+
+def _rebuilt(root: Path, files: list[Path], cfg, asked: bool) -> bool:
+    """Whether to build the whole graph again next to the one in use, which then
+    takes its place: when ``asked``, or when enough of ``files`` changed. Never
+    when a file of the graph that is still there would be missing."""
+    known = _indexed_files(root)
+    if not files or not known:
+        return False
+    found = {str(path) for path in files}
+    lost = known.keys() - found - _forced_files(root)
+    if any(os.path.exists(path) for path in lost):
+        return False
+    if asked:
+        return True
+    changed = sum(not _unchanged(known.get(str(path)), path) for path in files)
+    return _worth_rebuilding(changed, files, cfg)
+
+
+def scanner_names() -> list[str]:
+    from cgh.plugins import scanners
+
+    return [
+        f"{plugin}:{getattr(scanner, 'name', '')}" for plugin, scanner in scanners()
+    ]
+
+
 @contextmanager
 def _first_index_workers(
-    root: Path, first: bool, files: list[Path], cfg
+    root: Path, first: bool, files: list[Path]
 ) -> Iterator[Workers | None]:
     """The processes that share the work of a first index, None when one is
-    better: a small repo, one core, a plugin that scans each file, or the calls
-    of jedi."""
+    better: a small repo, or one core."""
     from cgh.index_workers import Workers, worker_count
-    from cgh.plugins import loaded_plugins, scanners
+    from cgh.plugins import loaded_plugins
 
     shared = [path for path in files if not _is_terraform(path)]
-    alone = not first or scanners() or getattr(cfg, "precise_calls", False)
-    count = 1 if alone else worker_count(shared)
+    count = worker_count(shared) if first else 1
     workers = None
     if count > 1:
         try:
-            workers = Workers(root, count, plugins=bool(loaded_plugins()))
+            workers = Workers(root, count, scanner_names(), bool(loaded_plugins()))
         except OSError as exc:
             print(f"[cgh] index on one core: {exc}", file=sys.stderr, flush=True)
     try:
@@ -2984,12 +3120,20 @@ def _index_with(
 ) -> set[str]:
     """Index ``files`` with the workers. Returns those done: a file whose worker
     failed is not, and was not given to ``ended``."""
-    fts_conn = _get_fts(root)
+    symbols, later = _SYMBOLS.get(), _FOUND.get()
 
-    def add(results: list[tuple[str, bool]], counts: dict, batch) -> None:
-        _add_import_counts(counts)
+    def add(results: list[tuple[str, bool]], answer: dict, batch) -> None:
+        _add_import_counts(answer["counts"])
         rows = batch.execute("SELECT * FROM worker_symbol ORDER BY rowid").fetchall()
-        add_symbols(fts_conn, rows)
+        found = [Found(*row) for row in answer["found"]]
+        if symbols is not None and later is not None:
+            symbols.extend(rows)
+            later.extend(found)
+        else:
+            fts_conn = _get_fts(root)
+            add_symbols(fts_conn, rows)
+            for one in found:
+                _keep_found(root, fts_conn, one)
         for path, ok in results:
             ended(path, ok)
 
@@ -3002,9 +3146,11 @@ def _index_repo(
     on_file: Callable[[Path, str, dict], None] | None = None,
     on_discovery: Callable[[int, str], None] | None = None,
     method: str = "auto",
+    rebuild: bool = False,
 ) -> dict:
     """
-    Walk the repo, index all supported files.
+    Walk the repo, index all supported files. ``rebuild``: build the whole graph
+    again when that is possible, see _rebuilt.
 
     Discovery strategies (`method`):
       - auto          default; tries git_ls_files, falls back to os_walk
@@ -3145,9 +3291,14 @@ def _index_repo(
     # ------------------------------------------------------------------
     # Index loop (shared across all methods)
     # ------------------------------------------------------------------
+    extra_files = _extra_dir_files(repo_root, _activity_log)[1]
+    again = _rebuilt(
+        repo_root, [*parseable, *extra_files], scan_cfg, reparse or rebuild
+    )
     with (
-        first_build(repo_root) as first,
-        _first_index_workers(repo_root, first, parseable, scan_cfg) as workers,
+        _search_index_replaced(repo_root, again),
+        first_build(repo_root, again) as first,
+        _first_index_workers(repo_root, first, [*parseable, *extra_files]) as workers,
         commit_seldom(_get_fts(repo_root), first),
         _calls_linked_once(repo_root, first, workers),
         _type_links_once(repo_root),
@@ -3175,7 +3326,10 @@ def _index_repo(
 
         done: set[str] = set()
         if workers is not None:
-            rels = {str(p): _rel_or_abs(p, repo_root) for p in parseable}
+            rels = {
+                str(p): _rel_or_abs(p, repo_root) for p in [*parseable, *extra_files]
+            }
+            unstaged_shas.update(git_hash_objects(repo_root, extra_files))
             done = _index_with(
                 workers,
                 repo_root,
@@ -3219,7 +3373,7 @@ def _index_repo(
                 stats["indexed" if ok else "errors"] += 1
 
         extra_dirs = _index_extra_dirs(
-            repo_root, stats, _activity_log, reparse, tf_reparse
+            repo_root, stats, _activity_log, reparse, tf_reparse, done
         )
         repaired = _reparse_unstamped(repo_root, _activity_log)
         if repaired:
@@ -3455,6 +3609,23 @@ def _incremental_reindex(
     for full in let_in(dated):
         to_index.setdefault(full, None)
     shas = git_hash_objects(repo_root, [p for p, sha in to_index.items() if not sha])
+
+    if _worth_rebuilding(len(to_index), map(Path, stored), cfg):
+        _activity_log(repo_root, "incremental_rebuild", f"{len(to_index)} changed")
+        stats = _index_repo(
+            repo_root, on_file=on_file, on_discovery=on_discovery, rebuild=True
+        )
+        names_of = [_rel_or_abs(path, repo_root) for path in to_index]
+        return {
+            **stats,
+            **dropped,
+            "mode": "incremental",
+            "reindexed": names_of,
+            "reindexed_count": len(names_of),
+            "deleted": to_delete,
+            "deleted_count": stats.get("deleted_count", 0),
+            "unchanged_count": max(0, stats["indexed"] - len(names_of)),
+        }
 
     # Delete stale File nodes + attached graph nodes. A failed delete
     # leaves ghost nodes and stale FTS rows behind, so it is logged

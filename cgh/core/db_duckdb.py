@@ -295,10 +295,16 @@ class DuckDBGraphDB:
         )
 
     def load_from(self, source: sqlite3.Connection) -> None:
-        """Copy every table of a SQLite graph into this empty graph, in one
-        transaction: all of it lands, or none."""
+        """Put every table of a SQLite graph in the place of those of this graph,
+        in one transaction: all of it lands, or none."""
+        empty = self.is_empty()
         self._conn.execute("BEGIN")
         try:
+            if not empty:
+                # Not DELETE: DuckDB refuses a key deleted in the same transaction.
+                for table in self._tables():
+                    self._conn.execute(f"DROP TABLE {table}")
+                init_schema(self._conn)
             for table in self._tables():
                 cols = self._conn.execute(
                     "SELECT column_name, data_type FROM information_schema.columns "

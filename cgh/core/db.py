@@ -15,6 +15,7 @@ import atexit
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from cgh.core.protocol import GraphDB
@@ -181,6 +182,9 @@ def get_connection(repo_root: str | Path | None = None) -> GraphDB:
     global _atexit_registered
 
     key = _cache_key(repo_root)
+    lent = _LENT.get()
+    if lent and key in lent:
+        return lent[key]
     _drop_if_invalidated(key)
     cached = _conns.get(key)
     if cached is not None:
@@ -288,51 +292,69 @@ def build_incomplete(repo_root: str | Path | None, yes: bool) -> None:
     (_incomplete.add if yes else _incomplete.discard)(_cache_key(repo_root))
 
 
+# What get_connection hands out to this thread instead of the graph on disk.
+_LENT: ContextVar[dict[str, GraphDB] | None] = ContextVar("lent", default=None)
+
+
 @contextmanager
 def lent_connection(repo_root: str | Path, conn: GraphDB) -> Iterator[None]:
-    """get_connection hands out ``conn`` for this repo inside the block."""
-    key = _cache_key(repo_root)
-    before = _conns.get(key)
-    _conns[key] = conn
+    """Inside the block, get_connection hands out ``conn`` for this repo. Only to
+    the thread that asked: the others keep the graph on disk."""
+    token = _LENT.set({**(_LENT.get() or {}), _cache_key(repo_root): conn})
     try:
         yield
     finally:
-        if before is None:
-            _conns.pop(key, None)
-        else:
-            _conns[key] = before
+        _LENT.reset(token)
 
 
 @contextmanager
-def first_build(repo_root: str | Path | None = None) -> Iterator[bool]:
-    """Run the first index of a DuckDB graph on a private SQLite one, then
-    copy the result over. Yields whether it does.
+def first_build(
+    repo_root: str | Path | None = None, again: bool = False
+) -> Iterator[bool]:
+    """Run the first index of a graph on a private SQLite one, then copy the
+    result over. Yields whether it does.
 
     Indexing issues dozens of small statements per file, and DuckDB spends
-    around a millisecond planning each one: that was 80% of a first index.
-    Both backends implement the same protocol, so get_connection hands out the
-    SQLite graph inside the block. Only for an empty DuckDB graph: a later
-    index touches few files and writes to it directly.
+    around a millisecond planning each one: that was 80% of a first index. A
+    SQLite graph on disk gains less, and the workers of a first index need an
+    empty graph too (cgh/index_workers.py). Both backends implement the same
+    protocol, so get_connection hands out the private graph inside the block.
 
-    The SQLite graph is a nameless temporary database, which SQLite keeps in
-    memory, spills to disk when large and removes on close. A build stopped by
-    an exception still copies what it indexed, unless that is build_incomplete;
-    a killed process loses it.
+    Only for an empty graph: a later index touches few files and writes to it
+    directly. With ``again``, also for a graph to replace as a whole. It answers
+    the other threads until then, and stays when the block raises: the rows are
+    exchanged in one transaction.
+
+    The private graph is a nameless temporary database, which SQLite keeps in
+    memory, spills to disk when large and removes on close. A first build stopped
+    by an exception still copies what it indexed, unless that is
+    build_incomplete; a killed process loses it.
 
     The caller holds index_lock: it keeps the watcher's writes out until the
     copy is done.
     """
     key = _cache_key(repo_root)
     target = get_connection(repo_root)
-    if not hasattr(target, "load_from") or not target.is_empty():
+    again = again and not target.is_empty()
+    if not again and not target.is_empty():
         yield False
         return
 
     from cgh.core.db_sqlite import SQLiteGraphDB
 
     staging = SQLiteGraphDB("")
-    _conns[key] = staging
     _incomplete.discard(key)
+    if again:
+        try:
+            with lent_connection(key, staging):
+                yield True
+            if key in _incomplete:
+                raise RuntimeError("the calls of the new graph are not linked")
+            get_connection(repo_root).load_from(staging.raw)
+        finally:
+            staging.close()
+        return
+    _conns[key] = staging
     try:
         yield True
     finally:

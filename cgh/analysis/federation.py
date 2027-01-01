@@ -15,10 +15,12 @@ from __future__ import annotations
 import os
 import sqlite3
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import copy_context
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from cgh.core.config import load_config
 from cgh.core.protocol import GraphDB
@@ -256,6 +258,12 @@ def iter_db_roots(repo_root: str | Path) -> list[Path]:
     return roots
 
 
+# Repos asked at the same time.
+_AT_ONCE = 8
+
+T = TypeVar("T")
+
+
 @dataclass
 class ScopedResult:
     """A federated tool result tagged with the repo it came from."""
@@ -316,15 +324,28 @@ def scope_commits(repo_root: str | Path) -> dict[str, dict]:
     """{scope: scope_commit} for the parent and each existing child, keyed
     like the `scope` field of federated results."""
     root = Path(repo_root).resolve()
-    out = {"parent": scope_commit(root)}
-    for child in resolve_children(root):
-        if child.is_dir():
-            out[_scope_name(child, root)] = scope_commit(child)
-    return out
+    roots = [root, *(child for child in resolve_children(root) if child.is_dir())]
+    commits = at_once(scope_commit, roots)
+    return {
+        _scope_name(path, root): commit
+        for path, commit in zip(roots, commits, strict=True)
+    }
 
 
 def reset_for_tests() -> None:
     _commit_cache.clear()
+
+
+def at_once(one: Callable[[Path], T], roots: list[Path]) -> list[T]:
+    """``one`` of each repo, several at a time, in the order of ``roots``. Most
+    of it is waiting, for git or for a database that answers outside of Python's
+    lock."""
+    if len(roots) < 2:
+        return [one(root) for root in roots]
+    with ThreadPoolExecutor(min(len(roots), _AT_ONCE)) as pool:
+        # Each with a copy of the context, where a tool call keeps its state.
+        calls = [pool.submit(copy_context().run, one, root) for root in roots]
+        return [call.result() for call in calls]
 
 
 def for_each_graphdb(
@@ -340,7 +361,9 @@ def for_each_graphdb(
     and call your local write conn for the parent scope yourself.
     """
     parent = Path(repo_root).resolve()
-    return [_run_one_graphdb(root, parent, fn) for root in iter_db_roots(parent)]
+    return at_once(
+        lambda root: _run_one_graphdb(root, parent, fn), iter_db_roots(parent)
+    )
 
 
 def for_each_child_graphdb(
@@ -353,7 +376,9 @@ def for_each_child_graphdb(
     to the subrepos to aggregate cross-repo results.
     """
     parent = Path(repo_root).resolve()
-    return [_run_one_graphdb(root, parent, fn) for root in iter_db_roots(parent)[1:]]
+    return at_once(
+        lambda root: _run_one_graphdb(root, parent, fn), iter_db_roots(parent)[1:]
+    )
 
 
 def _outdated_child(root: Path) -> str:
@@ -462,7 +487,7 @@ def for_each_fts(
 ) -> list[ScopedResult]:
     """Same as for_each_graphdb but for the FTS sqlite databases."""
     parent = Path(repo_root).resolve()
-    return [_run_one_fts(root, parent, fn) for root in iter_db_roots(parent)]
+    return at_once(lambda root: _run_one_fts(root, parent, fn), iter_db_roots(parent))
 
 
 def for_each_child_fts(
@@ -471,7 +496,9 @@ def for_each_child_fts(
 ) -> list[ScopedResult]:
     """Children-only FTS iteration, the parent caller uses its cached conn."""
     parent = Path(repo_root).resolve()
-    return [_run_one_fts(root, parent, fn) for root in iter_db_roots(parent)[1:]]
+    return at_once(
+        lambda root: _run_one_fts(root, parent, fn), iter_db_roots(parent)[1:]
+    )
 
 
 def _run_one_fts(

@@ -113,7 +113,9 @@ def _added(graph: SQLiteGraphDB, shard: Path) -> bool:
 class Workers:
     """The processes of one first index."""
 
-    def __init__(self, root: Path, count: int, plugins: bool) -> None:
+    def __init__(
+        self, root: Path, count: int, scanners: list[str], plugins: bool
+    ) -> None:
         self._folder = Path(tempfile.mkdtemp(prefix="cgh-index-"))
         self._processes: list[subprocess.Popen] = []
         if getattr(sys, "frozen", False):
@@ -122,7 +124,8 @@ class Workers:
             # -P: the working folder may be the repo, and a json.py in it must
             # not be imported.
             command = [sys.executable, "-P", "-m", "cgh.index_workers"]
-        command += [str(root), str(self._folder), "plugins" if plugins else ""]
+        said = json.dumps({"plugins": plugins, "scanners": scanners})
+        command += [str(root), str(self._folder), said]
         try:
             for _ in range(count):
                 self._processes.append(
@@ -204,7 +207,7 @@ class Workers:
     ) -> set[str]:
         """Index ``files``, each with its git blob, into the empty ``graph``.
         Returns those done. ``on_batch`` gets them as the graph does, in their
-        order: (file, whether it was indexed), what the worker counted, and the
+        order: (file, whether it was indexed), what the worker answered, and the
         database of the batch."""
         batches = _batches(files, len(self._processes) * _BATCHES_EACH)
         requests = [
@@ -228,7 +231,7 @@ class Workers:
                         results = list(zip(names, answer["ok"], strict=True))
                         batch = sqlite3.connect(path)
                         try:
-                            on_batch(results, answer["counts"], batch)
+                            on_batch(results, answer, batch)
                         finally:
                             batch.close()
                     following += 1
@@ -330,7 +333,7 @@ class _Worker:
             module._READ.clear()
         graph = SQLiteGraphDB("")
         try:
-            with indexer.batch_of_first_index(self._root, graph) as symbols:
+            with indexer.batch_of_first_index(self._root, graph) as (symbols, found):
                 ok = [
                     indexer.index_in_batch(path, self._root, blob, self._cfg)
                     for path, blob in files
@@ -353,7 +356,7 @@ class _Worker:
             graph.copy_to(str(self._folder / to))
         finally:
             graph.close()
-        return {"ok": ok, "counts": indexer.take_import_counts()}
+        return {"ok": ok, "counts": indexer.take_import_counts(), "found": found}
 
     def link(self, names: list[str]) -> dict:
         from cgh import indexer
@@ -379,15 +382,21 @@ def main(args: list[str]) -> None:
 
     # Ctrl+C reaches every process of the terminal: the indexer ends this one.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    root, folder, plugins = args
+    root, folder, said = args
+    asked = json.loads(said)
     # Only the answers go out: whatever else prints goes to the error output.
     out = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8")
     sys.stdout = sys.stderr
 
-    if plugins:
+    if asked["plugins"]:
         from cgh.plugins import load_plugins
 
         load_plugins(root)
+    from cgh.indexer import scanner_names
+
+    if scanner_names() != asked["scanners"]:
+        # Registered by the program that runs cgh: this process has not got them.
+        sys.exit("[cgh] this index needs the scanners of its own process")
     from cgh.imports.resolver import imports_looked_up_once
 
     worker = _Worker(Path(root), Path(folder))

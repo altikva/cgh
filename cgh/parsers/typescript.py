@@ -209,7 +209,8 @@ def _scope_of(node: Node, owner: _Inner, src: bytes) -> tuple[_Scope, list[_Inne
             found = _bound_names(node.child_by_field_name(field), src)
             names.update(dict.fromkeys(found))
         body = node.child_by_field_name("body")
-        if body is not None:
+        # Most functions have none, and looking for them reads all of the body.
+        if body is not None and src.find(b"var", body.start_byte, body.end_byte) >= 0:
             names.update(dict.fromkeys(_var_names(body, src)))
         return names, inner
     if node.type == "catch_clause":

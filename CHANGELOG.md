@@ -38,6 +38,12 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   list shows these names: a client may refuse one before cgh gets it (#683).
 
 ### Changed
+- **The first index uses several cores.** The files are shared between up to eight
+  processes, then the calls are linked by them too. On 4 cores mongoose takes 5 s
+  instead of 12, undici 4.4 s instead of 16 and hugo 5 s instead of 13, and the
+  graph is the same, row for row. Small repos still use one process, as do a
+  SQLite graph, `precise_calls` and a plugin that scans files. Each process takes
+  about 200 MB while it runs, and `CGH_INDEX_WORKERS=1` keeps to one.
 - **An index after a change of one file, or of none, is faster.** The files that
   did not change are told apart with one query instead of one each: 0.2 s instead
   of 0.8 s on mongoose (738 files), plus the start of the command. A changed file
@@ -295,8 +301,7 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   gain from it too. On eight repos kept aside to judge it (mocha, joi, restify,
   passport, moleculer, mongoose, superagent, sinon), against the TypeScript
   compiler, 67 to 100% of the real calls are found, up from 34 to 79%, and 89 to
-  100% of the edges are right. The first index takes 10 to 15% longer on large
-  JavaScript repos. Existing indexes are parsed again once.
+  100% of the edges are right. Existing indexes are parsed again once.
 - **Python calls follow the type of a value across files.** A call such as
   `open_store().first().save()` was linked by name, or not at all. cgh now reads
   what each file declares and follows it: annotations, what a function returns,

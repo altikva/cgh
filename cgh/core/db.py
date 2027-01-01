@@ -289,6 +289,21 @@ def build_incomplete(repo_root: str | Path | None, yes: bool) -> None:
 
 
 @contextmanager
+def lent_connection(repo_root: str | Path, conn: GraphDB) -> Iterator[None]:
+    """get_connection hands out ``conn`` for this repo inside the block."""
+    key = _cache_key(repo_root)
+    before = _conns.get(key)
+    _conns[key] = conn
+    try:
+        yield
+    finally:
+        if before is None:
+            _conns.pop(key, None)
+        else:
+            _conns[key] = before
+
+
+@contextmanager
 def first_build(repo_root: str | Path | None = None) -> Iterator[bool]:
     """Run the first index of a DuckDB graph on a private SQLite one, then
     copy the result over. Yields whether it does.

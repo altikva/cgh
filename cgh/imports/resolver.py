@@ -416,6 +416,16 @@ def resolve_js_ts(
     Bare specifiers (``"react"``, ``"h3"``, ``"node:crypto"``) return None:
     they are third-party deps, not user code.
     """
+    folder = os.path.dirname(os.path.realpath(importer_path))
+    return once(
+        ("js", source_module, folder, str(repo_root)),
+        lambda: _resolve_js_ts(source_module, importer_path, repo_root),
+    )
+
+
+def _resolve_js_ts(
+    source_module: str, importer_path: Path, repo_root: Path
+) -> Path | None:
     folders = repo_folders(repo_root)
     for hit in _js_ts_files(source_module, importer_path, repo_root, folders):
         if within(hit, folders):
@@ -651,7 +661,7 @@ _FOUND: ContextVar[dict[tuple[str, ...], Any] | None] = ContextVar(
 
 @contextmanager
 def imports_looked_up_once() -> Iterator[None]:
-    """Remember for the length of a scan where each Go or Python import leads."""
+    """Remember for the length of a scan where each import leads."""
     token = _FOUND.set({})
     try:
         yield

@@ -276,6 +276,9 @@ The Python import name is `cgh`; the PyPI package and CLI are `cgh`.
   `<dir>` when `--from` is not given (#724).
 - **`cgh federate remove` on the last subrepo removes the `subrepos` line** from
   `.cgh/config.toml` instead of leaving `subrepos = []` (#646).
+- **A shell search that starts with `cd` is seen from a folder above the repo.**
+  With a session opened above several checkouts, `cd api && grep -rn name .` got
+  neither the hint nor, with hook answers on, the answer.
 - **JavaScript calls follow a value across files.** In code without types, a call
   such as `new Client().close()` or `require('./server')().listen()` was linked by
   name, or not at all. cgh now reads what each file exports and follows it:

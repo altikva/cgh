@@ -133,6 +133,20 @@ def test_cat_after_cd_gets_the_outline(monkeypatch, capsys, repo):
     assert "10-30  function  charge_card" in ctx
 
 
+@pytest.mark.parametrize("name", ["repo", "./repo", "$ABSOLUTE"])
+def test_a_session_above_the_repo_gets_answers_after_cd(
+    monkeypatch, capsys, repo, name
+):
+    """The session is opened above several checkouts, with no index there."""
+    target = str(repo) if name == "$ABSOLUTE" else name.replace("repo", repo.name)
+    above = {"cwd": str(repo.parent)}
+    command = f"cd {target} && grep -rn charge_card ."
+    run = (monkeypatch, capsys, h.cmd_hook_precheck_bash)
+    assert "charge_card" in _run(*run, {"tool_input": {"command": command}, **above})
+    command = "grep -rn charge_card ."
+    assert _run(*run, {"tool_input": {"command": command}, **above}) == ""
+
+
 def test_ranged_shell_read_is_silent(monkeypatch, capsys, repo):
     ctx = _run(
         monkeypatch,

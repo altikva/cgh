@@ -103,7 +103,7 @@ class TestBatchedIgnoreResolution:
         time.sleep(watcher_mod._DEBOUNCE + 0.4)
         # No exception raised = git was never consulted.
 
-    def test_git_failure_fails_open(self, git_repo, monkeypatch):
+    def test_a_new_file_waits_when_git_fails(self, git_repo, monkeypatch):
         def broken_run(cmd, *args, **kwargs):
             raise FileNotFoundError("git missing")
 
@@ -117,5 +117,5 @@ class TestBatchedIgnoreResolution:
         handler._schedule(str(git_repo / "tracked.py"))
         time.sleep(watcher_mod._DEBOUNCE + 0.4)
 
-        # Indexing an ignored file once beats dropping a real one.
-        assert [Path(p).name for p in indexed] == ["tracked.py"]
+        # It may be one that git ignores. The next full index takes it if not.
+        assert indexed == []

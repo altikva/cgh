@@ -752,3 +752,38 @@ def test_with_git_an_unreadable_folder_keeps_its_untracked_files(real_git, index
         assert real_git.held() == {"a/m.py", "b/new.py"}
     finally:
         path.parent.chmod(0o755)
+
+
+@pytest.mark.parametrize("method", ["auto", "git_diff"])
+@pytest.mark.parametrize("existing", [True, False])
+@pytest.mark.parametrize("head", [True, False])
+def test_full_scan_without_git_list(real_git, monkeypatch, method, existing, head):
+    repo = real_git
+    repo.write("été.py")
+    repo.git("add", "été.py")
+    repo.git("commit", "-qm", "accent")
+    repo.write("local.py")
+    if existing:
+        indexer.index_repo(repo.root)
+    repo.write(".gitignore", ".cgh/\nignored.py\n")
+    repo.write("ignored.py")
+    monkeypatch.setattr(indexer, "_git_names", lambda root: None)
+    if not head:
+        monkeypatch.setattr(scan_meta, "git_tree_blob_shas", lambda root: None)
+    if not existing and not head:
+        with pytest.raises(RuntimeError, match="--method os_walk"):
+            indexer.index_repo(repo.root, method=method)
+        return
+    stats = indexer.index_repo(repo.root, method=method)
+    assert repo.held() == {"a/m.py", "été.py"} | ({"local.py"} if existing else set())
+    assert stats["git_list_unread"]
+
+
+def test_unreadable_checkout_preserves_foreign_index(real_git, monkeypatch):
+    indexer.index_repo(real_git.root)
+    monkeypatch.setattr(indexer, "_foreign_root", lambda root: "old -> new")
+    monkeypatch.setattr(indexer, "_git_names", lambda root: None)
+    monkeypatch.setattr(scan_meta, "git_tree_blob_shas", lambda root: None)
+    with pytest.raises(RuntimeError, match="--method os_walk"):
+        indexer.index_repo(real_git.root)
+    assert real_git.held() == {"a/m.py"}
